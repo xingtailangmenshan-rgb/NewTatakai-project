@@ -1,0 +1,149 @@
+import React from 'react';
+import type { BuildingType } from '../game/config';
+
+interface IconProps {
+  className?: string;
+}
+
+/** ゴールド（小判・金貨） */
+export const GoldIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="ゴールド">
+    <ellipse cx="12" cy="12" rx="7.5" ry="9.5" fill="#d99f26" stroke="#5c3d08" strokeWidth="1.6" />
+    <ellipse cx="12" cy="12" rx="5.2" ry="7" fill="#f5cb5c" />
+    <rect x="9.6" y="9.6" width="4.8" height="4.8" rx="0.6" fill="#9c6a0e" />
+    <path d="M8.5 7.5h7M8.5 16.5h7" stroke="#b97d14" strokeWidth="1.2" strokeLinecap="round" />
+  </svg>
+);
+
+/** 食糧（米俵） */
+export const RiceBaleIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="食糧">
+    <rect x="3.5" y="6.5" width="17" height="11" rx="4.5" fill="#d6b468" stroke="#594218" strokeWidth="1.6" />
+    <ellipse cx="6.2" cy="12" rx="2" ry="4.4" fill="#b89448" stroke="#594218" strokeWidth="1.1" />
+    <ellipse cx="17.8" cy="12" rx="2" ry="4.4" fill="#b89448" stroke="#594218" strokeWidth="1.1" />
+    <path d="M10 6.8v10.4M14 6.8v10.4" stroke="#8c5f23" strokeWidth="2" />
+    <path d="M4.2 12h15.6" stroke="#a67c33" strokeWidth="1" strokeDasharray="2 1.5" />
+  </svg>
+);
+
+/** 木（木材） */
+export const WoodIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="木">
+    <rect x="4" y="11" width="16" height="5.5" rx="2" fill="#8b5a2b" stroke="#3c230e" strokeWidth="1.5" />
+    <rect x="6" y="6.5" width="13" height="5.5" rx="2" fill="#a8703b" stroke="#3c230e" strokeWidth="1.5" />
+    <circle cx="6.2" cy="13.75" r="2" fill="#d7ad7a" stroke="#3c230e" strokeWidth="1.1" />
+    <circle cx="8" cy="9.25" r="2" fill="#e0ba8a" stroke="#3c230e" strokeWidth="1.1" />
+  </svg>
+);
+
+/** 石（石材） */
+export const StoneIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="石">
+    <polygon points="4,16 6.5,8.5 14,7 19.5,11 18,17.5 8,18.5" fill="#9a9ca0" stroke="#34363a" strokeWidth="1.5" />
+    <polygon points="6.5,8.5 14,7 13,12.5 5.5,13" fill="#c2c5ca" />
+    <polygon points="13,12.5 19.5,11 18,17.5 12,16.5" fill="#77797d" />
+  </svg>
+);
+
+/** 人口アイコン */
+export const PopulationIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="人口">
+    <circle cx="9" cy="8.5" r="3" fill="#e6dcc6" stroke="#3d352a" strokeWidth="1.4" />
+    <path d="M4.2 18.5c0-3 2.1-5.2 4.8-5.2s4.8 2.2 4.8 5.2" fill="#6b93ab" stroke="#283c48" strokeWidth="1.4" />
+    <circle cx="15.8" cy="9.5" r="2.4" fill="#d8cdb4" stroke="#3d352a" strokeWidth="1.3" />
+    <path d="M13 18.2c.2-2.4 1.6-4.1 3.7-4.1 2 0 3.5 1.7 3.7 4.1" fill="#89a870" stroke="#2d3f22" strokeWidth="1.3" />
+  </svg>
+);
+
+/** 兵力アイコン（兜と槍） */
+export const SoldierIcon: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="兵力">
+    <path d="M18.5 3.5v17" stroke="#6c4d2e" strokeWidth="1.8" strokeLinecap="round" />
+    <polygon points="18.5,2 20.3,6 16.7,6" fill="#d9dfe6" stroke="#2d333b" strokeWidth="1" />
+    <path d="M4 13.5c0-3.8 2.9-6.6 6.5-6.6s6.5 2.8 6.5 6.6H4z" fill="#3a3f47" stroke="#181b20" strokeWidth="1.4" />
+    <path d="M3 13.5h15" stroke="#eab308" strokeWidth="2.2" strokeLinecap="round" />
+    <path d="M10.5 7L7.5 4.2M10.5 7l3-2.8" stroke="#eab308" strokeWidth="1.8" strokeLinecap="round" />
+    <rect x="6.5" y="13.5" width="8" height="4.8" rx="1" fill="#e8c49e" stroke="#3d2c1c" strokeWidth="1.2" />
+  </svg>
+);
+
+/** 建物ミニアイコン */
+export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }> = ({
+  type,
+  className = 'w-8 h-8',
+}) => {
+  switch (type) {
+    case 'capital':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="4" y="23" width="24" height="5" fill="#7d7b74" stroke="#2a2926" strokeWidth="1.5" />
+          <rect x="8" y="16" width="16" height="7" fill="#f0ece0" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="10" y="16" width="2.2" height="7" fill="#b83324" />
+          <rect x="19.8" y="16" width="2.2" height="7" fill="#b83324" />
+          <path d="M4 16l4-5h16l4 5H4z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+          <rect x="11" y="7" width="10" height="4.5" fill="#f0ece0" stroke="#2a2926" strokeWidth="1.2" />
+          <path d="M8 8l4-4h8l4 4H8z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+          <rect x="15" y="2" width="2" height="2.5" fill="#eab308" />
+        </svg>
+      );
+    case 'farm':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="16" width="16" height="11" rx="1" fill="#4c857d" stroke="#2b453e" strokeWidth="1.4" />
+          <path d="M5 19h12M5 22h12M5 25h12" stroke="#8ab84e" strokeWidth="1.8" strokeLinecap="round" />
+          <rect x="18" y="13" width="10" height="10" fill="#f0ece0" stroke="#2d261c" strokeWidth="1.4" />
+          <path d="M15.5 14l4-5.5h7l4 5.5H15.5z" fill="#c7a455" stroke="#594218" strokeWidth="1.4" />
+        </svg>
+      );
+    case 'lumber':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="4" y="13" width="13" height="11" fill="#9c6e3f" stroke="#3c230e" strokeWidth="1.4" />
+          <path d="M2.5 13.5L10.5 7l8 6.5h-16z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+          <rect x="16" y="20" width="12" height="4.5" rx="2" fill="#8b5a2b" stroke="#3c230e" strokeWidth="1.3" />
+          <rect x="17" y="16" width="10" height="4.5" rx="2" fill="#a8703b" stroke="#3c230e" strokeWidth="1.3" />
+        </svg>
+      );
+    case 'quarry':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <polygon points="3,25 7,12 16,9 22,16 20,25" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.4" />
+          <polygon points="7,12 16,9 14,17 5,18" fill="#a8a69e" />
+          <path d="M22 25V9h-7" stroke="#5c4026" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M15 9v5" stroke="#c7a455" strokeWidth="1.4" />
+          <rect x="20" y="20" width="8" height="6" fill="#9a9890" stroke="#2e2d2a" strokeWidth="1.3" />
+        </svg>
+      );
+    case 'barracks':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="17" width="26" height="10" fill="#a08866" stroke="#3c2d1e" strokeWidth="1.4" />
+          <rect x="6" y="10" width="20" height="8" fill="#f0ece0" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="9" y="10" width="2" height="8" fill="#b83324" />
+          <rect x="21" y="10" width="2" height="8" fill="#b83324" />
+          <path d="M3 10.5L8 5.5h16l5 5H3z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+          <path d="M12 24l4-4 4 4" stroke="#eab308" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    case 'house':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="6" y="23" width="20" height="3.5" fill="#7d7b74" stroke="#2a2926" strokeWidth="1.3" />
+          <rect x="8" y="14" width="16" height="9" fill="#f0ece0" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="11" y="17.5" width="4" height="5.5" fill="#b83324" />
+          <rect x="18" y="16.5" width="3.5" height="3.2" fill="#f5cb5c" stroke="#4d3524" strokeWidth="1" />
+          <path d="M4.5 14.5L10 8.5h12l5.5 6h-23z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+        </svg>
+      );
+    case 'warehouse':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="4" y="23" width="24" height="4" fill="#7d7b74" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="6" y="12" width="20" height="11" fill="#f0ece0" stroke="#2a2926" strokeWidth="1.5" />
+          <rect x="6" y="19" width="20" height="4" fill="#66645e" />
+          <rect x="12" y="14.5" width="8" height="8.5" fill="#2c3038" stroke="#eab308" strokeWidth="1.2" />
+          <path d="M3.5 12.5L8.5 6.5h15l5 6h-25z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+        </svg>
+      );
+  }
+};

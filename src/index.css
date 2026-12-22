@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", serif;
+  --font-sans: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #16181c;
+    color: #f3efe6;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp carved pixel/block shadow for the Minecraft-inspired title lettering */
+.title-voxel-shadow {
+  text-shadow:
+    0 3px 0 #4a1510,
+    0 6px 0 #2d0b08,
+    0 12px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* Custom thin scrollbar for drawers */
+.game-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.game-scroll::-webkit-scrollbar-track {
+  background: rgba(15, 17, 22, 0.45);
+}
+.game-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 106, 0.4);
+}
+.game-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 106, 0.65);
+}
+
+/* Minecraft-inspired bevel button aesthetic blended with lacquer & stone */
+.mc-btn {
+  background: linear-gradient(180deg, #4b4740 0%, #3a3731 55%, #2f2c27 100%);
+  border: 2px solid #1b1916;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 245, 220, 0.2),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+    0 4px 12px rgba(0, 0, 0, 0.4);
+  transition: transform 120ms ease, filter 120ms ease, border-color 120ms ease;
+}
+.mc-btn:hover {
+  filter: brightness(1.12);
+  border-color: #d4af6a;
+}
+.mc-btn:active {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.45),
+    0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+.mc-btn-primary {
+  background: linear-gradient(180deg, #c24130 0%, #9f2d20 55%, #7e2016 100%);
+  border: 2px solid #2a0b08;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 215, 175, 0.32),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+}
+.mc-btn-primary:hover {
+  filter: brightness(1.12);
+  border-color: #f3c96b;
+}

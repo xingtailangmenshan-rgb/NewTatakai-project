@@ -1,0 +1,6 @@
+{
+  "name": "戦い",
+  "description": "和風・中華風のドット立体世界で国を築き、資源を集め、兵を訓練する3D国づくりゲーム「戦い」簡易版。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
