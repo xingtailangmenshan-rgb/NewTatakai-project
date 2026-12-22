@@ -306,8 +306,8 @@ export class GameEngine {
         const fwdZ = -Math.cos(this.azimuth);
         const elevScale = 1 / Math.sin(GAME_CONFIG.camera.elevationAngle);
 
-        this.camTargetDesired.x += (dx * rightX - dy * fwdX * elevScale) * worldPerPx;
-        this.camTargetDesired.z += (dx * rightZ - dy * fwdZ * elevScale) * worldPerPx;
+        this.camTargetDesired.x -= (dx * rightX - dy * fwdX * elevScale) * worldPerPx;
+        this.camTargetDesired.z -= (dx * rightZ - dy * fwdZ * elevScale) * worldPerPx;
         if (this.map) {
           const half = this.map.size / 2;
           this.camTargetDesired.x = Math.max(-half, Math.min(half, this.camTargetDesired.x));
@@ -322,7 +322,7 @@ export class GameEngine {
         );
       },
       onRotate: (dTheta) => {
-        this.azimuthDesired -= dTheta;
+        this.azimuthDesired += dTheta;
       },
     });
 
