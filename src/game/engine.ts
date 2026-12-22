@@ -10,6 +10,7 @@ import {
 import { assignTerritories, findEnemyCapitalOrigins, generateMap, getTileIndex, inBounds } from './mapGen';
 import { randomSeedString } from './noise';
 import { createTerrainVisuals, type TerrainVisuals } from './terrainMesh';
+import { initTouchGestureManager, type TouchGestureManager } from './touchGestures';
 import type {
   BuildingInstance,
   FloatingLabel,
@@ -101,6 +102,7 @@ export class GameEngine {
   private rightDragged = false;
   private lastPointerClient = { x: -1, y: -1 };
   private lastRaycastMs = 0;
+  private touchManager: TouchGestureManager | null = null;
 
   // ゲーム状態
   private screen: 'title' | 'playing' = 'title';
@@ -259,6 +261,70 @@ export class GameEngine {
     window.addEventListener('pointerup', this.boundPointerUp);
     dom.addEventListener('wheel', this.boundWheel, { passive: false });
     dom.addEventListener('contextmenu', this.boundContextMenu);
+
+    this.touchManager = initTouchGestureManager(dom, {
+      onTap: (clientX, clientY) => {
+        if (this.screen !== 'playing') return;
+        if (this.activeBuildType && this.map) {
+          const tile = this.raycastTile(clientX, clientY);
+          if (!tile) return;
+          const sz = GAME_CONFIG.buildings[this.activeBuildType].size;
+          const half = Math.floor(sz / 2);
+          const ox = Math.max(0, Math.min(this.map.size - sz, tile.x - half));
+          const oz = Math.max(0, Math.min(this.map.size - sz, tile.z - half));
+          const validation = this.validatePlacement(this.activeBuildType, ox, oz);
+
+          if (
+            this.lockedPlacement &&
+            this.lockedPlacement.originX === ox &&
+            this.lockedPlacement.originZ === oz
+          ) {
+            if (validation.valid) {
+              this.placeBuilding(this.activeBuildType, ox, oz);
+            } else {
+              this.showToast(validation.reason ?? 'ここには建設できません。', 'error');
+              gameAudio.playError();
+            }
+          } else {
+            this.lockedPlacement = validation;
+            this.hoverPlacement = validation;
+            this.updatePreviewVisual(validation);
+            gameAudio.playClick();
+            if (!validation.valid && validation.reason) {
+              this.showToast(validation.reason, 'error');
+            }
+            this.emitSnapshot(true);
+          }
+        }
+      },
+      onPan: (dx, dy) => {
+        const h = this.container.clientHeight || window.innerHeight;
+        const worldPerPx = this.frustumSize / h;
+        const rightX = Math.cos(this.azimuth);
+        const rightZ = -Math.sin(this.azimuth);
+        const fwdX = -Math.sin(this.azimuth);
+        const fwdZ = -Math.cos(this.azimuth);
+        const elevScale = 1 / Math.sin(GAME_CONFIG.camera.elevationAngle);
+
+        this.camTargetDesired.x += (dx * rightX - dy * fwdX * elevScale) * worldPerPx;
+        this.camTargetDesired.z += (dx * rightZ - dy * fwdZ * elevScale) * worldPerPx;
+        if (this.map) {
+          const half = this.map.size / 2;
+          this.camTargetDesired.x = Math.max(-half, Math.min(half, this.camTargetDesired.x));
+          this.camTargetDesired.z = Math.max(-half, Math.min(half, this.camTargetDesired.z));
+        }
+      },
+      onZoom: (factor) => {
+        this.frustumDesired = THREE.MathUtils.clamp(
+          this.frustumDesired * factor,
+          GAME_CONFIG.camera.minFrustumSize,
+          GAME_CONFIG.camera.maxFrustumSize
+        );
+      },
+      onRotate: (dTheta) => {
+        this.azimuthDesired -= dTheta;
+      },
+    });
 
     this.updateCameraTransform(1);
     this.emitSnapshot(true);
@@ -1716,6 +1782,10 @@ export class GameEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
 
+    if (this.touchManager) {
+      this.touchManager.dispose();
+      this.touchManager = null;
+    }
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
