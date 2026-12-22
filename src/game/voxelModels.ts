@@ -494,36 +494,3 @@ export function buildScaffolding(size: number, m: SharedVoxelMaterials): THREE.G
   addBox(g, size * 0.32, 0.28, size * 0.32, -0.15, 0.45, 0.1, m.timber, true, true);
   return g;
 }
-
-/** 訓練済みのドット立体兵士（編笠・兜、甲冑、槍、黄色の差し色） */
-export function buildVoxelSoldier(m: SharedVoxelMaterials, factionHex = 0xeab308): THREE.Group {
-  const g = new THREE.Group();
-  const sashMat = new THREE.MeshStandardMaterial({ color: factionHex, roughness: 0.6 });
-  // 脚
-  addBox(g, 0.11, 0.18, 0.11, -0.07, 0, 0, m.armorDark);
-  addBox(g, 0.11, 0.18, 0.11, 0.07, 0, 0, m.armorDark);
-  // 胴体（甲冑＋陣羽織）
-  addBox(g, 0.26, 0.26, 0.18, 0, 0.18, 0, m.armorDark);
-  addBox(g, 0.28, 0.09, 0.2, 0, 0.24, 0, sashMat);
-  // 頭
-  addBox(g, 0.2, 0.2, 0.2, 0, 0.44, 0, m.skin);
-  // 陣笠・兜
-  addBox(g, 0.36, 0.07, 0.36, 0, 0.62, 0, m.armorDark);
-  addBox(g, 0.22, 0.08, 0.22, 0, 0.69, 0, sashMat);
-  // 槍
-  addBox(g, 0.04, 0.92, 0.04, 0.2, 0.05, 0.06, m.darkWood);
-  addBox(g, 0.06, 0.18, 0.04, 0.2, 0.97, 0.06, m.gravel);
-  return g;
-}
-
-/** 村人ボクセルモデル */
-export function buildVoxelVillager(m: SharedVoxelMaterials): THREE.Group {
-  const g = new THREE.Group();
-  const robeMat = new THREE.MeshStandardMaterial({ color: 0x5c7285, roughness: 0.85 });
-  addBox(g, 0.18, 0.24, 0.15, 0, 0.08, 0, robeMat);
-  addBox(g, 0.1, 0.1, 0.1, -0.04, 0, 0, m.darkWood);
-  addBox(g, 0.1, 0.1, 0.1, 0.04, 0, 0, m.darkWood);
-  addBox(g, 0.16, 0.16, 0.16, 0, 0.32, 0, m.skin);
-  addBox(g, 0.26, 0.06, 0.26, 0, 0.48, 0, m.straw);
-  return g;
-}

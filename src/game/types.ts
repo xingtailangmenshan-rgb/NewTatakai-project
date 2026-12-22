@@ -1,10 +1,15 @@
-import type { BiomeType, BuildingType, ResourceAmount, ResourceKey } from './config';
+import type { BiomeType, BuildingType, ResourceAmount, ResourceKey, SurfaceType } from './config';
 
 export interface TileData {
   x: number;
   z: number;
-  height: number; // 0.5刻み
+  height: number; // 0.5刻み（海は0.0、陸は0.5以上）
+  waterHeight: number; // 水面標高
+  riverFlow: number; // 河川流量
+  slope: number; // 隣接マスとの最大標高差
+  buildable: boolean;
   biome: BiomeType;
+  surface: SurfaceType;
   isRiver: boolean;
   isFord: boolean; // 浅瀬（陸路で渡れる河川マス）
   moisture: number;

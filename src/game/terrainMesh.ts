@@ -137,7 +137,7 @@ export function createTerrainVisuals(
     metalness: 0.08,
   });
   const horizonWater = new THREE.Mesh(horizonWaterGeo, horizonWaterMat);
-  horizonWater.position.set(0, GAME_CONFIG.map.waterLevel - 0.15, 0);
+  horizonWater.position.set(0, GAME_CONFIG.map.seaLevel - 0.12, 0);
   horizonWater.receiveShadow = true;
   root.add(horizonWater);
 
@@ -424,7 +424,7 @@ export function createTerrainVisuals(
         const wx1 = wx0 + 1;
         const wz0 = z - half;
         const wz1 = wz0 + 1;
-        const topY = t.isRiver ? Math.max(GAME_CONFIG.map.waterLevel - 0.15, t.height - 0.2) : t.height;
+        const topY = t.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, t.height - 0.2) : t.height;
 
         const checker = ((x + z) & 1) === 0 ? 1.0 : 0.955;
         if (t.isRiver) {
@@ -434,6 +434,8 @@ export function createTerrainVisuals(
           } else {
             _color.setHex(0x4b7485).multiplyScalar(checker);
           }
+        } else if (t.surface === 'sand') {
+          _color.setHex(season === '冬' ? 0xc8c0aa : 0xd2be8d).multiplyScalar(checker);
         } else {
           _color.copy(palette[t.biome]).multiplyScalar(checker);
         }
@@ -458,7 +460,7 @@ export function createTerrainVisuals(
           for (let i = 0; i < 6; i++) wNorm.push(0, 1, 0);
           wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
         } else if (t.biome === 'water') {
-          const wy = GAME_CONFIG.map.waterLevel + 0.02;
+          const wy = GAME_CONFIG.map.seaLevel - 0.04;
           wPos.push(
             wx0, wy, wz1, wx1, wy, wz1, wx1, wy, wz0,
             wx0, wy, wz1, wx1, wy, wz0, wx0, wy, wz0
@@ -468,13 +470,13 @@ export function createTerrainVisuals(
         }
 
         // 側面（隣より高い場合だけ生成して高速化）
-        const sideHex = GAME_CONFIG.biomes[t.biome].sideHex;
+        const sideHex = t.surface === 'sand' ? 0xb49f73 : GAME_CONFIG.biomes[t.biome].sideHex;
         _sideColor.setHex(sideHex);
 
         // +Z (South)
         const nhS = z < size - 1
           ? (map.tiles[(z + 1) * size + x].isRiver
-              ? Math.max(GAME_CONFIG.map.waterLevel - 0.15, map.tiles[(z + 1) * size + x].height - 0.2)
+              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[(z + 1) * size + x].height - 0.2)
               : map.tiles[(z + 1) * size + x].height)
           : baseFloor;
         if (topY > nhS) {
@@ -487,7 +489,7 @@ export function createTerrainVisuals(
         // -Z (North)
         const nhN = z > 0
           ? (map.tiles[(z - 1) * size + x].isRiver
-              ? Math.max(GAME_CONFIG.map.waterLevel - 0.15, map.tiles[(z - 1) * size + x].height - 0.2)
+              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[(z - 1) * size + x].height - 0.2)
               : map.tiles[(z - 1) * size + x].height)
           : baseFloor;
         if (topY > nhN) {
@@ -500,7 +502,7 @@ export function createTerrainVisuals(
         // +X (East)
         const nhE = x < size - 1
           ? (map.tiles[z * size + (x + 1)].isRiver
-              ? Math.max(GAME_CONFIG.map.waterLevel - 0.15, map.tiles[z * size + (x + 1)].height - 0.2)
+              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[z * size + (x + 1)].height - 0.2)
               : map.tiles[z * size + (x + 1)].height)
           : baseFloor;
         if (topY > nhE) {
@@ -513,7 +515,7 @@ export function createTerrainVisuals(
         // -X (West)
         const nhW = x > 0
           ? (map.tiles[z * size + (x - 1)].isRiver
-              ? Math.max(GAME_CONFIG.map.waterLevel - 0.15, map.tiles[z * size + (x - 1)].height - 0.2)
+              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[z * size + (x - 1)].height - 0.2)
               : map.tiles[z * size + (x - 1)].height)
           : baseFloor;
         if (topY > nhW) {

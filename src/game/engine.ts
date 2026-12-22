@@ -23,11 +23,10 @@ import type {
 import {
   buildScaffolding,
   buildVoxelBuilding,
-  buildVoxelSoldier,
-  buildVoxelVillager,
   createSharedVoxelMaterials,
   type SharedVoxelMaterials,
 } from './voxelModels';
+import { createHumanRig, HEAD_MAX_YAW_RAD, type HumanRig } from './humanRig';
 
 // GC回避用の事前確保オブジェクト
 const _vec3A = new THREE.Vector3();
@@ -43,13 +42,16 @@ function formatRemaining(hours: number): string {
 }
 
 interface VillagerActor {
-  mesh: THREE.Group;
+  rig: HumanRig;
   homeX: number;
   homeZ: number;
+  baseY: number;
   targetX: number;
   targetZ: number;
   waitTimer: number;
   phase: number;
+  headYaw: number;
+  headYawTarget: number;
 }
 
 export class GameEngine {
@@ -75,7 +77,7 @@ export class GameEngine {
   private terrainVisuals: TerrainVisuals | null = null;
   private buildingMeshes = new Map<string, THREE.Group>();
   private popAnimations = new Map<string, number>();
-  private soldierMeshes: THREE.Group[] = [];
+  private soldierRigs: HumanRig[] = [];
   private villagers: VillagerActor[] = [];
 
   private previewMesh: THREE.Group | null = null;
@@ -440,12 +442,22 @@ export class GameEngine {
     this.frustumDesired = targetScreen === 'title' ? 56 : GAME_CONFIG.camera.initialFrustumSize;
     this.frustumSize = this.frustumDesired;
 
-    // タイトル画面では風景に映えるように見本の首都と旗を1つ置いておくと雰囲気抜群
+    // タイトル画面では風景に映えるように見本の首都と、無職・足軽のモデルを配置
     if (targetScreen === 'title') {
       const sample = buildVoxelBuilding('capital', this.sharedMats, 0xeab308, 0xd4a438);
       const t = map.tiles[getTileIndex(focus.x + 2, focus.z + 2, map.size)];
       sample.group.position.set(fx, t.height, fz);
       this.buildingGroup.add(sample.group);
+
+      // 試作モデルの無職（6色）と足軽兵士（10色）を見本配置
+      this.spawnInitialVillagers(fx, t.height, fz);
+      for (let i = 0; i < 2; i++) {
+        const guard = createHumanRig('soldier', GAME_CONFIG.nations[0].bannerHex);
+        guard.root.position.set(fx + (i === 0 ? -1.15 : 1.15), t.height, fz + 2.85);
+        guard.root.rotation.y = 0;
+        this.actorGroup.add(guard.root);
+        this.soldierRigs.push(guard);
+      }
     }
 
     this.snapshotDirty = true;
@@ -462,10 +474,16 @@ export class GameEngine {
     while (this.buildingGroup.children.length > 0) {
       this.buildingGroup.remove(this.buildingGroup.children[0]);
     }
+    for (const v of this.villagers) {
+      v.rig.dispose();
+    }
+    for (const s of this.soldierRigs) {
+      s.dispose();
+    }
     while (this.actorGroup.children.length > 0) {
       this.actorGroup.remove(this.actorGroup.children[0]);
     }
-    this.soldierMeshes = [];
+    this.soldierRigs = [];
     this.villagers = [];
     this.popAnimations.clear();
     this.clearPreview();
@@ -576,7 +594,14 @@ export class GameEngine {
       return { valid: false, reason: '沼地の上には建てられません。', originX, originZ, size: sz, baseHeight };
     }
     if (maxH - minH > GAME_CONFIG.map.maxSlopeForBuilding + 1e-6) {
-      return { valid: false, reason: '敷地内の高低差が0.5を超えています。', originX, originZ, size: sz, baseHeight };
+      return {
+        valid: false,
+        reason: '建設マス内に標高差があるため建設できません。',
+        originX,
+        originZ,
+        size: sz,
+        baseHeight,
+      };
     }
 
     if (cfg.requiredNearbyBiome) {
@@ -611,16 +636,8 @@ export class GameEngine {
     return { valid: true, reason: null, originX, originZ, size: sz, baseHeight };
   }
 
-  private flattenFootprint(originX: number, originZ: number, sz: number, targetHeight: number): void {
-    if (!this.map) return;
-    for (let dz = 0; dz < sz; dz++) {
-      for (let dx = 0; dx < sz; dx++) {
-        const t = this.map.tiles[getTileIndex(originX + dx, originZ + dz, this.map.size)];
-        t.height = targetHeight;
-      }
-    }
+  private clearFootprintDecor(originX: number, originZ: number, sz: number): void {
     this.terrainVisuals?.clearDecorInRect(originX, originZ, sz);
-    this.terrainVisuals?.rebuildTerrain(this.getSeasonName());
   }
 
   private placeBuilding(type: BuildingType, originX: number, originZ: number): void {
@@ -639,8 +656,8 @@ export class GameEngine {
     const sz = cfg.size;
     const instant = cfg.buildHours <= 0;
 
-    // 敷地の高低差を平らにする
-    this.flattenFootprint(originX, originZ, sz, check.baseHeight);
+    // 標高差0の敷地上の木・岩だけ撤去（地形の整地変更は行わない）
+    this.clearFootprintDecor(originX, originZ, sz);
 
     for (let dz = 0; dz < sz; dz++) {
       for (let dx = 0; dx < sz; dx++) {
@@ -795,19 +812,23 @@ export class GameEngine {
 
   private spawnInitialVillagers(cx: number, y: number, cz: number): void {
     for (let i = 0; i < 3; i++) {
-      const v = buildVoxelVillager(this.sharedMats);
+      const rig = createHumanRig('unemployed', GAME_CONFIG.nations[0].bannerHex);
       const ox = cx + (Math.random() - 0.5) * 4;
-      const oz = cz + 2.8 + Math.random() * 2;
-      v.position.set(ox, y, oz);
-      this.actorGroup.add(v);
+      const oz = cz + 3.1 + Math.random() * 1.4;
+      rig.root.position.set(ox, y, oz);
+      rig.root.rotation.y = Math.random() * Math.PI * 2;
+      this.actorGroup.add(rig.root);
       this.villagers.push({
-        mesh: v,
+        rig,
         homeX: cx,
-        homeZ: cz + 3.2,
+        homeZ: cz + 3.5,
+        baseY: y,
         targetX: ox,
         targetZ: oz,
         waitTimer: Math.random() * 2,
         phase: Math.random() * Math.PI * 2,
+        headYaw: 0,
+        headYawTarget: 0,
       });
     }
   }
@@ -820,7 +841,7 @@ export class GameEngine {
     if (completedBarracks.length === 0) return;
 
     const halfMap = this.map.size / 2;
-    const idx = this.soldierMeshes.length;
+    const idx = this.soldierRigs.length;
     const bIdx = Math.floor(idx / 10) % completedBarracks.length;
     const slotIdx = idx % 10;
     const barrack = completedBarracks[bIdx];
@@ -833,10 +854,11 @@ export class GameEngine {
     const wx = barrack.originX + barrack.size / 2 - halfMap + spot.x;
     const wz = barrack.originZ + barrack.size / 2 - halfMap + spot.z;
 
-    const soldier = buildVoxelSoldier(this.sharedMats, GAME_CONFIG.nations[0].bannerHex);
-    soldier.position.set(wx, barrack.baseHeight + spot.y, wz);
-    this.actorGroup.add(soldier);
-    this.soldierMeshes.push(soldier);
+    const soldierRig = createHumanRig('soldier', GAME_CONFIG.nations[0].bannerHex);
+    soldierRig.root.position.set(wx, barrack.baseHeight + spot.y, wz);
+    soldierRig.root.rotation.y = 0; // 正面（+Z）を向いて整列
+    this.actorGroup.add(soldierRig.root);
+    this.soldierRigs.push(soldierRig);
   }
 
   // === プレビュー表示 ===
@@ -1036,36 +1058,53 @@ export class GameEngine {
       }
     });
 
-    // 村人ののんびり歩行
+    // 人の歩行・待機モーション（体は進行方向向き、首は左右±80°以内で見回す）
     for (const v of this.villagers) {
       if (v.waitTimer > 0) {
         v.waitTimer -= dtReal;
+        v.phase += dtReal * 2.2;
+        v.headYaw = THREE.MathUtils.damp(v.headYaw, v.headYawTarget, 4.5, dtReal);
+        v.rig.setHeadYaw(v.headYaw);
+        v.rig.updateMotion(dtReal, 'idle', v.phase);
         if (v.waitTimer <= 0) {
-          v.targetX = v.homeX + (Math.random() - 0.5) * 4.5;
-          v.targetZ = v.homeZ + (Math.random() - 0.5) * 3.2;
+          v.targetX = v.homeX + (Math.random() - 0.5) * 4.2;
+          v.targetZ = v.homeZ + (Math.random() - 0.5) * 2.6;
+          v.headYawTarget = 0;
         }
       } else {
-        const dx = v.targetX - v.mesh.position.x;
-        const dz = v.targetZ - v.mesh.position.z;
+        const dx = v.targetX - v.rig.root.position.x;
+        const dz = v.targetZ - v.rig.root.position.z;
         const dist = Math.hypot(dx, dz);
         if (dist < 0.12) {
-          v.waitTimer = 1.5 + Math.random() * 2.5;
+          v.waitTimer = 1.6 + Math.random() * 2.4;
+          // 立ち止まった際に左右最大80°の範囲で見回す
+          v.headYawTarget = (Math.random() * 2 - 1) * HEAD_MAX_YAW_RAD * 0.85;
         } else {
-          const speed = 0.65;
-          v.mesh.position.x += (dx / dist) * speed * dtReal;
-          v.mesh.position.z += (dz / dist) * speed * dtReal;
-          v.mesh.rotation.y = Math.atan2(dx, dz);
-          v.phase += dtReal * 9;
-          v.mesh.position.y =
-            (this.buildings.find((b) => b.nationId === 0 && b.type === 'capital')?.baseHeight ?? 2) +
-            Math.abs(Math.sin(v.phase)) * 0.06;
+          const speed = 0.72;
+          v.rig.root.position.x += (dx / dist) * speed * dtReal;
+          v.rig.root.position.z += (dz / dist) * speed * dtReal;
+          v.rig.root.position.y = v.baseY;
+          // 進行方向（+Z基準）を向く
+          const targetFacing = Math.atan2(dx, dz);
+          const diff = Math.atan2(
+            Math.sin(targetFacing - v.rig.root.rotation.y),
+            Math.cos(targetFacing - v.rig.root.rotation.y)
+          );
+          v.rig.root.rotation.y += diff * Math.min(1, dtReal * 10);
+          v.phase += dtReal * 8.5;
+          v.headYaw = THREE.MathUtils.damp(v.headYaw, 0, 5.0, dtReal);
+          v.rig.setHeadYaw(v.headYaw);
+          v.rig.updateMotion(dtReal, 'walk', v.phase);
         }
       }
     }
 
-    // 兵士の微細な待機呼吸モーション
-    for (let i = 0; i < this.soldierMeshes.length; i++) {
-      this.soldierMeshes[i].scale.y = 1 + Math.sin(this.elapsedSec * 2.5 + i * 0.7) * 0.025;
+    // 足軽兵士の待機姿勢と左右見張り（首±80°以内）
+    for (let i = 0; i < this.soldierRigs.length; i++) {
+      const s = this.soldierRigs[i];
+      s.updateMotion(dtReal, 'attention', this.elapsedSec * 2.1 + i * 0.7);
+      const scanYaw = Math.sin(this.elapsedSec * 0.65 + i * 1.4) * (HEAD_MAX_YAW_RAD * 0.52);
+      s.setHeadYaw(scanYaw);
     }
 
     // トーストタイマー

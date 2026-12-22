@@ -1,5 +1,5 @@
-import { GAME_CONFIG, type BiomeType } from './config';
-import { createRng, hashSeedString, PerlinNoise2D } from './noise';
+import { GAME_CONFIG, type BiomeType, type SurfaceType } from './config';
+import { createRng, hashSeedString } from './noise';
 import type { MapData, NationState, TileData } from './types';
 
 function snapHalf(v: number): number {
@@ -14,7 +14,63 @@ export function inBounds(x: number, z: number, size: number = GAME_CONFIG.map.si
   return x >= 0 && z >= 0 && x < size && z < size;
 }
 
-/** 特定の5×5敷地が首都を置ける平地か判定 */
+// =====================================================================
+// 提供アルゴリズム互換のハッシュ・パーリンノイズ群 (0..1)
+// =====================================================================
+function hash2D(x: number, z: number, seed: number): number {
+  let n = Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263) + Math.imul(seed | 0, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function fade(t: number): number {
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function grad2D(ix: number, iz: number, dx: number, dz: number, seed: number): number {
+  const angle = hash2D(ix, iz, seed) * Math.PI * 2;
+  return Math.cos(angle) * dx + Math.sin(angle) * dz;
+}
+
+/** 0..1 を返すスケール付き 2D Perlin ノイズ */
+function perlin2D(x: number, z: number, scale: number, seed: number): number {
+  const sx = x / scale;
+  const sz = z / scale;
+  const x0 = Math.floor(sx);
+  const z0 = Math.floor(sz);
+  const fx = sx - x0;
+  const fz = sz - z0;
+  const u = fade(fx);
+  const v = fade(fz);
+
+  const n00 = grad2D(x0, z0, fx, fz, seed);
+  const n10 = grad2D(x0 + 1, z0, fx - 1, fz, seed);
+  const n01 = grad2D(x0, z0 + 1, fx, fz - 1, seed);
+  const n11 = grad2D(x0 + 1, z0 + 1, fx - 1, fz - 1, seed);
+
+  const nx0 = lerp(n00, n10, u);
+  const nx1 = lerp(n01, n11, u);
+  const val = lerp(nx0, nx1, v) * 0.5 + 0.5;
+  return Math.min(1, Math.max(0, val));
+}
+
+/** 提供コードと同じ多オクターブ fBM（元スケール500基準を100×100比率へスケーリング） */
+function perlinFbm(x: number, z: number, seed: number, coordScale: number): number {
+  const sx = x * coordScale;
+  const sz = z * coordScale;
+  const n1 = perlin2D(sx, sz, 118, seed + 17) * 0.50;
+  const n2 = perlin2D(sx, sz, 56, seed + 43) * 0.28;
+  const n3 = perlin2D(sx, sz, 26, seed + 79) * 0.14;
+  const n4 = perlin2D(sx, sz, 12, seed + 109) * 0.08;
+  return n1 + n2 + n3 + n4;
+}
+
+/** 特定の5×5敷地が首都を置ける完全平地（標高差0）か判定 */
 export function isValidCapitalOrigin(
   tiles: TileData[],
   size: number,
@@ -43,7 +99,7 @@ export function isValidCapitalOrigin(
 /** 隣との高低差0.5以内で陸路移動可能か判定（河川は浅瀬で渡れる） */
 export function isTileWalkableForRoute(t: TileData): boolean {
   if (t.isFord) return true;
-  if (t.isRiver) return true; // 河川は浅瀬で渡れる仕様
+  if (t.isRiver) return true;
   return t.biome !== 'water';
 }
 
@@ -86,7 +142,6 @@ export function computeLandComponents(tiles: TileData[], size: number): Int32Arr
           if (comp[nIdx] !== -1) continue;
           const nt = tiles[nIdx];
           if (!isTileWalkableForRoute(nt)) continue;
-          // 河川マスの浅瀬渡りは高さ差を緩やかに許容（川岸と接続しやすくする）
           const allowedStep = tiles[idx].isRiver || nt.isRiver ? 1.0 + 1e-6 : maxStep;
           if (Math.abs(nt.height - ch) <= allowedStep) {
             comp[nIdx] = currentComp;
@@ -109,7 +164,6 @@ function collectCapitalCandidatesInComponent(
   const result: Array<{ x: number; z: number; cx: number; cz: number }> = [];
   const capSize = GAME_CONFIG.buildings.capital.size;
   const half = Math.floor(capSize / 2);
-  // 2マス刻みで高速にスキャン（100×100なら十分緻密）
   for (let z = 3; z <= size - capSize - 3; z += 2) {
     for (let x = 3; x <= size - capSize - 3; x += 2) {
       const centerIdx = (z + half) * size + (x + half);
@@ -132,7 +186,6 @@ function greedySelectSpaced(
   const picked: Array<{ x: number; z: number; cx: number; cz: number }> = [];
   const minDistSq = minDist * minDist;
 
-  // シャッフルして多様性を出す
   const pool = candidates.slice();
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -181,214 +234,391 @@ function findMainConnectedComponent(comp: Int32Array): number {
   return best;
 }
 
-function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | null {
-  const { size, waterLevel, swampMaxHeight, mountainMinHeight, snowMinHeight, maxHeight } =
-    GAME_CONFIG.map;
-  const rng = createRng(attemptSeed);
-  const elevNoise = new PerlinNoise2D(attemptSeed ^ 0x13579bdf);
-  const ridgeNoise = new PerlinNoise2D(attemptSeed ^ 0x2468ace1);
-  const moistureNoise = new PerlinNoise2D(attemptSeed ^ 0x55aa33cc);
-  const forestNoise = new PerlinNoise2D(attemptSeed ^ 0x9966aa55);
+/**
+ * 提供された地形生成アルゴリズムを100×100・0.5刻み・和中華国づくりゲーム仕様へ適応移植
+ */
+function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
+  const cfg = GAME_CONFIG.map;
+  const MAP_SIZE = cfg.size;
+  const total = MAP_SIZE * MAP_SIZE;
+  const coordScale = cfg.sourceSize / MAP_SIZE; // 500 / 100 = 5.0
+  const MAX_ELEVATION = cfg.maxHeight;
+  const SEA_LEVEL = cfg.seaLevel;
 
-  const tiles: TileData[] = new Array(size * size);
-  const rawHeights = new Float32Array(size * size);
-  const moistureArr = new Float32Array(size * size);
+  const height = new Float32Array(total);
+  const waterHeight = new Float32Array(total);
+  const riverFlow = new Float32Array(total);
+  const slope = new Float32Array(total);
+  const rawField = new Float32Array(total);
+  const moistField = new Float32Array(total);
+  const plainsField = new Float32Array(total);
 
-  // 2つの山岳峰を配置して雪山と河川の源流が確実に出るようにする
-  const peakAngle = rng() * Math.PI * 2;
-  const peak1X = size * (0.5 + Math.cos(peakAngle) * 0.24);
-  const peak1Z = size * (0.5 + Math.sin(peakAngle) * 0.24);
-  const peak2X = size * (0.5 + Math.cos(peakAngle + Math.PI * 0.85) * 0.26);
-  const peak2Z = size * (0.5 + Math.sin(peakAngle + Math.PI * 0.85) * 0.26);
+  // =====================================================================
+  // STEP 1: ベース地形生成（パーリンノイズ＋リッジ変形＋非線形標高スケーリング）
+  // =====================================================================
+  const ang1 = hash2D(3, 7, seed) * Math.PI;
+  const ang2 = ang1 + 0.85 + hash2D(11, 17, seed) * 0.65;
+  const c1 = Math.cos(ang1);
+  const s1 = Math.sin(ang1);
+  const c2 = Math.cos(ang2);
+  const s2 = Math.sin(ang2);
 
-  // 水域（湖・入り江）を片側に寄せて6バイオームのバランスを美しくする
-  const lakeAngle = peakAngle + Math.PI * (0.42 + rng() * 0.16);
-  const lakeX = size * (0.5 + Math.cos(lakeAngle) * 0.34);
-  const lakeZ = size * (0.5 + Math.sin(lakeAngle) * 0.34);
+  const seaAngle = hash2D(29, 43, seed) * Math.PI * 2;
+  const seaDx = Math.cos(seaAngle);
+  const seaDz = Math.sin(seaAngle);
 
-  const offsetX = rng() * 1000;
-  const offsetZ = rng() * 1000;
+  let maxRaw = -Infinity;
+  let minRaw = Infinity;
 
-  for (let z = 0; z < size; z++) {
-    for (let x = 0; x < size; x++) {
-      const idx = z * size + x;
-      const nx = x / size;
-      const nz = z / size;
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const sx = x * coordScale;
+      const sz = z * coordScale;
 
-      // パーリンノイズ + リッジ変形
-      const base = elevNoise.fbm(nx * 3.8 + offsetX, nz * 3.8 + offsetZ, 4);
-      const ridge = ridgeNoise.ridged(nx * 4.4 + offsetX * 0.5, nz * 4.4 + offsetZ * 0.5, 4);
-      const detail = elevNoise.fbm(nx * 10 + offsetX * 0.2, nz * 10 + offsetZ * 0.2, 2);
+      const e = perlinFbm(x, z, seed, coordScale);
+      const warpX = sx + (perlin2D(sx + 40, sz + 15, 96, seed + 131) - 0.5) * 44;
+      const warpZ = sz + (perlin2D(sx + 190, sz + 75, 96, seed + 173) - 0.5) * 44;
 
-      // 2峰と谷・湖の誘導
-      const dPeak1 = Math.hypot(x - peak1X, z - peak1Z) / (size * 0.26);
-      const dPeak2 = Math.hypot(x - peak2X, z - peak2Z) / (size * 0.22);
-      const peakLift =
-        Math.max(0, 1 - dPeak1 * dPeak1) * 5.2 + Math.max(0, 1 - dPeak2 * dPeak2) * 4.0;
+      const u1 = warpX * c1 - warpZ * s1;
+      const v1 = warpX * s1 + warpZ * c1;
+      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.56 + 120, v1 * 1.28 + 120, 88, seed + 201) * 2.0 - 1.0);
 
-      const dLake = Math.hypot(x - lakeX, z - lakeZ) / (size * 0.24);
-      const lakeDip = Math.max(0, 1 - dLake * dLake) * 2.8;
+      const u2 = warpX * c2 - warpZ * s2;
+      const v2 = warpX * s2 + warpZ * c2;
+      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 0.72 + 40, v2 * 1.22 + 200, 44, seed + 257) * 2.0 - 1.0);
 
-      // 外周を緩やかに海・低地にして自然な島感と水辺を確保
-      const edgeDist = Math.min(x, z, size - 1 - x, size - 1 - z) / (size * 0.14);
-      const edgeDrop = edgeDist < 1 ? (1 - edgeDist) * (1 - edgeDist) * 2.4 : 0;
+      const detailRidge =
+        1.0 - Math.abs(perlin2D(warpX * 1.25 + 80, warpZ * 1.25 + 160, 24, seed + 293) * 2.0 - 1.0);
 
-      let h = 1.6 + base * 3.1 + ridge * 2.3 + (detail - 0.5) * 0.8 + peakLift - lakeDip - edgeDrop;
-      h = Math.max(0.5, Math.min(maxHeight, h));
-      rawHeights[idx] = h;
+      const nx = (x - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
+      const nz = (z - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
+      const seaProj = nx * seaDx + nz * seaDz;
+      const edgeDist = Math.hypot(nx, nz);
+      const seaDrop = Math.max(0, seaProj - 0.16) * 0.42 + Math.max(0, edgeDist - 0.80) * 0.32;
+      const basinGuard = Math.max(0, 0.46 - Math.hypot(nx * 1.05, nz * 1.05)) * 0.16;
 
-      const m = moistureNoise.fbm(nx * 4.2 + offsetZ * 0.7, nz * 4.2 + offsetX * 0.7, 3);
-      moistureArr[idx] = m;
+      const passVal = perlin2D(sx + 260, sz + 170, 74, seed + 307);
+      const passCut = Math.max(0, 0.42 - passVal) * 0.16;
+
+      const rVal =
+        e * 0.38 +
+        Math.pow(ridge1, 1.8) * 0.40 +
+        Math.pow(ridge2, 1.7) * 0.22 +
+        Math.pow(detailRidge, 2.0) * 0.08 +
+        basinGuard -
+        seaDrop -
+        passCut;
+
+      rawField[idx] = rVal;
+      if (rVal > maxRaw) maxRaw = rVal;
+      if (rVal < minRaw) minRaw = rVal;
+
+      moistField[idx] =
+        perlin2D(sx + 310, sz + 90, 96, seed + 311) * 0.58 +
+        perlin2D(sx + 60, sz + 140, 38, seed + 359) * 0.28 +
+        perlin2D(sx + 180, sz + 220, 14, seed + 409) * 0.14;
+
+      plainsField[idx] =
+        perlin2D(sx + 90, sz + 280, 92, seed + 503) * 0.68 +
+        perlin2D(sx + 210, sz + 60, 28, seed + 547) * 0.32;
     }
   }
 
-  // 軽いスムージングで広めの平地（首都候補地）が生まれやすくする
-  const smoothHeights = new Float32Array(size * size);
-  for (let z = 0; z < size; z++) {
-    for (let x = 0; x < size; x++) {
-      let sum = rawHeights[z * size + x] * 4;
-      let w = 4;
-      if (x > 0) { sum += rawHeights[z * size + (x - 1)]; w++; }
-      if (x < size - 1) { sum += rawHeights[z * size + (x + 1)]; w++; }
-      if (z > 0) { sum += rawHeights[(z - 1) * size + x]; w++; }
-      if (z < size - 1) { sum += rawHeights[(z + 1) * size + x]; w++; }
-      smoothHeights[z * size + x] = snapHalf(sum / w);
+  // 海水面クォンタイル閾値調整（100×100でも5首都の陸路を保てる比率）
+  const rawSpan = Math.max(0.001, maxRaw - minRaw);
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < total; i++) {
+    const bin = Math.min(255, Math.max(0, Math.floor(((rawField[i] - minRaw) / rawSpan) * 255)));
+    hist[bin]++;
+  }
+  const targetSeaRatio = cfg.seaRatioBase + hash2D(71, 103, seed) * cfg.seaRatioJitter;
+  const targetSeaCount = Math.floor(total * targetSeaRatio);
+  let acc = 0;
+  let seaBin = 80;
+  for (let b = 0; b < 256; b++) {
+    acc += hist[b];
+    if (acc >= targetSeaCount) {
+      seaBin = b;
+      break;
     }
   }
+  const seaNorm = Math.max(0.14, Math.min(0.66, (seaBin + 0.5) / 256));
 
-  // 河川の源流を自動検出して下流へ経路計算
-  const headwaters: Array<{ x: number; z: number; h: number }> = [];
-  for (let z = 6; z < size - 6; z += 4) {
-    for (let x = 6; x < size - 6; x += 4) {
-      const h = smoothHeights[z * size + x];
-      if (h >= GAME_CONFIG.map.riverHeadwaterMinHeight) {
-        headwaters.push({ x, z, h: h + rng() * 0.4 });
+  // 非線形標高スケーリング（0.5刻み・山頂付近の鋭い峰増幅）
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const i = z * MAP_SIZE + x;
+      const sx = x * coordScale;
+      const sz = z * coordScale;
+      const n = Math.min(1, Math.max(0, (rawField[i] - minRaw) / rawSpan));
+      if (n <= seaNorm) {
+        height[i] = 0.0;
+        waterHeight[i] = SEA_LEVEL;
+      } else {
+        const lt = (n - seaNorm) / Math.max(0.001, 1.0 - seaNorm);
+        let h = SEA_LEVEL + Math.pow(lt, 2.2) * (MAX_ELEVATION - SEA_LEVEL);
+        if (h > MAX_ELEVATION * 0.42) {
+          const altT = Math.min(1.0, (h - MAX_ELEVATION * 0.42) / (MAX_ELEVATION * 0.58));
+          const crag = perlin2D(sx, sz, 10.5, seed + 701) * 2.0 - 1.0;
+          const sharpSpike = (hash2D(x, z, seed + 743) - 0.5) * 1.4;
+          const delta = (crag * 1.4 + sharpSpike * 0.65) * Math.pow(altT, 1.6);
+          h = Math.max(MAX_ELEVATION * 0.38, Math.min(MAX_ELEVATION, h + delta));
+          height[i] = snapHalf(h);
+        } else if (h < 1.35) {
+          height[i] = 0.5;
+        } else if (h < 2.4) {
+          height[i] = 1.0;
+        } else if (h < 3.45) {
+          height[i] = 1.5;
+        } else if (h < 4.35) {
+          height[i] = 2.0;
+        } else {
+          height[i] = snapHalf(h);
+        }
+        waterHeight[i] = 0.0;
       }
     }
   }
-  headwaters.sort((a, b) => b.h - a.h);
 
-  const targetRiverCount =
-    GAME_CONFIG.map.riverCountMin +
-    Math.floor(rng() * (GAME_CONFIG.map.riverCountMax - GAME_CONFIG.map.riverCountMin + 1));
+  // =====================================================================
+  // STEP 2: 河川ネットワークの自動掘削（源流探索・谷筋追跡・浅瀬形成）
+  // =====================================================================
+  const riverNoiseSeedA = seed + 4153;
+  const riverNoiseSeedB = seed + 7919;
+  const sampleRiverRidge = (px: number, pz: number) => {
+    const spx = px * coordScale;
+    const spz = pz * coordScale;
+    const low = perlin2D(spx, spz, 92, riverNoiseSeedA);
+    const mid = perlin2D(spx, spz, 36, riverNoiseSeedB);
+    const hi = perlin2D(spx, spz, 15, riverNoiseSeedA + 97);
+    const combined = low * 0.60 + mid * 0.28 + hi * 0.12;
+    const dev = Math.abs(combined - 0.5);
+    return dev <= 0.085 ? 1.0 : Math.max(0.0, 1.0 - (dev - 0.085) / 0.30);
+  };
+
+  // 源流候補の選定
+  const headwaters: Array<{ x: number; z: number; h: number; rank: number }> = [];
+  const candSources: Array<{ x: number; z: number; h: number; rank: number }> = [];
+  for (let z = 8; z < MAP_SIZE - 8; z += 5) {
+    for (let x = 8; x < MAP_SIZE - 8; x += 5) {
+      const jx = Math.max(4, Math.min(MAP_SIZE - 5, x + Math.floor((hash2D(x, z, seed + 613) - 0.5) * 4)));
+      const jz = Math.max(4, Math.min(MAP_SIZE - 5, z + Math.floor((hash2D(x, z, seed + 619) - 0.5) * 4)));
+      const h = height[jz * MAP_SIZE + jx];
+      if (h >= cfg.riverMinHeadwaterHeight && h <= cfg.riverMaxHeadwaterHeight) {
+        const ridgeBoost = sampleRiverRidge(jx, jz) * 2.2;
+        candSources.push({ x: jx, z: jz, h, rank: h + ridgeBoost });
+      }
+    }
+  }
+  candSources.sort((a, b) => b.rank - a.rank);
+  for (const s of candSources) {
+    if (headwaters.length >= cfg.riverMaxCount) break;
+    if (headwaters.every((hw) => Math.hypot(hw.x - s.x, hw.z - s.z) >= cfg.riverMinHeadwaterSpacing)) {
+      headwaters.push(s);
+    }
+  }
+
+  const isRiverMask = new Uint8Array(total);
+  const isFordMask = new Uint8Array(total);
   const rivers: Array<Array<{ x: number; z: number }>> = [];
-  const riverMask = new Uint8Array(size * size);
-  const fordMask = new Uint8Array(size * size);
-  const chosenSources: Array<{ x: number; z: number }> = [];
+  const rng = createRng(seed ^ 0x51a7c3);
 
-  for (const cand of headwaters) {
-    if (rivers.length >= targetRiverCount) break;
-    let tooClose = false;
-    for (const s of chosenSources) {
-      if (Math.hypot(cand.x - s.x, cand.z - s.z) < 18) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (tooClose) continue;
+  const carveChannel = (x: number, z: number, flowStrength: number, waterLevelHere: number) => {
+    const idx = z * MAP_SIZE + x;
+    isRiverMask[idx] = 1;
+    riverFlow[idx] = Math.max(riverFlow[idx], flowStrength);
+    height[idx] = Math.min(height[idx], Math.max(SEA_LEVEL, snapHalf(waterLevelHere)));
+    waterHeight[idx] = Math.max(waterHeight[idx], height[idx] + 0.12);
+  };
 
-    // 下り坂を辿りながら水域またはマップ端へ
+  for (const hw of headwaters) {
     const path: Array<{ x: number; z: number }> = [];
-    const visited = new Uint8Array(size * size);
-    let cx = cand.x;
-    let cz = cand.z;
-    let curH = smoothHeights[cz * size + cx];
+    const visited = new Uint8Array(total);
+    let cx = hw.x;
+    let cz = hw.z;
+    let curH = height[cz * MAP_SIZE + cx];
     let lastDx = 0;
     let lastDz = 0;
 
-    for (let step = 0; step < 180; step++) {
+    for (let step = 0; step < 150; step++) {
+      const cIdx = cz * MAP_SIZE + cx;
       path.push({ x: cx, z: cz });
-      visited[cz * size + cx] = 1;
-      if (smoothHeights[cz * size + cx] <= waterLevel) break;
-      if (cx <= 1 || cz <= 1 || cx >= size - 2 || cz >= size - 2) break;
-      if (step > 4 && riverMask[cz * size + cx] === 1) break; // 他河川に合流
+      visited[cIdx] = 1;
+      if (height[cIdx] <= 0.0) break;
+      if (cx <= 1 || cz <= 1 || cx >= MAP_SIZE - 2 || cz >= MAP_SIZE - 2) break;
+      if (step > 4 && isRiverMask[cIdx] === 1) break; // 合流
 
       let bestX = -1;
       let bestZ = -1;
       let bestScore = Infinity;
 
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dz === 0) continue;
-          if (Math.abs(dx) + Math.abs(dz) === 2) continue; // 4近傍で自然な連続河川にする
-          const nx = cx + dx;
-          const nz = cz + dz;
-          if (!inBounds(nx, nz, size)) continue;
-          const nIdx = nz * size + nx;
-          if (visited[nIdx]) continue;
-          const nh = smoothHeights[nIdx];
-          // 方向維持ボーナス + 湖・端へのわずかな引力 + ノイズで蛇行
-          const momentum = dx === lastDx && dz === lastDz ? -0.18 : 0;
-          const toLake =
-            (Math.hypot(nx - lakeX, nz - lakeZ) - Math.hypot(cx - lakeX, cz - lakeZ)) * 0.14;
-          const jitter = (rng() - 0.5) * 0.35;
-          const score = nh + momentum + toLake + jitter;
-          if (score < bestScore) {
-            bestScore = score;
-            bestX = nx;
-            bestZ = nz;
-          }
+      const dirs = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      for (const [dx, dz] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (!inBounds(nx, nz, MAP_SIZE)) continue;
+        const nIdx = nz * MAP_SIZE + nx;
+        if (visited[nIdx]) continue;
+        const nh = height[nIdx];
+        const ridgeBonus = sampleRiverRidge(nx, nz) * 0.45;
+        const momentum = dx === lastDx && dz === lastDz ? -0.2 : 0;
+        const jitter = (rng() - 0.5) * 0.28;
+        const score = nh - ridgeBonus + momentum + jitter;
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = nx;
+          bestZ = nz;
         }
       }
 
       if (bestX === -1) break;
-      const nh = smoothHeights[bestZ * size + bestX];
-      if (nh > curH + 0.5) {
-        // 行き止まり盆地は浅く削って進む
-        curH = Math.max(waterLevel, curH - 0.5);
-      } else {
-        curH = nh;
-      }
+      const nh = height[bestZ * MAP_SIZE + bestX];
+      curH = nh > curH ? Math.max(SEA_LEVEL, curH - 0.5) : Math.max(SEA_LEVEL, nh);
       lastDx = bestX - cx;
       lastDz = bestZ - cz;
       cx = bestX;
       cz = bestZ;
     }
 
-    if (path.length >= GAME_CONFIG.map.riverMinLength) {
-      chosenSources.push({ x: cand.x, z: cand.z });
+    if (path.length >= cfg.riverMinLength) {
       rivers.push(path);
-      let prevH = smoothHeights[path[0].z * size + path[0].x];
+      let prevLevel = height[path[0].z * MAP_SIZE + path[0].x];
       for (let i = 0; i < path.length; i++) {
         const pt = path[i];
-        const pIdx = pt.z * size + pt.x;
-        riverMask[pIdx] = 1;
-        // 河川が下り坂になるよう高さを整える（0.5刻み）
-        const nextH = Math.min(prevH, Math.max(waterLevel, smoothHeights[pIdx]));
-        smoothHeights[pIdx] = snapHalf(nextH);
-        prevH = nextH;
-        // 一定間隔で浅瀬（フォード）を設けて陸路が渡れることを明示
-        if (i > 4 && i < path.length - 2 && i % 7 === 0) {
-          fordMask[pIdx] = 1;
+        const pIdx = pt.z * MAP_SIZE + pt.x;
+        const level = Math.min(prevLevel, Math.max(SEA_LEVEL, height[pIdx]));
+        const strength = 0.4 + (i / path.length) * 0.6;
+        carveChannel(pt.x, pt.z, strength, level);
+        prevLevel = level;
+        // 陸路が渡れる浅瀬（フォード）を一定間隔に設ける
+        if (i > 3 && i < path.length - 2 && i % 6 === 0) {
+          isFordMask[pIdx] = 1;
         }
       }
     }
   }
 
-  // 河川が1本もできない地形は作り直し
   if (rivers.length === 0) {
     return null;
   }
 
-  // 河川周囲の湿度を上げて森林や沼地を自然に発生させる
-  for (const r of rivers) {
-    for (const pt of r) {
-      for (let dz = -4; dz <= 4; dz++) {
-        for (let dx = -4; dx <= 4; dx++) {
-          const nx = pt.x + dx;
-          const nz = pt.z + dz;
-          if (!inBounds(nx, nz, size)) continue;
-          const dist = Math.hypot(dx, dz);
-          if (dist <= 4) {
-            const idx = nz * size + nx;
-            moistureArr[idx] = Math.min(1, moistureArr[idx] + (1 - dist / 4) * 0.28);
-          }
-        }
+  // =====================================================================
+  // STEP 2.5: 縁辺海洋BFS探索（孤立した内陸水たまりを「沼地」へ補正）
+  // =====================================================================
+  const isOceanMask = new Uint8Array(total);
+  const oceanQueue = new Int32Array(total);
+  let qHead = 0;
+  let qTail = 0;
+  for (let x = 0; x < MAP_SIZE; x++) {
+    const topIdx = x;
+    const botIdx = (MAP_SIZE - 1) * MAP_SIZE + x;
+    if (height[topIdx] <= 0.0 && !isOceanMask[topIdx]) {
+      isOceanMask[topIdx] = 1;
+      oceanQueue[qTail++] = topIdx;
+    }
+    if (height[botIdx] <= 0.0 && !isOceanMask[botIdx]) {
+      isOceanMask[botIdx] = 1;
+      oceanQueue[qTail++] = botIdx;
+    }
+  }
+  for (let z = 1; z < MAP_SIZE - 1; z++) {
+    const lIdx = z * MAP_SIZE;
+    const rIdx = z * MAP_SIZE + (MAP_SIZE - 1);
+    if (height[lIdx] <= 0.0 && !isOceanMask[lIdx]) {
+      isOceanMask[lIdx] = 1;
+      oceanQueue[qTail++] = lIdx;
+    }
+    if (height[rIdx] <= 0.0 && !isOceanMask[rIdx]) {
+      isOceanMask[rIdx] = 1;
+      oceanQueue[qTail++] = rIdx;
+    }
+  }
+  while (qHead < qTail) {
+    const idx = oceanQueue[qHead++];
+    const cx = idx % MAP_SIZE;
+    const cz = (idx / MAP_SIZE) | 0;
+    const nbs = [
+      [cx + 1, cz],
+      [cx - 1, cz],
+      [cx, cz + 1],
+      [cx, cz - 1],
+    ];
+    for (const [nx, nz] of nbs) {
+      if (!inBounds(nx, nz, MAP_SIZE)) continue;
+      const nIdx = nz * MAP_SIZE + nx;
+      if (!isOceanMask[nIdx] && height[nIdx] <= 0.0) {
+        isOceanMask[nIdx] = 1;
+        oceanQueue[qTail++] = nIdx;
       }
     }
   }
 
-  // バイオーム割り当て
+  const forcedSwamp = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (height[i] <= 0.0 && !isOceanMask[i] && isRiverMask[i] === 0) {
+      // 孤立した内陸水たまりは沼地へ変換
+      height[i] = SEA_LEVEL;
+      waterHeight[i] = 0.0;
+      forcedSwamp[i] = 1;
+    }
+  }
+
+  // 勾配（slope）算出：4近傍との最大標高差
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const h = height[idx];
+      let maxDiff = 0;
+      if (x > 0) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx - 1]));
+      if (x < MAP_SIZE - 1) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx + 1]));
+      if (z > 0) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx - MAP_SIZE]));
+      if (z < MAP_SIZE - 1) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx + MAP_SIZE]));
+      slope[idx] = maxDiff;
+    }
+  }
+
+  // 水辺距離（waterDist）をBFSで算出
+  const waterDist = new Uint16Array(total).fill(65535);
+  const wdQueue = new Int32Array(total);
+  let wdHead = 0;
+  let wdTail = 0;
+  for (let i = 0; i < total; i++) {
+    if (height[i] <= 0.0 || isRiverMask[i] === 1) {
+      waterDist[i] = 0;
+      wdQueue[wdTail++] = i;
+    }
+  }
+  while (wdHead < wdTail) {
+    const idx = wdQueue[wdHead++];
+    const cx = idx % MAP_SIZE;
+    const cz = (idx / MAP_SIZE) | 0;
+    const nd = waterDist[idx] + 1;
+    const nbs = [
+      [cx + 1, cz],
+      [cx - 1, cz],
+      [cx, cz + 1],
+      [cx, cz - 1],
+    ];
+    for (const [nx, nz] of nbs) {
+      if (!inBounds(nx, nz, MAP_SIZE)) continue;
+      const nIdx = nz * MAP_SIZE + nx;
+      if (waterDist[nIdx] > nd) {
+        waterDist[nIdx] = nd;
+        wdQueue[wdTail++] = nIdx;
+      }
+    }
+  }
+
+  // =====================================================================
+  // STEP 3: バイオーム（地質・植生）の厳格な標高帯割り当て
+  // =====================================================================
+  const tiles: TileData[] = new Array(total);
   const biomeCounts: Record<BiomeType, number> = {
     water: 0,
     swamp: 0,
@@ -398,28 +628,45 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
     snow: 0,
   };
 
-  for (let z = 0; z < size; z++) {
-    for (let x = 0; x < size; x++) {
-      const idx = z * size + x;
-      const h = smoothHeights[idx];
-      const m = moistureArr[idx];
-      const f = forestNoise.fbm((x / size) * 7 + offsetX * 0.3, (z / size) * 7 + offsetZ * 0.3, 3);
-      const isRiver = riverMask[idx] === 1;
-      const isFord = fordMask[idx] === 1;
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const h = height[idx];
+      const sl = slope[idx];
+      const wd = waterDist[idx];
+      const m = moistField[idx];
+      const p = plainsField[idx];
+      const isRiver = isRiverMask[idx] === 1;
+      const isFord = isFordMask[idx] === 1;
 
       let biome: BiomeType;
-      if (h <= waterLevel) {
+      let surface: SurfaceType;
+      let buildable = false;
+
+      if (h <= 0.0 || isRiver) {
         biome = 'water';
-      } else if (h >= snowMinHeight) {
+        surface = 'water';
+        buildable = false;
+      } else if (h >= cfg.snowMinHeight) {
         biome = 'snow';
-      } else if (h >= mountainMinHeight) {
+        surface = 'snow';
+        buildable = sl === 0;
+      } else if (h >= cfg.mountainMinHeight) {
         biome = 'mountain';
-      } else if (h <= swampMaxHeight && m > 0.54 && !isRiver) {
+        surface = 'rock';
+        buildable = sl === 0;
+      } else if (forcedSwamp[idx] === 1 || (h >= SEA_LEVEL && h <= cfg.swampMaxHeight && wd <= 4 && sl <= 0.5 && m > 0.56)) {
         biome = 'swamp';
-      } else if (m > 0.47 && f > 0.49 && !isRiver) {
+        surface = 'swamp';
+        buildable = false; // このゲームの仕様：沼地は建設不可
+      } else if (h >= 0.5 && h <= 6.0 && m > 0.48 && p < 0.62) {
         biome = 'forest';
+        surface = 'forest';
+        buildable = sl === 0;
       } else {
         biome = 'plains';
+        surface = 'plains';
+        buildable = sl === 0;
       }
 
       biomeCounts[biome]++;
@@ -427,7 +674,12 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
         x,
         z,
         height: h,
+        waterHeight: waterHeight[idx],
+        riverFlow: riverFlow[idx],
+        slope: sl,
+        buildable,
         biome,
+        surface,
         isRiver,
         isFord,
         moisture: m,
@@ -438,14 +690,48 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
     }
   }
 
-  // 6種類すべてのバイオームが現れているか確認
+  // 海岸線の砂地（SAND）化 & 河川周辺の森林（FOREST）強制適用
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const t = tiles[idx];
+      if (t.biome === 'water' || t.isRiver) continue;
+
+      let adjOcean = false;
+      let adjRiver = false;
+      for (const [dx, dz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = x + dx;
+        const nz = z + dz;
+        if (!inBounds(nx, nz, MAP_SIZE)) continue;
+        const nIdx = nz * MAP_SIZE + nx;
+        if (isOceanMask[nIdx]) adjOcean = true;
+        if (isRiverMask[nIdx]) adjRiver = true;
+      }
+
+      if (adjOcean && t.height <= 1.0 && t.slope <= 0.5 && t.biome === 'plains') {
+        t.surface = 'sand';
+      } else if (adjRiver && t.biome === 'plains') {
+        biomeCounts.plains--;
+        t.biome = 'forest';
+        t.surface = 'forest';
+        biomeCounts.forest++;
+      }
+    }
+  }
+
+  // 6種類すべてのバイオームがしっかり現れているか確認
   const minRequired: Record<BiomeType, number> = {
-    water: 60,
-    swamp: 25,
-    plains: 400,
+    water: 100,
+    swamp: 20,
+    plains: 450,
     forest: 250,
-    mountain: 120,
-    snow: 20,
+    mountain: 100,
+    snow: 16,
   };
   for (const key of Object.keys(minRequired) as BiomeType[]) {
     if (biomeCounts[key] < minRequired[key]) {
@@ -453,21 +739,20 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
     }
   }
 
-  // 陸路で接続された最大領域を求め、首都を置ける平地が5か所以上取れるか確認
-  const comp = computeLandComponents(tiles, size);
+  // 陸路接続された最大領域内で、標高差0の5×5首都候補地が5か所以上取れるか確認
+  const comp = computeLandComponents(tiles, MAP_SIZE);
   const mainComp = findMainConnectedComponent(comp);
   if (mainComp < 0) return null;
 
-  const candidates = collectCapitalCandidatesInComponent(tiles, size, comp, mainComp);
-  if (candidates.length < GAME_CONFIG.map.requiredCapitalSpots) {
+  const candidates = collectCapitalCandidatesInComponent(tiles, MAP_SIZE, comp, mainComp);
+  if (candidates.length < cfg.requiredCapitalSpots) {
     return null;
   }
 
-  // 41マス以上（ダメなら35マス以上）離して5か所取れるかも事前検証
   let picked = greedySelectSpaced(
     candidates,
     [],
-    GAME_CONFIG.map.requiredCapitalSpots,
+    cfg.requiredCapitalSpots,
     GAME_CONFIG.enemies.preferredMinDistance,
     rng
   );
@@ -475,7 +760,7 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
     picked = greedySelectSpaced(
       candidates,
       [],
-      GAME_CONFIG.map.requiredCapitalSpots,
+      cfg.requiredCapitalSpots,
       GAME_CONFIG.enemies.fallbackMinDistance,
       rng
     );
@@ -485,9 +770,9 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
   }
 
   return {
-    size,
+    size: MAP_SIZE,
     seed: seedStr,
-    numericSeed: attemptSeed,
+    numericSeed: seed,
     tiles,
     rivers,
     biomeCounts,
@@ -496,7 +781,7 @@ function generateSingleAttempt(seedStr: string, attemptSeed: number): MapData | 
 }
 
 /**
- * 100×100マップ生成（6バイオーム＋河川＋首都候補5か所＋陸路接続を保証）
+ * 100×100マップ生成（6バイオーム＋砂浜＋河川＋完全平地な首都候補5か所＋陸路接続を保証）
  */
 export function generateMap(seedStr: string): MapData {
   const baseSeed = hashSeedString(seedStr || 'TATKAI');
@@ -507,18 +792,15 @@ export function generateMap(seedStr: string): MapData {
       return map;
     }
   }
-
-  // 万一のフォールバック：条件を緩めて必ず返す
-  const fallbackSeed = (baseSeed ^ 0xa5a5a5a5) >>> 0;
-  const fallback = generateRelaxedFallback(seedStr, fallbackSeed);
-  return fallback;
+  // フォールバック：必ず5つの完全平地・6バイオーム・河川を含むマップを返す
+  return generateRelaxedFallback(seedStr, (baseSeed ^ 0xa5a5a5a5) >>> 0);
 }
 
 function generateRelaxedFallback(seedStr: string, seed: number): MapData {
-  const { size, waterLevel, swampMaxHeight, mountainMinHeight, snowMinHeight } = GAME_CONFIG.map;
-  const noise = new PerlinNoise2D(seed);
-  const ridgeNoise = new PerlinNoise2D(seed ^ 0x12345678);
-  const tiles: TileData[] = new Array(size * size);
+  const cfg = GAME_CONFIG.map;
+  const MAP_SIZE = cfg.size;
+  const coordScale = cfg.sourceSize / MAP_SIZE;
+  const tiles: TileData[] = new Array(MAP_SIZE * MAP_SIZE);
   const rivers: Array<Array<{ x: number; z: number }>> = [];
   const biomeCounts: Record<BiomeType, number> = {
     water: 0,
@@ -529,34 +811,53 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
     snow: 0,
   };
 
-  for (let z = 0; z < size; z++) {
-    for (let x = 0; x < size; x++) {
-      const idx = z * size + x;
-      const dx = (x - 22) / 18;
-      const dz = (z - 22) / 18;
-      const peak = Math.max(0, 1 - (dx * dx + dz * dz)) * 6.5;
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const sx = x * coordScale;
+      const sz = z * coordScale;
+      const dx = (x - 20) / 16;
+      const dz = (z - 22) / 16;
+      const peak = Math.max(0, 1 - (dx * dx + dz * dz)) * 9.5;
       const lx = (x - 86) / 16;
       const lz = (z - 84) / 16;
-      const lake = Math.max(0, 1 - (lx * lx + lz * lz)) * 3.0;
-      const n = noise.fbm(x * 0.04, z * 0.04, 3);
-      const r = ridgeNoise.ridged(x * 0.035, z * 0.035, 3);
-      let h = snapHalf(Math.max(0.5, Math.min(9.0, 2.2 + n * 1.4 + r * 1.2 + peak - lake)));
+      const lake = Math.max(0, 1 - (lx * lx + lz * lz)) * 2.5;
+      const m = perlin2D(sx + 310, sz + 90, 96, seed + 311);
+
+      let h = snapHalf(Math.max(0.0, Math.min(cfg.maxHeight, 1.5 + peak - lake)));
       let biome: BiomeType = 'plains';
-      if (h <= waterLevel) biome = 'water';
-      else if (h >= snowMinHeight) biome = 'snow';
-      else if (h >= mountainMinHeight) biome = 'mountain';
-      else if (h <= swampMaxHeight && x > 66 && z > 66) biome = 'swamp';
-      else if (n > 0.56) biome = 'forest';
+      let surface: SurfaceType = 'plains';
+      if (h <= 0.0) {
+        biome = 'water';
+        surface = 'water';
+      } else if (h >= cfg.snowMinHeight) {
+        biome = 'snow';
+        surface = 'snow';
+      } else if (h >= cfg.mountainMinHeight) {
+        biome = 'mountain';
+        surface = 'rock';
+      } else if (h <= 1.0 && x > 68 && z > 66) {
+        biome = 'swamp';
+        surface = 'swamp';
+      } else if (m > 0.56) {
+        biome = 'forest';
+        surface = 'forest';
+      }
 
       biomeCounts[biome]++;
       tiles[idx] = {
         x,
         z,
         height: h,
+        waterHeight: h <= 0 ? cfg.seaLevel : 0,
+        riverFlow: 0,
+        slope: 0,
+        buildable: biome !== 'water' && biome !== 'swamp',
         biome,
+        surface,
         isRiver: false,
         isFord: false,
-        moisture: n,
+        moisture: m,
         buildingId: null,
         nationId: -1,
         hasDecor: false,
@@ -564,41 +865,61 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
     }
   }
 
-  // 斜めに流れる河川を1本掘る
+  // 斜めの河川を掘削
   const river: Array<{ x: number; z: number }> = [];
   for (let i = 24; i <= 84; i++) {
     const rx = i;
-    const rz = Math.round(i + Math.sin(i * 0.14) * 5);
-    if (inBounds(rx, rz, size)) {
-      const t = tiles[rz * size + rx];
+    const rz = Math.round(i + Math.sin(i * 0.14) * 4);
+    if (inBounds(rx, rz, MAP_SIZE)) {
+      const t = tiles[rz * MAP_SIZE + rx];
       t.isRiver = true;
-      t.isFord = i % 7 === 0;
-      t.height = Math.max(waterLevel, Math.min(t.height, 2.5));
+      t.isFord = i % 6 === 0;
+      t.biome = 'water';
+      t.surface = 'water';
+      t.buildable = false;
+      t.height = Math.max(cfg.seaLevel, Math.min(t.height, 1.5));
+      t.waterHeight = t.height + 0.12;
       river.push({ x: rx, z: rz });
     }
   }
   rivers.push(river);
 
+  // 5か所の完全平地を確保
+  const spots = [
+    { x: 46, z: 24 },
+    { x: 18, z: 58 },
+    { x: 64, z: 50 },
+    { x: 44, z: 76 },
+    { x: 74, z: 22 },
+  ];
+  for (const s of spots) {
+    for (let dz = 0; dz < 5; dz++) {
+      for (let dx = 0; dx < 5; dx++) {
+        const t = tiles[(s.z + dz) * MAP_SIZE + (s.x + dx)];
+        t.height = 1.5;
+        t.biome = 'plains';
+        t.surface = 'plains';
+        t.isRiver = false;
+        t.buildable = true;
+        t.slope = 0;
+      }
+    }
+  }
+
   return {
-    size,
+    size: MAP_SIZE,
     seed: seedStr,
     numericSeed: seed,
     tiles,
     rivers,
     biomeCounts,
-    capitalSpots: [
-      { x: 45, z: 25 },
-      { x: 18, z: 58 },
-      { x: 65, z: 52 },
-      { x: 44, z: 76 },
-      { x: 74, z: 24 },
-    ],
+    capitalSpots: spots,
   };
 }
 
 /**
  * プレイヤーの首都位置から、同じ陸路でつながり、41マス以上（無理なら35マス以上）離れた
- * 敵国の首都候補4か所を自動算出
+ * 敵国の首都候補4か所を自動算出（すべて標高差0の完全平地）
  */
 export function findEnemyCapitalOrigins(
   map: MapData,
@@ -620,7 +941,6 @@ export function findEnemyCapitalOrigins(
   const rng = createRng(map.numericSeed ^ (playerOriginX * 73856093) ^ (playerOriginZ * 19349663));
 
   const count = GAME_CONFIG.enemies.count;
-  // まずは41マス以上を試す
   let picked = greedySelectSpaced(
     candidates,
     [playerCenter],
@@ -628,7 +948,6 @@ export function findEnemyCapitalOrigins(
     GAME_CONFIG.enemies.preferredMinDistance,
     rng
   );
-  // 無理な地形なら35マスまで段階的に縮める
   if (!picked) {
     picked = greedySelectSpaced(
       candidates,
@@ -638,7 +957,6 @@ export function findEnemyCapitalOrigins(
       rng
     );
   }
-  // それでも足りない極端な場合の最善探索（段階緩和）
   if (!picked) {
     for (let dist = GAME_CONFIG.enemies.fallbackMinDistance - 2; dist >= 16; dist -= 3) {
       picked = greedySelectSpaced(candidates, [playerCenter], count, dist, rng);
@@ -650,7 +968,6 @@ export function findEnemyCapitalOrigins(
     return picked.map((p) => ({ x: p.x, z: p.z }));
   }
 
-  // 最終安全策：事前計算したcapitalSpotsから選ぶ
   return map.capitalSpots
     .filter((s) => Math.hypot(s.x - playerOriginX, s.z - playerOriginZ) > 10)
     .slice(0, count);
@@ -660,7 +977,6 @@ export function findEnemyCapitalOrigins(
  * 首都中心座標リストから統治範囲（半径20マス、重複時は近いほうの首都に所属）を全タイルへ割り当てる
  */
 export function assignTerritories(map: MapData, nations: NationState[]): void {
-  const size = map.size;
   const r = GAME_CONFIG.map.territoryRadius;
   const rSq = r * r;
 
@@ -680,5 +996,4 @@ export function assignTerritories(map: MapData, nations: NationState[]): void {
     }
     t.nationId = bestNation;
   }
-  void size;
 }

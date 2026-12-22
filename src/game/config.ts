@@ -5,6 +5,10 @@
 
 export type BiomeType = 'water' | 'swamp' | 'plains' | 'forest' | 'mountain' | 'snow';
 
+export type SurfaceType = 'water' | 'swamp' | 'plains' | 'forest' | 'rock' | 'snow' | 'sand';
+
+export type HumanJob = 'unemployed' | 'soldier';
+
 export type ResourceKey = 'gold' | 'food' | 'wood' | 'stone';
 
 export type BuildingType =
@@ -60,24 +64,29 @@ export interface NationPalette {
 }
 
 export const GAME_CONFIG = {
-  // === マップ生成 ===
+  // === マップ生成（提供アルゴリズムを100×100・0.5刻みスケールへ調整） ===
   map: {
     size: 100, // 100×100マス
+    sourceSize: 500, // 元コード基準サイズ（周波数・距離スケーリング用）
     heightStep: 0.5, // 高さ刻み
-    maxHeight: 9.0,
-    waterLevel: 1.5, // これ以下が水域（<= 1.5）
-    swampMaxHeight: 2.0, // 低湿地帯の高さ上限
-    mountainMinHeight: 5.5, // 山岳開始高さ
-    snowMinHeight: 7.5, // 雪山開始高さ
-    riverCountMin: 2,
-    riverCountMax: 4,
-    riverMinLength: 26,
-    riverHeadwaterMinHeight: 5.0,
-    maxMapGenRetries: 24,
-    requiredCapitalSpots: 5, // 首都を置ける平地が最低5か所必要
-    maxSlopeForCapital: 0.5, // 首都敷地内の最大高低差
+    maxHeight: 11.5, // 100×100で見映えと可読性のバランスが良い最大標高
+    seaLevel: 0.5, // 海面の高さ（陸地は0.5以上、海底は0.0）
+    waterLevel: 0.5, // 描画・判定上の基準水面
+    seaRatioBase: 0.24, // クォンタイル閾値（海・水域の基準比率：5首都と陸路を確保）
+    seaRatioJitter: 0.05, // シードに応じた比率ゆらぎ
+    swampMaxHeight: 1.5, // 低湿地帯の高さ上限
+    mountainMinHeight: 5.5, // 岩肌（山岳）開始高さ
+    snowMinHeight: 8.2, // 雪山開始高さ
+    riverMaxCount: 6, // 源流候補上限
+    riverMinHeadwaterHeight: 4.0,
+    riverMaxHeadwaterHeight: 10.5,
+    riverMinHeadwaterSpacing: 16,
+    riverMinLength: 16,
+    maxMapGenRetries: 28,
+    requiredCapitalSpots: 5, // 首都を置ける完全平地が最低5か所必要
+    maxSlopeForCapital: 0.0, // 首都敷地内に標高差があると配置不可
     maxStepForLandRoute: 0.5, // 陸路接続時の隣接高低差上限
-    maxSlopeForBuilding: 0.5, // 建設敷地内の最大高低差
+    maxSlopeForBuilding: 0.0, // 建設マス内に標高差があると建設不可
     territoryRadius: 20, // 首都中心から半径20マス
   },
 
