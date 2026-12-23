@@ -73,6 +73,22 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
             } else if (lb.kind === 'target') {
               el.className =
                 'whitespace-nowrap border border-[#fca5a5] bg-[#991b1b]/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-md';
+            } else if (lb.kind === 'carrierWork') {
+              el.className =
+                'border border-[#38bdf8]/80 bg-[#12161c]/92 px-2 py-0.5 text-[10px] font-bold text-[#e0f2fe] shadow-md';
+              el.style.borderColor = lb.color ?? '#38bdf8';
+              const textEl = document.createElement('div');
+              textEl.className = 'whitespace-nowrap tabular-nums';
+              textEl.dataset.role = 'text';
+              const barWrap = document.createElement('div');
+              barWrap.className = 'mt-0.5 h-1 w-full bg-[#24303c]';
+              const barFill = document.createElement('div');
+              barFill.className = 'h-full';
+              barFill.style.backgroundColor = lb.color ?? '#38bdf8';
+              barFill.dataset.role = 'fill';
+              barWrap.appendChild(barFill);
+              el.appendChild(textEl);
+              el.appendChild(barWrap);
             } else if (lb.kind === 'storageFull') {
               el.className =
                 'flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#f59e0b] bg-[#3b1d0c]/95 px-1.5 py-0.5 text-[10px] font-bold text-[#fde68a] shadow-md';
@@ -98,7 +114,7 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
           // サブピクセル丸めなしの滑らかなGPU合成移動
           el.style.transform = `translate3d(${lb.x.toFixed(2)}px, ${lb.y.toFixed(2)}px, 0) translate(-50%, -100%)`;
 
-          if (lb.kind === 'building') {
+          if (lb.kind === 'building' || lb.kind === 'carrierWork') {
             const textEl = el.querySelector('[data-role="text"]') as HTMLDivElement | null;
             if (textEl && textEl.textContent !== lb.text) textEl.textContent = lb.text;
             const fillEl = el.querySelector('[data-role="fill"]') as HTMLDivElement | null;

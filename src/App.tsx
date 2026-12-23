@@ -83,6 +83,7 @@ export default function App() {
           onLaunchInvasion={() => engineRef.current?.launchInvasion()}
           onRetreatInvasion={() => engineRef.current?.retreatInvasion()}
           onFocusCapital={() => engineRef.current?.focusPlayerCapital()}
+          onFocusWorldPos={(wx, wz) => engineRef.current?.focusWorldPos(wx, wz)}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
           onResetCamera={() => engineRef.current?.resetCameraView()}

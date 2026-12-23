@@ -18,6 +18,7 @@ export interface PathNode {
 
 export interface FindPathOptions {
   allowBuildingIds?: Set<string>;
+  canEnterBuildingTile?: (buildingId: string, tx: number, tz: number) => boolean;
   maxExpanded?: number;
 }
 
@@ -33,13 +34,24 @@ export function isTileWalkableBase(t: TileData): boolean {
   return true;
 }
 
-/** タイルが経路通行可能か判定 */
+/** タイルが経路通行可能か判定（建物の1×1マス通行定義と共通） */
 export function isTilePassable(
   t: TileData,
-  allowBuildingIds?: Set<string>
+  allowBuildingIds?: Set<string>,
+  canEnterBuildingTile?: (buildingId: string, tx: number, tz: number) => boolean
 ): boolean {
   if (!isTileWalkableBase(t)) return false;
-  if (t.buildingId !== null && (!allowBuildingIds || !allowBuildingIds.has(t.buildingId))) {
+  if (t.buildingId !== null) {
+    if (allowBuildingIds && allowBuildingIds.has(t.buildingId)) {
+      // 許可された建物IDでも、通行定義が提供されていれば塀・屋根部分は通れない！
+      if (canEnterBuildingTile) {
+        return canEnterBuildingTile(t.buildingId, t.x, t.z);
+      }
+      return true;
+    }
+    if (canEnterBuildingTile && canEnterBuildingTile(t.buildingId, t.x, t.z)) {
+      return true;
+    }
     return false;
   }
   return true;
@@ -58,12 +70,13 @@ export function findNearestPassableTile(
   tx: number,
   tz: number,
   allowBuildingIds?: Set<string>,
-  maxRadius = 4
+  maxRadius = 4,
+  canEnterBuildingTile?: (buildingId: string, tx: number, tz: number) => boolean
 ): { x: number; z: number } | null {
   const size = map.size;
   const cx = Math.max(0, Math.min(size - 1, tx));
   const cz = Math.max(0, Math.min(size - 1, tz));
-  if (isTilePassable(map.tiles[cz * size + cx], allowBuildingIds)) {
+  if (isTilePassable(map.tiles[cz * size + cx], allowBuildingIds, canEnterBuildingTile)) {
     return { x: cx, z: cz };
   }
   for (let r = 1; r <= maxRadius; r++) {
@@ -75,7 +88,7 @@ export function findNearestPassableTile(
         const nx = cx + dx;
         const nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
-        if (!isTilePassable(map.tiles[nz * size + nx], allowBuildingIds)) continue;
+        if (!isTilePassable(map.tiles[nz * size + nx], allowBuildingIds, canEnterBuildingTile)) continue;
         const d = dx * dx + dz * dz;
         if (d < bestD) {
           bestD = d;
@@ -201,11 +214,25 @@ export function findPathWorld(
   const rawGx = Math.max(0, Math.min(size - 1, Math.floor(goalWx + half)));
   const rawGz = Math.max(0, Math.min(size - 1, Math.floor(goalWz + half)));
 
-  const startTile = findNearestPassableTile(map, rawSx, rawSz, options.allowBuildingIds, 4);
+  const startTile = findNearestPassableTile(
+    map,
+    rawSx,
+    rawSz,
+    options.allowBuildingIds,
+    4,
+    options.canEnterBuildingTile
+  );
   if (!startTile) {
     return { reachable: false, path: [], reason: '出発地点が通行不能です。' };
   }
-  const goalTile = findNearestPassableTile(map, rawGx, rawGz, options.allowBuildingIds, 4);
+  const goalTile = findNearestPassableTile(
+    map,
+    rawGx,
+    rawGz,
+    options.allowBuildingIds,
+    4,
+    options.canEnterBuildingTile
+  );
   if (!goalTile) {
     return { reachable: false, path: [], reason: '目的地が水域または建物に塞がれています。' };
   }
@@ -263,14 +290,17 @@ export function findPathWorld(
       const nIdx = nz * size + nx;
       if (_closed[nIdx] === stamp) continue;
       const nt = map.tiles[nIdx];
-      if (!isTilePassable(nt, options.allowBuildingIds)) continue;
+      if (!isTilePassable(nt, options.allowBuildingIds, options.canEnterBuildingTile)) continue;
       if (!canStepBetween(curTile, nt)) continue;
 
-      // 斜め移動の角抜け防止（両脇の少なくとも両方通行可）
+      // 斜め移動の角抜け防止（両脇とも通行可能でないと斜めに通れない）
       if (dx !== 0 && dz !== 0) {
         const s1 = map.tiles[cz * size + nx];
         const s2 = map.tiles[nz * size + cx];
-        if (!isTilePassable(s1, options.allowBuildingIds) || !isTilePassable(s2, options.allowBuildingIds)) {
+        if (
+          !isTilePassable(s1, options.allowBuildingIds, options.canEnterBuildingTile) ||
+          !isTilePassable(s2, options.allowBuildingIds, options.canEnterBuildingTile)
+        ) {
           continue;
         }
       }

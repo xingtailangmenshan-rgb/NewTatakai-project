@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BarChart3,
   BookOpen,
+  Bug,
+  Crosshair,
   GripVertical,
   Hammer,
   Minus,
@@ -36,6 +39,7 @@ import {
   StoneIcon,
   WoodIcon,
 } from './Icons';
+import { SaveLoadModal } from './SaveLoadModal';
 import { TopUtilityControls } from './TopUtilityModals';
 
 type DockTab = 'build' | 'jobs' | 'military' | 'research' | 'report' | null;
@@ -59,6 +63,7 @@ interface GameHUDProps {
   onLaunchInvasion: () => void;
   onRetreatInvasion: () => void;
   onFocusCapital: () => void;
+  onFocusWorldPos: (wx: number, wz: number) => void;
   onToggleMute: () => void;
   onSetRealSecondsPerGameHour: (seconds: number) => void;
   onResetCamera: () => void;
@@ -252,6 +257,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onLaunchInvasion,
   onRetreatInvasion,
   onFocusCapital,
+  onFocusWorldPos,
   onToggleMute,
   onSetRealSecondsPerGameHour,
   onResetCamera,
@@ -263,6 +269,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [showNationDebug, setShowNationDebug] = useState(false);
+  const [defeatLoadOpen, setDefeatLoadOpen] = useState(false);
 
   // 建築アイコン 0.5秒長押し説明ポップアップ
   const [inspectedBuildType, setInspectedBuildType] = useState<BuildingType | null>(null);
@@ -507,9 +515,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* === 上部中央通知（建設バー・侵略選択バー・トースト） === */}
+      {/* === 上部中央通知（侵略警告・建設バー・侵略選択バー・トースト） === */}
       <div className="pointer-events-none mt-2 flex flex-col items-center gap-2 px-4">
-        {!snap.hasCapital && !snap.activeBuildType && (
+        {snap.incomingAlert && snap.incomingAlert.active && !snap.defeat && !snap.victory && (
+          <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border-2 border-[#ef4444] bg-[#450a0a]/95 px-4 py-2 text-xs font-bold text-[#fee2e2] shadow-[0_6px_24px_rgba(239,68,68,0.45)]">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#fca5a5]" />
+            <span>{snap.incomingAlert.message}</span>
+            <button
+              type="button"
+              onClick={() =>
+                onFocusWorldPos(snap.incomingAlert!.targetX, snap.incomingAlert!.targetZ)
+              }
+              className="flex cursor-pointer items-center gap-1 border border-[#fca5a5] bg-[#991b1b] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#b91c1c]"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              <span>視点移動</span>
+            </button>
+          </div>
+        )}
+
+        {!snap.hasCapital && !snap.activeBuildType && !snap.defeat && (
           <div className="border border-[#d4af6a] bg-[#201d19]/92 px-4 py-1.5 text-xs font-bold tracking-wide text-[#f7e9c4] shadow-md">
             下部の「建築」から「首都（宮廷）」を選んで配置してください
           </div>
@@ -1011,79 +1036,165 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             {/* 5. レポートパネル */}
             {activeTab === 'report' && (
-              <div className="game-scroll grid max-h-[290px] grid-cols-1 gap-4 overflow-y-auto p-4 md:grid-cols-2">
+              <div className="game-scroll flex max-h-[300px] flex-col gap-4 overflow-y-auto p-4">
+                {/* 残存国の一覧（仕様書6） */}
                 <div>
-                  <h3 className="mb-2 text-xs font-bold text-[#d4af6a]">
-                    資源ごとの1日あたり収支内訳
-                  </h3>
-                  <div className="flex flex-col divide-y divide-[#332e26] border border-[#3a342a] bg-[#24211c]">
-                    {RESOURCE_META.map(({ key, label, Icon }) => {
-                      const br = snap.breakdown[key];
-                      return (
-                        <div key={key} className="p-2.5">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Icon className="h-4 w-4" />
-                              <span className="text-xs font-bold text-[#f3efe6]">{label}</span>
-                            </div>
-                            <span
-                              className={`text-xs font-bold tabular-nums ${
-                                br.netPerDay > 0
-                                  ? 'text-[#7fd17c]'
-                                  : br.netPerDay < 0
-                                  ? 'text-[#f07c70]'
-                                  : 'text-[#a59c8d]'
-                              }`}
-                            >
-                              合計 {formatNet(Math.round(br.netPerDay))}/日
-                            </span>
-                          </div>
-                          {br.sources.length === 0 ? (
-                            <p className="mt-1 pl-6 text-[11px] text-[#8d8476]">変動なし</p>
-                          ) : (
-                            <div className="mt-1.5 flex flex-col gap-0.5 pl-6">
-                              {br.sources.map((s, idx) => (
-                                <div key={idx} className="flex items-center justify-between text-[11px] tabular-nums">
-                                  <span className="text-[#c5bcac]">{s.label}</span>
-                                  <span className={s.amountPerDay >= 0 ? 'text-[#89d686]' : 'text-[#f08b80]'}>
-                                    {formatNet(Math.round(s.amountPerDay))}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-[#d4af6a]">
+                      各国状況（生存 {snap.nationReports.filter((n) => !n.defeated).length} /{' '}
+                      {snap.nationReports.length}）
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowNationDebug((v) => !v)}
+                      className={`flex cursor-pointer items-center gap-1 border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                        showNationDebug
+                          ? 'border-[#d4af6a] bg-[#362f1f] text-[#f5cb5c]'
+                          : 'border-[#4a4134] bg-[#24211c] text-[#b4aa98] hover:border-[#8f7a53] hover:text-white'
+                      }`}
+                    >
+                      <Bug className="h-3 w-3" />
+                      <span>デバッグ表示</span>
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto border border-[#3a342a] bg-[#24211c]">
+                    <table className="w-full min-w-[420px] border-collapse text-left text-[11px]">
+                      <thead>
+                        <tr className="border-b border-[#3a342a] bg-[#1b1915] text-[#b4aa98]">
+                          <th className="px-2.5 py-1.5 font-bold">国名</th>
+                          <th className="px-2.5 py-1.5 text-right font-bold">領土</th>
+                          <th className="px-2.5 py-1.5 text-right font-bold">人口</th>
+                          <th className="px-2.5 py-1.5 text-right font-bold">兵力</th>
+                          {showNationDebug && (
+                            <>
+                              <th className="px-2.5 py-1.5 text-right font-bold">資源（金/食/木/石）</th>
+                              <th className="px-2.5 py-1.5 font-bold">直近の行動</th>
+                            </>
                           )}
-                        </div>
-                      );
-                    })}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#332e26]">
+                        {snap.nationReports.map((nr) => (
+                          <tr
+                            key={nr.id}
+                            className={nr.defeated ? 'opacity-45' : ''}
+                          >
+                            <td className="px-2.5 py-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="inline-block h-2.5 w-2.5 shrink-0"
+                                  style={{ backgroundColor: nr.borderColor }}
+                                />
+                                <span className="font-bold text-[#f3efe6]">{nr.name}</span>
+                                {nr.isPlayer && (
+                                  <span className="text-[10px] text-[#7fd17c]">（自国）</span>
+                                )}
+                                {nr.defeated && (
+                                  <span className="text-[10px] font-bold text-[#f07c70]">滅亡</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums text-[#e8e0cf]">
+                              {nr.territoryTiles}マス
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums text-[#e8e0cf]">
+                              {nr.population}人
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums text-[#f5cb5c]">
+                              {nr.soldiers}人
+                            </td>
+                            {showNationDebug && (
+                              <>
+                                <td className="whitespace-nowrap px-2.5 py-1.5 text-right tabular-nums text-[#cfc7b8]">
+                                  {nr.resources.gold}/{nr.resources.food}/{nr.resources.wood}/
+                                  {nr.resources.stone}
+                                </td>
+                                <td className="max-w-[180px] truncate px-2.5 py-1.5 text-[#a9c7e8]">
+                                  {nr.lastActionText || '—'}
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
 
-                <div>
-                  <h3 className="mb-2 text-xs font-bold text-[#d4af6a]">
-                    建設中の建物（{snap.constructing.length}棟）
-                  </h3>
-                  {snap.constructing.length === 0 ? (
-                    <div className="border border-[#3a342a] bg-[#24211c] p-4 text-center text-xs text-[#9c9384]">
-                      現在建設中の建物はありません
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      {snap.constructing.map((c) => (
-                        <div key={c.id} className="border border-[#3a342a] bg-[#24211c] p-2.5">
-                          <div className="flex items-center justify-between text-xs tabular-nums">
-                            <span className="font-bold text-[#f3efe6]">{c.name}</span>
-                            <span className="text-[#f5cb5c]">残り {formatMmSs(c.remainingHours)}</span>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <h3 className="mb-2 text-xs font-bold text-[#d4af6a]">
+                      資源ごとの1日あたり収支内訳
+                    </h3>
+                    <div className="flex flex-col divide-y divide-[#332e26] border border-[#3a342a] bg-[#24211c]">
+                      {RESOURCE_META.map(({ key, label, Icon }) => {
+                        const br = snap.breakdown[key];
+                        return (
+                          <div key={key} className="p-2.5">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <Icon className="h-4 w-4" />
+                                <span className="text-xs font-bold text-[#f3efe6]">{label}</span>
+                              </div>
+                              <span
+                                className={`text-xs font-bold tabular-nums ${
+                                  br.netPerDay > 0
+                                    ? 'text-[#7fd17c]'
+                                    : br.netPerDay < 0
+                                    ? 'text-[#f07c70]'
+                                    : 'text-[#a59c8d]'
+                                }`}
+                              >
+                                合計 {formatNet(Math.round(br.netPerDay))}/日
+                              </span>
+                            </div>
+                            {br.sources.length === 0 ? (
+                              <p className="mt-1 pl-6 text-[11px] text-[#8d8476]">変動なし</p>
+                            ) : (
+                              <div className="mt-1.5 flex flex-col gap-0.5 pl-6">
+                                {br.sources.map((s, idx) => (
+                                  <div key={idx} className="flex items-center justify-between text-[11px] tabular-nums">
+                                    <span className="text-[#c5bcac]">{s.label}</span>
+                                    <span className={s.amountPerDay >= 0 ? 'text-[#89d686]' : 'text-[#f08b80]'}>
+                                      {formatNet(Math.round(s.amountPerDay))}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          <div className="mt-1.5 h-1.5 w-full bg-[#151310]">
-                            <div
-                              className="h-full bg-[#eab308]"
-                              style={{ width: `${Math.round(c.progress * 100)}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
-                  )}
+                  </div>
+
+                  <div>
+                    <h3 className="mb-2 text-xs font-bold text-[#d4af6a]">
+                      建設中の建物（{snap.constructing.length}棟）
+                    </h3>
+                    {snap.constructing.length === 0 ? (
+                      <div className="border border-[#3a342a] bg-[#24211c] p-4 text-center text-xs text-[#9c9384]">
+                        現在建設中の建物はありません
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2">
+                        {snap.constructing.map((c) => (
+                          <div key={c.id} className="border border-[#3a342a] bg-[#24211c] p-2.5">
+                            <div className="flex items-center justify-between text-xs tabular-nums">
+                              <span className="font-bold text-[#f3efe6]">{c.name}</span>
+                              <span className="text-[#f5cb5c]">残り {formatMmSs(c.remainingHours)}</span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 w-full bg-[#151310]">
+                              <div
+                                className="h-full bg-[#eab308]"
+                                style={{ width: `${Math.round(c.progress * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -1133,7 +1244,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               天下統一
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#e9e1d0]">
-              すべての敵国の宮廷を制圧しました！
+              自国以外のすべての国が滅亡しました！
               <br />
               （達成：{snap.year}年 {snap.month}月 {snap.day}日）
             </p>
@@ -1146,6 +1257,49 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* === 敗北画面 === */}
+      {snap.defeat && (
+        <div className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/74 px-4">
+          <div className="flex w-full max-w-md flex-col items-center border-2 border-[#b91c1c] bg-[#1e1413]/98 px-8 py-9 text-center shadow-[0_24px_60px_rgba(0,0,0,0.85)]">
+            <h2 className="font-display text-4xl font-black tracking-[0.18em] text-[#f87171]">
+              敗北
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-[#f1dedb]">
+              自国の宮廷が陥落し、国は滅亡しました。
+              <br />
+              （{snap.year}年 {snap.month}月 {snap.day}日）
+            </p>
+            <div className="mt-7 flex w-full flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDefeatLoadOpen(true)}
+                className="mc-btn h-11 w-full cursor-pointer border border-[#d4af6a] bg-[#362f1f] text-sm font-bold tracking-[0.1em] text-[#fffaf0] hover:bg-[#463d28]"
+              >
+                ロード
+              </button>
+              <button
+                type="button"
+                onClick={onReturnTitle}
+                className="mc-btn mc-btn-primary h-11 w-full cursor-pointer text-sm font-bold tracking-[0.1em] text-[#fffaf0]"
+              >
+                タイトルへ戻る
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {defeatLoadOpen && (
+        <SaveLoadModal
+          mode="load"
+          onClose={() => setDefeatLoadOpen(false)}
+          onImportSave={(data) => {
+            setDefeatLoadOpen(false);
+            onImportSave(data);
+          }}
+        />
       )}
     </div>
   );

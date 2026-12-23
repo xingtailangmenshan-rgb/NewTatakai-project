@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getBarracksCourtyardLocalSpots } from './buildingFootprints';
 import type { BuildingType } from './config';
 
 /**
@@ -412,17 +413,8 @@ export function buildVoxelBuilding(
     addBox(group, 0.85, 0.58, 0.16, -1.55, 0.24, 0.32, m.darkWood);
     addNationBanner(group, -1.85, 0.18, -1.85, bannerHex, m);
 
-    // 完成兵が整列する庭の座標（最大10体）
-    const soldierSpots: Array<{ x: number; y: number; z: number }> = [];
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < 5; c++) {
-        soldierSpots.push({
-          x: -1.4 + c * 0.7,
-          y: 0.24,
-          z: 0.75 + r * 0.82,
-        });
-      }
-    }
+    // 完成兵が整列する庭の座標（最大10体・塀と建物から完全離隔）
+    const soldierSpots = getBarracksCourtyardLocalSpots();
     return { group, soldierSpots };
   } else if (type === 'house') {
     // === 民家 2×2 : 白壁・格子戸・反り瓦屋根 ===

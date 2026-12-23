@@ -104,7 +104,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.05',
+  version: '0.06',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -187,6 +187,9 @@ export const GAME_CONFIG = {
     populationGrowthIntervalHours: 2,
     buildingStorageCap: 60,
     carrierMaxLoad: 30,
+    carrierLoadHoursPerUnit: 1 / 60, // 荷の積み下ろし：1個につきゲーム内1分
+    workerCarryMax: 20, // 木こり・石工の最大携行量
+    workerReturnHour: 17, // 17時になったら作業場へ戻る
     lumberChopRadius: 10,
     lumberChopHours: 0.5, // 30分
     lumberWoodPerTree: 6,
@@ -203,7 +206,7 @@ export const GAME_CONFIG = {
   citizens: {
     sleepStartHour: 22,
     sleepEndHour: 6,
-    workStartHour: 7,
+    workStartHour: 6,
     workEndHour: 18,
     houseCapacity: 5,
     barracksCapacity: 10,
@@ -316,13 +319,26 @@ export const GAME_CONFIG = {
     rallyDurationHours: 0.5, // 召集整列はゲーム内30分間
   },
 
-  // === 敵国の配置 ===
+  // === 敵国の配置・自動発展・侵略（仕様書6） ===
   enemies: {
     count: 4,
     preferredMinDistance: 41,
     fallbackMinDistance: 35,
     initialSoldiers: 5,
+    initialPopulation: 10,
     aggroRadius: 11,
+  },
+
+  ai: {
+    actionIntervalHours: 1.0, // ゲーム内1時間ごとに1つ判断・実行
+    initialSoldierTarget: 5, // 兵の目標数は5人から
+    soldierTargetPerDay: 1, // ゲーム内1日ごとに+1人
+    peaceDays: 3, // 開始から3日間はどの国も攻めない
+    minSoldiersToAttack: 8, // 兵が8人以上の国が対象
+    attackChancePerDay: 0.3, // 1日1回30%の確率で出陣
+    garrisonKeepSoldiers: 3, // 3人は守りに残す
+    invasionCooldownDays: 2, // 出陣後、次の出陣まで2日あける
+    bridgeMaxSpan: 6, // 道がつながらない場合に架ける橋の最大幅
   },
 
   // === 国カラー ===

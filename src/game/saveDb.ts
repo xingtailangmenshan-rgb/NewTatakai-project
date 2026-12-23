@@ -99,6 +99,10 @@ export interface SavedCitizen {
   carryingAmount: number;
   carrySourceId: string | null;
   carryDestId: string | null;
+  carrierPhase?: 'idle' | 'to_src' | 'loading' | 'to_dest' | 'unloading';
+  carrierWorkTimerHours?: number;
+  carrierWorkTotalHours?: number;
+  carrierPendingAmount?: number;
   isDeployed: boolean;
   attackCooldownSec: number;
   workProgressHours: number;
@@ -143,6 +147,7 @@ export interface SavedGameData {
   invasionTargetIds: string[];
   invasionDeployCount: number;
   victory: boolean;
+  defeat?: boolean;
   camera: {
     targetX: number;
     targetY: number;

@@ -72,6 +72,17 @@ export interface NationState {
   borderColor: string;
   isPlayer: boolean;
   defeated?: boolean;
+  // 仕様書6：他国の自動発展・資源・侵略状態
+  resources?: ResourceAmount;
+  popGrowthTimer?: number;
+  trainingQueue?: TrainingItem[];
+  lastActionText?: string;
+  lastAiHour?: number;
+  lastAttackCheckDay?: number;
+  cooldownUntilDay?: number;
+  invasionActive?: boolean;
+  invasionTargetNationId?: number | null;
+  invasionTargetIds?: string[];
 }
 
 export interface TrainingItem {
@@ -114,7 +125,7 @@ export interface FloatingLabel {
   y: number;
   text: string;
   progress: number;
-  kind: 'building' | 'nation' | 'training' | 'target' | 'hp' | 'storageFull';
+  kind: 'building' | 'nation' | 'training' | 'target' | 'hp' | 'storageFull' | 'carrierWork';
   color?: string;
 }
 
@@ -229,6 +240,26 @@ export interface GameSnapshot {
   invasion: InvasionSnapshot;
   enemyCapitalsRemaining: number;
   victory: boolean;
+  defeat: boolean;
+  incomingAlert: {
+    active: boolean;
+    attackerName: string;
+    targetX: number;
+    targetZ: number;
+    message: string;
+  } | null;
+  nationReports: Array<{
+    id: number;
+    name: string;
+    borderColor: string;
+    isPlayer: boolean;
+    defeated: boolean;
+    territoryTiles: number;
+    population: number;
+    soldiers: number;
+    resources: ResourceAmount;
+    lastActionText: string;
+  }>;
   nations: NationState[];
   floatingLabels: FloatingLabel[];
   statusToast: { message: string; kind: 'info' | 'success' | 'error'; id: number } | null;
