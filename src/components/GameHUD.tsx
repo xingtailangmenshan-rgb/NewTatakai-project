@@ -24,6 +24,7 @@ import {
   type AssignableJob,
   type BuildingType,
   type CitizenStatus,
+  type FormationType,
   type ResourceKey,
   type WeaponType,
 } from '../game/config';
@@ -55,6 +56,10 @@ interface GameHUDProps {
   onAdjustJob: (job: AssignableJob, delta: number) => void;
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
   onRallyBarracks: (buildingId: string) => void;
+  onInviteImmigrant: () => void;
+  onSetAttackFormation: (formation: FormationType) => void;
+  onSetDefenseFormation: (formation: FormationType) => void;
+  onChargeBattle: () => void;
   onSetInvasionPlanning: (enabled: boolean) => void;
   onToggleInvasionTarget: (buildingId: string) => void;
   onReorderInvasionTargets: (fromIdx: number, toIdx: number) => void;
@@ -128,6 +133,10 @@ function getStatusTextClass(status: CitizenStatus): string {
       return 'text-[#fb7185]';
     case '召集整列':
       return 'text-[#fcd34d]';
+    case '陣形整列':
+      return 'text-[#fbbf24]';
+    case '後退中':
+      return 'text-[#fca5a5]';
   }
 }
 
@@ -149,8 +158,14 @@ const CitizenStatusPanel: React.FC<{
           <div className="truncate text-xs font-bold tracking-wide text-[#f7f1e3]">
             {citizen.name}
           </div>
-          <div className="truncate text-[10px] text-[#afa695]">
-            住居：{citizen.homeName ?? 'なし（野宿）'}
+          <div className="flex items-center gap-1.5 truncate text-[10px] text-[#afa695]">
+            <span
+              className="inline-block h-2 w-2 shrink-0"
+              style={{ backgroundColor: citizen.nationColor }}
+            />
+            <span className="truncate">所属国：{citizen.nationName}</span>
+            <span>·</span>
+            <span className="truncate">{citizen.homeName ?? '野宿'}</span>
           </div>
         </div>
         <button
@@ -249,6 +264,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onAdjustJob,
   onTrainSoldier,
   onRallyBarracks,
+  onInviteImmigrant,
+  onSetAttackFormation,
+  onSetDefenseFormation,
+  onChargeBattle,
   onSetInvasionPlanning,
   onToggleInvasionTarget,
   onReorderInvasionTargets,
@@ -473,10 +492,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5" title="兵力 / 最大兵力">
+          <div className="flex shrink-0 items-center gap-1.5" title="兵力（兵士＋雑兵） / 最大兵力">
             <SoldierIcon className="h-5 w-5 shrink-0" />
             <span className="whitespace-nowrap text-xs font-bold text-[#f7f1e3] tabular-nums">
-              {snap.soldiers}/{snap.maxSoldiers}
+              {snap.soldiers + snap.recruitCount}/{snap.maxSoldiers}
             </span>
           </div>
         </div>
@@ -504,20 +523,97 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {!snap.selectedCitizen && snap.selectedBuilding && (
         <BuildingInfoPanel
           building={snap.selectedBuilding}
+          population={snap.population}
+          housingCap={snap.housingCap}
           soldiers={snap.soldiers}
+          recruitCount={snap.recruitCount}
           maxSoldiers={snap.maxSoldiers}
           food={snap.resources.food}
-          unemployedCount={snap.unemployedCount}
           trainingQueue={snap.trainingQueue}
+          immigrantQueue={snap.immigrantQueue}
           onTrainSoldier={onTrainSoldier}
           onRallyBarracks={onRallyBarracks}
+          onInviteImmigrant={onInviteImmigrant}
           onClose={onCloseBuilding}
         />
       )}
 
-      {/* === 上部中央通知（侵略警告・建設バー・侵略選択バー・トースト） === */}
+      {/* === 上部中央通知（決戦バナー・侵略警告・建設バー・侵略選択バー・トースト） === */}
       <div className="pointer-events-none mt-2 flex flex-col items-center gap-2 px-4">
-        {snap.incomingAlert && snap.incomingAlert.active && !snap.defeat && !snap.victory && (
+        {snap.battle && snap.battle.active && !snap.defeat && !snap.victory && (
+          <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 border-2 border-[#eab308] bg-[#241c12]/96 px-4 py-2 text-xs text-[#fffaf0] shadow-[0_8px_28px_rgba(0,0,0,0.6)]">
+            <div className="flex items-center gap-2 font-bold">
+              <span
+                className="inline-block h-2.5 w-2.5"
+                style={{ backgroundColor: snap.battle.attackerColor }}
+              />
+              <span>
+                {snap.battle.attackerName} {snap.battle.attackerAlive}人（
+                {GAME_CONFIG.formations[snap.battle.attackerFormation].name}）
+              </span>
+              <span className="text-[#f5cb5c]">vs</span>
+              <span
+                className="inline-block h-2.5 w-2.5"
+                style={{ backgroundColor: snap.battle.defenderColor }}
+              />
+              <span>
+                {snap.battle.defenderName} {snap.battle.defenderAlive}人（
+                {GAME_CONFIG.formations[snap.battle.defenderFormation].name}）
+              </span>
+            </div>
+
+            {snap.battle.phase === 'forming' && (
+              <span className="text-[11px] font-bold text-[#fde68a] tabular-nums">
+                {snap.battle.attackerReady && snap.battle.defenderReady
+                  ? `対峙中（あと${snap.battle.standoffRemainingMinutes}分で開戦）`
+                  : '陣形整列中…'}
+              </span>
+            )}
+            {snap.battle.phase === 'engaging' && (
+              <span className="text-[11px] font-bold text-[#f87171]">決戦交戦中</span>
+            )}
+
+            {snap.battle.phase === 'forming' && snap.battle.playerRole === 'defender' && (
+              <div className="flex items-center gap-1">
+                {GAME_CONFIG.formationOrder.map((ft) => (
+                  <button
+                    key={ft}
+                    type="button"
+                    onClick={() => onSetDefenseFormation(ft)}
+                    className={`cursor-pointer border px-2 py-0.5 text-[10px] font-bold ${
+                      snap.battle!.defenderFormation === ft
+                        ? 'border-[#eab308] bg-[#4a3b18] text-white'
+                        : 'border-[#5a4e3d] bg-[#1e1b16] text-[#d6cbb7] hover:border-[#d4af6a]'
+                    }`}
+                  >
+                    {GAME_CONFIG.formations[ft].name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {snap.battle.phase === 'forming' && snap.battle.playerRole !== 'observer' && (
+              <button
+                type="button"
+                onClick={onChargeBattle}
+                className="cursor-pointer border border-[#fca5a5] bg-[#b91c1c] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#dc2626]"
+              >
+                突撃
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onFocusWorldPos(snap.battle!.focusX, snap.battle!.focusZ)}
+              className="flex cursor-pointer items-center gap-1 border border-[#8f7a53] bg-[#2e281f] px-2.5 py-1 text-[11px] font-bold text-[#f7e9c4] hover:border-[#d4af6a]"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              <span>視点移動</span>
+            </button>
+          </div>
+        )}
+
+        {snap.incomingAlert && snap.incomingAlert.active && !snap.battle && !snap.defeat && !snap.victory && (
           <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border-2 border-[#ef4444] bg-[#450a0a]/95 px-4 py-2 text-xs font-bold text-[#fee2e2] shadow-[0_6px_24px_rgba(239,68,68,0.45)]">
             <AlertTriangle className="h-4 w-4 shrink-0 text-[#fca5a5]" />
             <span>{snap.incomingAlert.message}</span>
@@ -858,7 +954,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   })}
                 </div>
                 <p className="mt-2.5 text-[11px] text-[#a9a08f]">
-                  ※ 農場・伐採所・石切場は働き手が現地で30分作業して持ち帰った分が建物に貯まります（上限60）。荷運びが宮廷か倉庫へ運ぶと資源量に反映されます。
+                  ※ 「兵士」に割り当てた直後は未訓練の「雑兵」（最大兵力は雑兵＋兵士の合計）になります。兵舎で武器を選び訓練すると兵士になり出陣できます。
                 </p>
               </div>
             )}
@@ -998,6 +1094,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-[#d4af6a]">陣形</span>
+                    {GAME_CONFIG.formationOrder.map((ft) => {
+                      const active = snap.invasion.formation === ft;
+                      return (
+                        <button
+                          key={ft}
+                          type="button"
+                          onClick={() => onSetAttackFormation(ft)}
+                          title={GAME_CONFIG.formations[ft].desc}
+                          className={`cursor-pointer border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                            active
+                              ? 'border-[#eab308] bg-[#4a3b18] text-[#fffaf0]'
+                              : 'border-[#4a4134] bg-[#24211c] text-[#cfc7b8] hover:border-[#8f7a53]'
+                          }`}
+                        >
+                          {GAME_CONFIG.formations[ft].name}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div className="flex items-center gap-2">

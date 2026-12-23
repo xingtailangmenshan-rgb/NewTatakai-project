@@ -3,6 +3,7 @@ import type {
   BiomeType,
   BuildingType,
   CitizenStatus,
+  FormationType,
   HumanJob,
   ResourceAmount,
   ResourceKey,
@@ -72,9 +73,9 @@ export interface NationState {
   borderColor: string;
   isPlayer: boolean;
   defeated?: boolean;
-  // 仕様書6：他国の自動発展・資源・侵略状態
+  // 仕様書6〜7：他国の自動発展・資源・侵略・移住者募集状態
   resources?: ResourceAmount;
-  popGrowthTimer?: number;
+  immigrantQueue?: ImmigrantQueueItem[];
   trainingQueue?: TrainingItem[];
   lastActionText?: string;
   lastAiHour?: number;
@@ -83,6 +84,14 @@ export interface NationState {
   invasionActive?: boolean;
   invasionTargetNationId?: number | null;
   invasionTargetIds?: string[];
+  attackFormation?: FormationType;
+  defenseFormation?: FormationType;
+}
+
+export interface ImmigrantQueueItem {
+  id: string;
+  remainingHours: number;
+  totalHours: number;
 }
 
 export interface TrainingItem {
@@ -132,6 +141,9 @@ export interface FloatingLabel {
 export interface CitizenSnapshot {
   id: string;
   name: string;
+  nationId: number;
+  nationName: string;
+  nationColor: string;
   hp: number;
   maxHp: number;
   atk: number;
@@ -171,6 +183,7 @@ export interface SelectedBuildingSnapshot {
   nearbyTreesCount: number;
   nearbyRocksCount: number;
   canTrainSoldiers: boolean;
+  canInviteImmigrant: boolean;
   isRallying: boolean;
   statusLines: BuildingStatusLine[];
 }
@@ -192,6 +205,29 @@ export interface InvasionSnapshot {
   deployCount: number;
   availableSoldiers: number;
   deployedSoldiers: number;
+  formation: FormationType;
+  defenseFormation: FormationType;
+}
+
+export interface BattleSnapshot {
+  active: boolean;
+  phase: 'forming' | 'engaging';
+  attackerNationId: number;
+  attackerName: string;
+  attackerColor: string;
+  defenderNationId: number;
+  defenderName: string;
+  defenderColor: string;
+  attackerFormation: FormationType;
+  defenderFormation: FormationType;
+  attackerAlive: number;
+  defenderAlive: number;
+  playerRole: 'attacker' | 'defender' | 'observer';
+  standoffRemainingMinutes: number;
+  attackerReady: boolean;
+  defenderReady: boolean;
+  focusX: number;
+  focusZ: number;
 }
 
 export interface GameSnapshot {
@@ -216,6 +252,7 @@ export interface GameSnapshot {
   housingCap: number;
   jobCounts: Record<AssignableJob, number>;
   unemployedCount: number;
+  recruitCount: number;
   soldiers: number;
   maxSoldiers: number;
   hasCapital: boolean;
@@ -230,6 +267,7 @@ export interface GameSnapshot {
     progress: number;
   }>;
   trainingQueue: TrainingItem[];
+  immigrantQueue: ImmigrantQueueItem[];
   activeBuildType: BuildingType | null;
   buildRotation: number;
   lockedPlacement: PlacementValidation | null;
@@ -238,6 +276,7 @@ export interface GameSnapshot {
   selectedCitizen: CitizenSnapshot | null;
   selectedBuilding: SelectedBuildingSnapshot | null;
   invasion: InvasionSnapshot;
+  battle: BattleSnapshot | null;
   enemyCapitalsRemaining: number;
   victory: boolean;
   defeat: boolean;

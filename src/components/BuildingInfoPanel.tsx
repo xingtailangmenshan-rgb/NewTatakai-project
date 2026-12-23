@@ -1,18 +1,22 @@
 import React, { useState } from 'react';
 import { Megaphone, X } from 'lucide-react';
 import { GAME_CONFIG, type ResourceKey, type WeaponType } from '../game/config';
-import type { SelectedBuildingSnapshot, TrainingItem } from '../game/types';
-import { SoldierIcon } from './Icons';
+import type { ImmigrantQueueItem, SelectedBuildingSnapshot, TrainingItem } from '../game/types';
+import { PopulationIcon, SoldierIcon } from './Icons';
 
 interface BuildingInfoPanelProps {
   building: SelectedBuildingSnapshot;
+  population: number;
+  housingCap: number;
   soldiers: number;
+  recruitCount: number;
   maxSoldiers: number;
   food: number;
-  unemployedCount: number;
   trainingQueue: TrainingItem[];
+  immigrantQueue: ImmigrantQueueItem[];
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
   onRallyBarracks: (buildingId: string) => void;
+  onInviteImmigrant: () => void;
   onClose: () => void;
 }
 
@@ -32,23 +36,32 @@ function formatMmSs(hours: number): string {
 
 export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
   building,
+  population,
+  housingCap,
   soldiers,
+  recruitCount,
   maxSoldiers,
   food,
-  unemployedCount,
   trainingQueue,
+  immigrantQueue,
   onTrainSoldier,
   onRallyBarracks,
+  onInviteImmigrant,
   onClose,
 }) => {
   const [selectedWeapon, setSelectedWeapon] = useState<WeaponType>('sword');
   const hpPct = Math.max(0, Math.min(100, (building.hp / Math.max(1, building.maxHp)) * 100));
 
+  const availableRecruits = Math.max(0, recruitCount - trainingQueue.length);
   const canTrain =
     building.canTrainSoldiers &&
-    soldiers + trainingQueue.length < maxSoldiers &&
-    food >= GAME_CONFIG.military.foodCost &&
-    unemployedCount >= GAME_CONFIG.military.populationCost;
+    availableRecruits > 0 &&
+    food >= GAME_CONFIG.military.foodCost;
+
+  const canInvite =
+    building.canInviteImmigrant &&
+    population + immigrantQueue.length < housingCap &&
+    food >= GAME_CONFIG.economy.immigrantFoodCost;
 
   const wCfg = GAME_CONFIG.weapons[selectedWeapon];
 
@@ -182,7 +195,53 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
           </ul>
         </div>
 
-        {/* 兵舎：武器を選んで兵士を訓練 ＋ 召集 */}
+        {/* 宮廷：移住者を招く（仕様書7：人口を増やす唯一の方法） */}
+        {building.canInviteImmigrant && (
+          <div className="border-t border-[#342f26] pt-2">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-[#7fd17c]">
+              <PopulationIcon className="h-4 w-4" />
+              <span>移住者を招く</span>
+            </div>
+            <div className="text-[10px] text-[#c7beae] tabular-nums">
+              費用：食糧{GAME_CONFIG.economy.immigrantFoodCost} · 所要：ゲーム内1時間 · +1人
+              <br />
+              人口：{population}/{housingCap}（招致中：{immigrantQueue.length}）
+            </div>
+            <button
+              type="button"
+              onClick={onInviteImmigrant}
+              disabled={!canInvite}
+              className="mc-btn mt-2 h-9 w-full cursor-pointer border border-[#4c9655] bg-[#1e4624] text-xs font-bold text-[#e6ffe8] hover:bg-[#275c2f] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {population + immigrantQueue.length >= housingCap
+                ? '空き住居なし（民家が必要）'
+                : '移住者を1人招く'}
+            </button>
+            {immigrantQueue.length > 0 && (
+              <div className="mt-2 flex flex-col gap-1">
+                {immigrantQueue.map((item, idx) => {
+                  const pct = Math.max(
+                    0,
+                    Math.min(100, ((item.totalHours - item.remainingHours) / item.totalHours) * 100)
+                  );
+                  return (
+                    <div key={item.id} className="border border-[#383228] bg-[#24211c] px-2 py-1">
+                      <div className="flex items-center justify-between text-[10px] tabular-nums">
+                        <span>移住者（{idx === 0 ? '到着待ち' : '待機'}）</span>
+                        <span className="text-[#7fd17c]">{formatMmSs(item.remainingHours)}</span>
+                      </div>
+                      <div className="mt-0.5 h-1 w-full bg-[#151310]">
+                        <div className="h-full bg-[#4c9655]" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 兵舎：武器を選んで雑兵を兵士へ訓練 ＋ 召集 */}
         {building.canTrainSoldiers && (
           <div className="border-t border-[#342f26] pt-2">
             <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -247,9 +306,9 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
             </dl>
 
             <div className="mt-1.5 text-[10px] text-[#c7beae] tabular-nums">
-              費用：食糧{GAME_CONFIG.military.foodCost} · 無職住民{GAME_CONFIG.military.populationCost}人 · HP{GAME_CONFIG.military.soldierHp}
+              費用：食糧{GAME_CONFIG.military.foodCost} · 雑兵1人 · 所要30分 · HP{GAME_CONFIG.military.soldierHp}
               <br />
-              兵力：{soldiers}/{maxSoldiers}（無職：{unemployedCount}人 · 訓練中：{trainingQueue.length}）
+              兵力：{soldiers + recruitCount}/{maxSoldiers}（兵士{soldiers} · 雑兵{recruitCount} · 訓練中{trainingQueue.length}）
             </div>
 
             <button
@@ -258,7 +317,9 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
               disabled={!canTrain}
               className="mc-btn mc-btn-primary mt-2 h-9 w-full cursor-pointer text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {wCfg.name}兵を1人訓練する
+              {availableRecruits <= 0
+                ? '雑兵がいません（職業で割当）'
+                : `${wCfg.name}兵を1人訓練する`}
             </button>
 
             {trainingQueue.length > 0 && (

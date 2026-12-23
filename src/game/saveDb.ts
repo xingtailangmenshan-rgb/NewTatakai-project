@@ -1,5 +1,5 @@
-import { GAME_CONFIG, type BiomeType, type BuildingType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WeaponType, type CitizenStatus } from './config';
-import type { NationState, TrainingItem } from './types';
+import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WeaponType, type CitizenStatus } from './config';
+import type { ImmigrantQueueItem, NationState, TrainingItem } from './types';
 
 /**
  * 仕様書5：IndexedDB セーブ／ロード基盤（手動3枠）
@@ -133,8 +133,11 @@ export interface SavedGameData {
   lastNonZeroSpeedIndex: number;
   resources: ResourceAmount;
   population: number;
-  popGrowthTimer: number;
+  popGrowthTimer?: number;
+  immigrantQueue?: ImmigrantQueueItem[];
   trainingQueue: TrainingItem[];
+  attackFormation?: FormationType;
+  defenseFormation?: FormationType;
   buildingSeq: number;
   trainingSeq: number;
   citizenSeq: number;

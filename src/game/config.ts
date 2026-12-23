@@ -7,13 +7,32 @@ export type BiomeType = 'water' | 'swamp' | 'plains' | 'forest' | 'mountain' | '
 
 export type SurfaceType = 'water' | 'swamp' | 'plains' | 'forest' | 'rock' | 'snow' | 'sand';
 
-export type HumanJob = 'unemployed' | 'farmer' | 'lumberjack' | 'miner' | 'carrier' | 'soldier';
+export type HumanJob =
+  | 'unemployed'
+  | 'farmer'
+  | 'lumberjack'
+  | 'miner'
+  | 'carrier'
+  | 'recruit'
+  | 'soldier';
 
-export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'carrier';
+export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'carrier' | 'soldier';
 
 export type WeaponType = 'sword' | 'spear' | 'bow';
 
-export type CitizenStatus = '勤務中' | '戦闘中' | '警戒中' | '自由時間' | '就寝中' | '輸送中' | '進軍中' | '召集整列';
+export type FormationType = 'line' | 'wedge' | 'crane';
+
+export type CitizenStatus =
+  | '勤務中'
+  | '戦闘中'
+  | '警戒中'
+  | '自由時間'
+  | '就寝中'
+  | '輸送中'
+  | '進軍中'
+  | '召集整列'
+  | '陣形整列'
+  | '後退中';
 
 export type ResourceKey = 'gold' | 'food' | 'wood' | 'stone';
 
@@ -104,7 +123,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.06',
+  version: '0.07',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -184,7 +203,9 @@ export const GAME_CONFIG = {
     foodConsumedPerPopPerDay: 1,
     goldProducedPerPopPerDay: 2,
     foodConsumedPerSoldierPerDay: 2,
-    populationGrowthIntervalHours: 2,
+    immigrantFoodCost: 30, // 仕様書7：移住者を招く（食糧30・1時間で1人）
+    immigrantHours: 1.0,
+    aiImmigrantFoodMargin: 60, // 他国が移住者を招く最低食糧余裕
     buildingStorageCap: 60,
     carrierMaxLoad: 30,
     carrierLoadHoursPerUnit: 1 / 60, // 荷の積み下ろし：1個につきゲーム内1分
@@ -265,6 +286,16 @@ export const GAME_CONFIG = {
         weapon: '天秤棒',
         armor: '鉢巻・半纏',
       },
+      recruit: {
+        label: '雑兵（未訓練）',
+        toolLabel: 'なし',
+        actionLabel: '訓練待ち',
+        baseHp: 85,
+        atk: 4,
+        def: 3,
+        weapon: 'なし（未装備）',
+        armor: '筒袖・国色帯',
+      },
       soldier: {
         label: '兵士',
         toolLabel: '剣・槍・弓',
@@ -278,7 +309,7 @@ export const GAME_CONFIG = {
     } as Record<HumanJob, JobProfile>,
   },
 
-  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'carrier'] as AssignableJob[],
+  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'carrier', 'soldier'] as AssignableJob[],
 
   // === 武器スペック ===
   weapons: {
@@ -310,14 +341,26 @@ export const GAME_CONFIG = {
 
   weaponOrder: ['sword', 'spear', 'bow'] as WeaponType[],
 
-  // === 兵の訓練・召集 ===
+  // === 兵の訓練・召集・決戦（仕様書7） ===
   military: {
     soldierHp: 100,
     foodCost: 10,
-    populationCost: 1, // 住民1人を訓練して兵士に転向（人口は訓練中は維持、戦死時に-1）
+    populationCost: 0, // 仕様書7：雑兵を訓練するため追加の人口は消費しない
     trainHours: 0.5, // 30分
     rallyDurationHours: 0.5, // 召集整列はゲーム内30分間
+    retreatHpThreshold: 20, // 体力20未満で後ろへ下がる
+    battleStandoffMaxHours: 0.5, // 両軍が整ってから30分で攻撃側が必ず突撃
+    battleSpacing: 1.15, // 陣形内の兵士間隔（マス）
+    battleInitialGap: 10.5, // 対峙時の両軍前線の距離
   },
+
+  formations: {
+    line: { type: 'line', name: '横陣', desc: '横に広い列（前：剣・槍／後：弓）' },
+    wedge: { type: 'wedge', name: '魚鱗', desc: '中央を尖らせた突破三角形' },
+    crane: { type: 'crane', name: '鶴翼', desc: '両翼を前に出した包み込みV字' },
+  } as Record<FormationType, { type: FormationType; name: string; desc: string }>,
+
+  formationOrder: ['line', 'wedge', 'crane'] as FormationType[],
 
   // === 敵国の配置・自動発展・侵略（仕様書6） ===
   enemies: {
@@ -339,6 +382,7 @@ export const GAME_CONFIG = {
     garrisonKeepSoldiers: 3, // 3人は守りに残す
     invasionCooldownDays: 2, // 出陣後、次の出陣まで2日あける
     bridgeMaxSpan: 6, // 道がつながらない場合に架ける橋の最大幅
+    battleAdvantageRatio: 0.9, // 決戦時にAIが自軍有利とみなす比率
   },
 
   // === 国カラー ===

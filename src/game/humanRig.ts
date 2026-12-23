@@ -494,6 +494,32 @@ export function createHumanRig(
     cargoGroupRef.visible = isCarrying;
   };
 
+  /** 雑兵（未訓練）：6色（素体2 + 衣装4）武器なし・国色の帯と鉢巻 */
+  const applyRecruitOutfit = (factionHex: number) => {
+    const tunicMat = makeMat(0x6b7280, 0.9);          // 3. 灰布の筒袖
+    const hakamaMat = makeMat(0x374151, 0.92);        // 4. 濃灰の袴
+    const factionMat = makeMat(factionHex, 0.65);     // 5. 国色（鉢巻・帯・たすき）
+    const strawMat = makeMat(0xc4a65a, 0.92);         // 6. 草鞋・縄
+    jobMaterials.push(tunicMat, hakamaMat, factionMat, strawMat);
+
+    // 髪＋国色の鉢巻
+    addHairAndKnot(baseHairMat, factionMat);
+    addPart(outfitHead, 0.206, 0.036, 0.206, 0, 0.17, 0, factionMat);
+    addPart(outfitHead, 0.044, 0.075, 0.022, 0.028, 0.142, -0.108, factionMat);
+
+    // 筒袖・たすき・国色帯（武器なし）
+    addPart(outfitTorso, 0.246, 0.245, 0.156, 0, 0.135, 0, tunicMat);
+    addPart(outfitTorso, 0.258, 0.044, 0.17, 0, 0.058, 0, factionMat);
+    addPart(outfitTorso, 0.045, 0.2, 0.022, -0.04, 0.16, 0.084, factionMat);
+    addPart(outfitTorso, 0.045, 0.2, 0.022, 0.04, 0.16, -0.084, factionMat);
+
+    addPart(rightArm.outfitUpper, 0.095, 0.115, 0.095, 0, -0.055, 0, tunicMat);
+    addPart(leftArm.outfitUpper, 0.095, 0.115, 0.095, 0, -0.055, 0, tunicMat);
+    addPart(rightLeg.outfitThigh, 0.108, 0.15, 0.108, 0, -0.075, 0, hakamaMat);
+    addPart(leftLeg.outfitThigh, 0.108, 0.15, 0.108, 0, -0.075, 0, hakamaMat);
+    addWaraji(strawMat);
+  };
+
   /** 兵士（室町足軽）：8色（素体2 + 衣装6）黒漆鎧・陣笠・背指物・選択武器 */
   const applySoldierOutfit = (factionHex: number, weaponType: WeaponType) => {
     const lacquerMat = makeMat(0x22252b, 0.36, 0.38);  // 3. 黒漆（陣笠・胴丸・草摺）
@@ -576,6 +602,9 @@ export function createHumanRig(
         break;
       case 'carrier':
         applyCarrierOutfit();
+        break;
+      case 'recruit':
+        applyRecruitOutfit(factionHex);
         break;
       case 'soldier':
         applySoldierOutfit(factionHex, weaponType);

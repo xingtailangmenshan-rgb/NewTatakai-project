@@ -75,6 +75,10 @@ export default function App() {
           onAdjustJob={(job, delta) => engineRef.current?.adjustJobCount(job, delta)}
           onTrainSoldier={(weapon, bId) => engineRef.current?.queueSoldierTraining(weapon, bId)}
           onRallyBarracks={(bId) => engineRef.current?.rallySoldiersAtBarracks(bId)}
+          onInviteImmigrant={() => engineRef.current?.inviteImmigrant()}
+          onSetAttackFormation={(f) => engineRef.current?.setAttackFormation(f)}
+          onSetDefenseFormation={(f) => engineRef.current?.setDefenseFormation(f)}
+          onChargeBattle={() => engineRef.current?.chargeBattle()}
           onSetInvasionPlanning={(enabled) => engineRef.current?.setInvasionPlanningMode(enabled)}
           onToggleInvasionTarget={(bId) => engineRef.current?.toggleInvasionTarget(bId)}
           onReorderInvasionTargets={(from, to) => engineRef.current?.reorderInvasionTargets(from, to)}
