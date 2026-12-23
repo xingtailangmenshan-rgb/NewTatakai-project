@@ -55,12 +55,22 @@ export default function App() {
           onTogglePause={() => engineRef.current?.togglePause()}
           onSelectBuild={(type) => engineRef.current?.selectBuildType(type)}
           onConfirmPlacement={() => engineRef.current?.confirmLockedPlacement()}
-          onTrainSoldier={() => engineRef.current?.queueSoldierTraining()}
+          onNudgePlacement={(dir) => engineRef.current?.nudgeLockedPlacement(dir)}
+          onAdjustJob={(job, delta) => engineRef.current?.adjustJobCount(job, delta)}
+          onTrainSoldier={(weapon, bId) => engineRef.current?.queueSoldierTraining(weapon, bId)}
+          onSetInvasionPlanning={(enabled) => engineRef.current?.setInvasionPlanningMode(enabled)}
+          onToggleInvasionTarget={(bId) => engineRef.current?.toggleInvasionTarget(bId)}
+          onReorderInvasionTargets={(from, to) => engineRef.current?.reorderInvasionTargets(from, to)}
+          onClearInvasionTargets={() => engineRef.current?.clearInvasionTargets()}
+          onSetInvasionDeployCount={(count) => engineRef.current?.setInvasionDeployCount(count)}
+          onLaunchInvasion={() => engineRef.current?.launchInvasion()}
+          onRetreatInvasion={() => engineRef.current?.retreatInvasion()}
           onFocusCapital={() => engineRef.current?.focusPlayerCapital()}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
           onResetCamera={() => engineRef.current?.resetCameraView()}
           onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
+          onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
         />
       )}

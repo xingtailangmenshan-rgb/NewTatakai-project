@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { GAME_CONFIG } from '../game/config';
 import { TopUtilityControls } from './TopUtilityModals';
 
 interface TitleScreenProps {
@@ -116,6 +117,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           </form>
         )}
+      </div>
+      {/* 右下バージョン表記 */}
+      <div className="pointer-events-none fixed right-3.5 bottom-3 z-30 select-none text-xs font-bold tracking-wider text-[#f3efe6]/85 tabular-nums drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]">
+        Ver. {GAME_CONFIG.version}
       </div>
     </div>
   );

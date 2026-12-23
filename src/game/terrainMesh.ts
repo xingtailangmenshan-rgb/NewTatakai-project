@@ -73,15 +73,30 @@ const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
   },
 };
 
+export interface TreeInfo {
+  id: number;
+  wx: number;
+  wz: number;
+  tx: number;
+  tz: number;
+  y: number;
+}
+
 export interface TerrainVisuals {
   root: THREE.Group;
   terrainMesh: THREE.Mesh;
   waterMesh: THREE.Mesh;
   decorGroup: THREE.Group;
   borderGroup: THREE.Group;
+  gridLines: THREE.LineSegments;
   rebuildTerrain: (season: string) => void;
   rebuildBorders: () => void;
   clearDecorInRect: (originX: number, originZ: number, size: number) => void;
+  findNearestTree: (originX: number, originZ: number, rectSize: number, maxRadius: number) => TreeInfo | null;
+  countTreesInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
+  removeTreeById: (id: number) => boolean;
+  getTreeObstaclesNear: (wx: number, wz: number, radius: number) => Array<{ wx: number; wz: number }>;
+  setGridVisible: (visible: boolean) => void;
   setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
 }
@@ -150,8 +165,21 @@ export function createTerrainVisuals(
   const borderGroup = new THREE.Group();
   root.add(borderGroup);
 
+  // 建設モード用マス目グリッド線（地形の高さに沿って描画）
+  const gridMat = new THREE.LineBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+  const gridLines = new THREE.LineSegments(new THREE.BufferGeometry(), gridMat);
+  gridLines.visible = false;
+  gridLines.renderOrder = 2;
+  root.add(gridLines);
+
   // 各タイルの装飾位置を事前に確定
   interface DecorItem {
+    id: number;
     tx: number;
     tz: number;
     kind: 'pine' | 'bamboo' | 'rock' | 'reed';
@@ -163,7 +191,22 @@ export function createTerrainVisuals(
     removed: boolean;
   }
 
+  let nextDecorId = 1;
   const decorItems: DecorItem[] = [];
+  const treeTileLookup = new Map<number, DecorItem[]>();
+  const registerDecor = (item: DecorItem) => {
+    decorItems.push(item);
+    if (item.kind === 'pine' || item.kind === 'bamboo') {
+      const key = item.tz * size + item.tx;
+      let list = treeTileLookup.get(key);
+      if (!list) {
+        list = [];
+        treeTileLookup.set(key, list);
+      }
+      list.push(item);
+    }
+  };
+
   const rng = createRng(map.numericSeed ^ 0x77112233);
   for (let z = 0; z < size; z++) {
     for (let x = 0; x < size; x++) {
@@ -172,7 +215,8 @@ export function createTerrainVisuals(
       if (t.biome === 'forest') {
         const count = rng() < 0.65 ? 1 : 2;
         for (let k = 0; k < count; k++) {
-          decorItems.push({
+          registerDecor({
+            id: nextDecorId++,
             tx: x,
             tz: z,
             kind: rng() < 0.62 ? 'pine' : 'bamboo',
@@ -186,7 +230,8 @@ export function createTerrainVisuals(
         }
         t.hasDecor = true;
       } else if (t.biome === 'mountain' && rng() < 0.24) {
-        decorItems.push({
+        registerDecor({
+          id: nextDecorId++,
           tx: x,
           tz: z,
           kind: 'rock',
@@ -199,7 +244,8 @@ export function createTerrainVisuals(
         });
         t.hasDecor = true;
       } else if (t.biome === 'plains' && rng() < 0.032) {
-        decorItems.push({
+        registerDecor({
+          id: nextDecorId++,
           tx: x,
           tz: z,
           kind: rng() < 0.6 ? 'pine' : 'bamboo',
@@ -212,7 +258,8 @@ export function createTerrainVisuals(
         });
         t.hasDecor = true;
       } else if (t.biome === 'swamp' && rng() < 0.28) {
-        decorItems.push({
+        registerDecor({
+          id: nextDecorId++,
           tx: x,
           tz: z,
           kind: 'reed',
@@ -544,6 +591,29 @@ export function createTerrainVisuals(
     waterMesh.geometry.dispose();
     waterMesh.geometry = wGeo;
 
+    // 建設モード用グリッド線を地形上面に密着させて構築
+    const gPos: number[] = [];
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const t = map.tiles[z * size + x];
+        if (t.biome === 'water') continue;
+        const wx0 = x - half;
+        const wx1 = wx0 + 1;
+        const wz0 = z - half;
+        const wz1 = wz0 + 1;
+        const gy = (t.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, t.height - 0.2) : t.height) + 0.035;
+        // North & West edges + South/East boundary edges
+        gPos.push(wx0, gy, wz0, wx1, gy, wz0);
+        gPos.push(wx0, gy, wz0, wx0, gy, wz1);
+        if (z === size - 1) gPos.push(wx0, gy, wz1, wx1, gy, wz1);
+        if (x === size - 1) gPos.push(wx1, gy, wz0, wx1, gy, wz1);
+      }
+    }
+    const gGeo = new THREE.BufferGeometry();
+    gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+    gridLines.geometry.dispose();
+    gridLines.geometry = gGeo;
+
     rebuildDecor(season);
   };
 
@@ -647,6 +717,122 @@ export function createTerrainVisuals(
     }
   };
 
+  const findNearestTree = (
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number
+  ): TreeInfo | null => {
+    const cx = originX + rectSize * 0.5;
+    const cz = originZ + rectSize * 0.5;
+    const minX = Math.max(0, Math.floor(cx - maxRadius));
+    const maxX = Math.min(size - 1, Math.ceil(cx + maxRadius));
+    const minZ = Math.max(0, Math.floor(cz - maxRadius));
+    const maxZ = Math.min(size - 1, Math.ceil(cz + maxRadius));
+    const maxDistSq = maxRadius * maxRadius;
+
+    let best: TreeInfo | null = null;
+    let bestDistSq = Infinity;
+    for (let z = minZ; z <= maxZ; z++) {
+      for (let x = minX; x <= maxX; x++) {
+        const list = treeTileLookup.get(z * size + x);
+        if (!list) continue;
+        for (const d of list) {
+          if (d.removed) continue;
+          const dx = d.tx + 0.5 + d.ox - cx;
+          const dz = d.tz + 0.5 + d.oz - cz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq <= maxDistSq && dSq < bestDistSq) {
+            bestDistSq = dSq;
+            const t = map.tiles[d.tz * size + d.tx];
+            best = {
+              id: d.id,
+              wx: d.tx - half + 0.5 + d.ox,
+              wz: d.tz - half + 0.5 + d.oz,
+              tx: d.tx,
+              tz: d.tz,
+              y: t.height,
+            };
+          }
+        }
+      }
+    }
+    return best;
+  };
+
+  const countTreesInRadius = (
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number
+  ): number => {
+    const cx = originX + rectSize * 0.5;
+    const cz = originZ + rectSize * 0.5;
+    const minX = Math.max(0, Math.floor(cx - maxRadius));
+    const maxX = Math.min(size - 1, Math.ceil(cx + maxRadius));
+    const minZ = Math.max(0, Math.floor(cz - maxRadius));
+    const maxZ = Math.min(size - 1, Math.ceil(cz + maxRadius));
+    const maxDistSq = maxRadius * maxRadius;
+    let count = 0;
+    for (let z = minZ; z <= maxZ; z++) {
+      for (let x = minX; x <= maxX; x++) {
+        const list = treeTileLookup.get(z * size + x);
+        if (!list) continue;
+        for (const d of list) {
+          if (d.removed) continue;
+          const dx = d.tx + 0.5 + d.ox - cx;
+          const dz = d.tz + 0.5 + d.oz - cz;
+          if (dx * dx + dz * dz <= maxDistSq) {
+            count++;
+          }
+        }
+      }
+    }
+    return count;
+  };
+
+  const removeTreeById = (id: number): boolean => {
+    for (const d of decorItems) {
+      if (d.id === id && !d.removed) {
+        d.removed = true;
+        rebuildDecor(lastSeason);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const getTreeObstaclesNear = (
+    wx: number,
+    wz: number,
+    radius: number
+  ): Array<{ wx: number; wz: number }> => {
+    const cx = Math.floor(wx + half);
+    const cz = Math.floor(wz + half);
+    const r = Math.ceil(radius);
+    const out: Array<{ wx: number; wz: number }> = [];
+    for (let z = cz - r; z <= cz + r; z++) {
+      for (let x = cx - r; x <= cx + r; x++) {
+        if (x < 0 || z < 0 || x >= size || z >= size) continue;
+        const list = treeTileLookup.get(z * size + x);
+        if (!list) continue;
+        for (const d of list) {
+          if (d.removed) continue;
+          const twx = d.tx - half + 0.5 + d.ox;
+          const twz = d.tz - half + 0.5 + d.oz;
+          if (Math.hypot(twx - wx, twz - wz) <= radius) {
+            out.push({ wx: twx, wz: twz });
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const setGridVisible = (visible: boolean) => {
+    gridLines.visible = visible;
+  };
+
   const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
     terrainMat.emissive.copy(skyColor);
     terrainMat.emissiveIntensity = weight * 0.85;
@@ -676,9 +862,15 @@ export function createTerrainVisuals(
     waterMesh,
     decorGroup,
     borderGroup,
+    gridLines,
     rebuildTerrain,
     rebuildBorders,
     clearDecorInRect,
+    findNearestTree,
+    countTreesInRadius,
+    removeTreeById,
+    getTreeObstaclesNear,
+    setGridVisible,
     setAtmosphereTint,
     dispose: () => {
       terrainMesh.geometry.dispose();
@@ -687,6 +879,8 @@ export function createTerrainVisuals(
       waterMat.dispose();
       horizonWaterGeo.dispose();
       horizonWaterMat.dispose();
+      gridLines.geometry.dispose();
+      gridMat.dispose();
       groundTex.dispose();
       pineTrunkGeo.dispose();
       pineLeaf1Geo.dispose();

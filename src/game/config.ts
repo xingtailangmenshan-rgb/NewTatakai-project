@@ -1,15 +1,19 @@
 /**
- * 「戦い」簡易版 — 中央設定ファイル
- * マップ・時間・資源・建物・兵・敵国・カメラ・住民の数値はすべてここで調整できます。
+ * 「戦い」仕様書4 — 中央設定ファイル
+ * バージョン・マップ・時間・資源・建物・職業・武器・兵・敵国・カメラの数値はすべてここで調整できます。
  */
 
 export type BiomeType = 'water' | 'swamp' | 'plains' | 'forest' | 'mountain' | 'snow';
 
 export type SurfaceType = 'water' | 'swamp' | 'plains' | 'forest' | 'rock' | 'snow' | 'sand';
 
-export type HumanJob = 'unemployed' | 'farmer' | 'lumberjack' | 'miner' | 'soldier';
+export type HumanJob = 'unemployed' | 'farmer' | 'lumberjack' | 'miner' | 'carrier' | 'soldier';
 
-export type CitizenStatus = '勤務中' | '戦闘中' | '警戒中' | '自由時間' | '就寝中';
+export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'carrier';
+
+export type WeaponType = 'sword' | 'spear' | 'bow';
+
+export type CitizenStatus = '勤務中' | '戦闘中' | '警戒中' | '自由時間' | '就寝中' | '輸送中' | '進軍中';
 
 export type ResourceKey = 'gold' | 'food' | 'wood' | 'stone';
 
@@ -34,25 +38,38 @@ export interface BuildingConfig {
   name: string;
   shortName: string;
   size: number; // 正方形の一辺（マス）
+  maxHp: number; // 耐久力
   cost: Partial<ResourceAmount>;
   buildHours: number; // ゲーム内時間（0なら即時完成）
   effectText: string;
   maxStorageBonus: Partial<ResourceAmount>;
   housingBonus: number;
   maxSoldierBonus: number;
+  localStorageCap?: number; // 建物の貯蔵上限（上限60）
+  workerJob?: AssignableJob; // 生産を担当する職業
   production?: {
     resource: ResourceKey;
     amount: number;
-    intervalHours: number; // ゲーム内時間（例: 0.5 = 30分, 1/3 = 20分）
+    intervalHours: number; // ゲーム内時間（例: 0.5 = 30分）
   };
   requiredNearbyBiome?: {
     biomes: BiomeType[];
     radius: number; // 建物外周からの距離（マス）
     label: string;
   };
+  requiresNearbyTreeRadius?: number; // 伐採所の周囲木判定半径（マス）
   unique?: boolean;
   requiresCapital?: boolean;
   canTrainSoldiers?: boolean;
+}
+
+export interface WeaponConfig {
+  type: WeaponType;
+  name: string;
+  range: number; // 射程（マス）
+  arcDeg: number; // 扇の角度（度）
+  cooldownSecAt1x: number; // 等速時のクールタイム（現実秒）
+  damage: number; // 攻撃力
 }
 
 export interface NationPalette {
@@ -67,6 +84,8 @@ export interface NationPalette {
 
 export interface JobProfile {
   label: string;
+  toolLabel: string;
+  actionLabel: string;
   baseHp: number;
   atk: number;
   def: number;
@@ -75,6 +94,8 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
+  version: '0.04',
+
   // === マップ生成（緩やかな起伏と広い平地＋6バイオーム・河川） ===
   map: {
     size: 100, // 100×100マス
@@ -135,6 +156,11 @@ export const GAME_CONFIG = {
     goldProducedPerPopPerDay: 2,
     foodConsumedPerSoldierPerDay: 2,
     populationGrowthIntervalHours: 2, // 2時間ごとに+1（空き居住 & 食糧>0）
+    buildingStorageCap: 60, // 生産建物の貯蔵上限
+    carrierMaxLoad: 30, // 荷運びが1回に運べる最大数
+    lumberChopRadius: 10, // 伐採所の伐採・判定半径（マス）
+    lumberChopHours: 0.5, // 1本の伐採時間（ゲーム内30分）
+    lumberWoodPerTree: 6, // 1本から得られる木
   },
 
   // === 住民・職業ステータス ===
@@ -145,9 +171,15 @@ export const GAME_CONFIG = {
     workEndHour: 18,
     houseCapacity: 5, // 民家1棟につき5人まで居住（帰宅先）
     barracksCapacity: 10, // 兵舎1棟につき10人まで宿舎として利用
+    walkSpeed: 1.05, // 平時移動速度（マス/秒）
+    soldierMoveSpeed: 1.85, // 兵士行軍速度（マス/秒）
+    carrierSpeed: 1.35, // 荷運び速度（マス/秒）
+    separationRadius: 0.62, // 人同士の押し分け半径
     jobs: {
       unemployed: {
         label: '無職',
+        toolLabel: 'なし',
+        actionLabel: '待機',
         baseHp: 80,
         atk: 3,
         def: 2,
@@ -155,42 +187,93 @@ export const GAME_CONFIG = {
         armor: 'ボロボロの麻布',
       },
       farmer: {
-        label: '農民',
+        label: '農夫',
+        toolLabel: '鍬',
+        actionLabel: '耕す',
         baseHp: 95,
         atk: 5,
         def: 3,
         weapon: '鉄鍬（くわ）',
-        armor: '麻の野良着',
+        armor: '麦わら帽子・野良着',
       },
       lumberjack: {
         label: '木こり',
+        toolLabel: '斧',
+        actionLabel: '木を切る',
         baseHp: 105,
         atk: 8,
         def: 4,
         weapon: '木割り斧',
-        armor: '厚手の麻布・肩当て',
+        armor: '厚手の仕事着',
       },
       miner: {
         label: '石工',
+        toolLabel: 'つるはし',
+        actionLabel: '石を打つ',
         baseHp: 110,
         atk: 7,
         def: 5,
         weapon: '鉄製鶴嘴（つるはし）',
-        armor: '革前垂れ・麻布',
+        armor: '手ぬぐい・革の前掛け',
+      },
+      carrier: {
+        label: '荷運び',
+        toolLabel: '天秤棒',
+        actionLabel: '荷を担いで運ぶ',
+        baseHp: 95,
+        atk: 4,
+        def: 3,
+        weapon: '天秤棒',
+        armor: '鉢巻・半纏',
       },
       soldier: {
-        label: '兵士（足軽）',
-        baseHp: 140,
-        atk: 16,
-        def: 12,
-        weapon: '長槍（樫柄）',
+        label: '兵士',
+        toolLabel: '剣・槍・弓',
+        actionLabel: '武器ごとの攻撃',
+        baseHp: 100,
+        atk: 10,
+        def: 8,
+        weapon: '剣',
         armor: '黒漆胴丸・陣笠',
       },
     } as Record<HumanJob, JobProfile>,
   },
 
+  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'carrier'] as AssignableJob[],
+
+  // === 武器スペック（仕様書4準拠） ===
+  weapons: {
+    sword: {
+      type: 'sword',
+      name: '剣',
+      range: 1.5,
+      arcDeg: 120,
+      cooldownSecAt1x: 1.0,
+      damage: 10,
+    },
+    spear: {
+      type: 'spear',
+      name: '槍',
+      range: 2.5,
+      arcDeg: 45,
+      cooldownSecAt1x: 1.5,
+      damage: 14,
+    },
+    bow: {
+      type: 'bow',
+      name: '弓',
+      range: 6.0,
+      arcDeg: 30,
+      cooldownSecAt1x: 2.0,
+      damage: 8,
+    },
+  } as Record<WeaponType, WeaponConfig>,
+
+  weaponOrder: ['sword', 'spear', 'bow'] as WeaponType[],
+
   // === 兵の訓練 ===
   military: {
+    soldierHp: 100, // 仕様書4: 兵士の体力は100
     foodCost: 10,
     populationCost: 1,
     trainHours: 0.5, // 30分
@@ -201,6 +284,8 @@ export const GAME_CONFIG = {
     count: 4,
     preferredMinDistance: 41,
     fallbackMinDistance: 35,
+    initialSoldiers: 5, // 敵の初期兵力5人
+    aggroRadius: 11, // 防衛迎撃の反応半径
   },
 
   // === 国カラー ===
@@ -257,8 +342,9 @@ export const GAME_CONFIG = {
     capital: {
       type: 'capital',
       name: '首都（宮廷）',
-      shortName: '首都',
+      shortName: '宮廷',
       size: 5,
+      maxHp: 500,
       cost: {},
       buildHours: 0,
       effectText: '食糧+200 / 木+200 保管・居住+10・木+2/時',
@@ -274,12 +360,15 @@ export const GAME_CONFIG = {
       name: '農場',
       shortName: '農場',
       size: 3,
+      maxHp: 150,
       cost: { wood: 20 },
       buildHours: 1,
-      effectText: '食糧+5 / 30分',
+      effectText: '食糧+5 / 30分（農夫が必要・貯蔵60）',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
+      localStorageCap: 60,
+      workerJob: 'farmer',
       production: { resource: 'food', amount: 5, intervalHours: 0.5 },
       requiresCapital: true,
     },
@@ -288,18 +377,16 @@ export const GAME_CONFIG = {
       name: '伐採所',
       shortName: '伐採所',
       size: 3,
+      maxHp: 150,
       cost: { wood: 20 },
       buildHours: 1,
-      effectText: '木+4 / 20分（3マス以内に森林）',
+      effectText: '半径10マスの木を伐採（木+6/30分・貯蔵60）',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
-      production: { resource: 'wood', amount: 4, intervalHours: 1 / 3 },
-      requiredNearbyBiome: {
-        biomes: ['forest'],
-        radius: 3,
-        label: '森林',
-      },
+      localStorageCap: 60,
+      workerJob: 'lumberjack',
+      requiresNearbyTreeRadius: 10,
       requiresCapital: true,
     },
     quarry: {
@@ -307,12 +394,15 @@ export const GAME_CONFIG = {
       name: '石切屋',
       shortName: '石切屋',
       size: 3,
+      maxHp: 150,
       cost: { wood: 30 },
       buildHours: 1,
-      effectText: '石+3 / 30分・石保管+100（3マス以内に山岳）',
+      effectText: '石+3 / 30分・石保管+100（石工必要・貯蔵60）',
       maxStorageBonus: { stone: 100 },
       housingBonus: 0,
       maxSoldierBonus: 0,
+      localStorageCap: 60,
+      workerJob: 'miner',
       production: { resource: 'stone', amount: 3, intervalHours: 0.5 },
       requiredNearbyBiome: {
         biomes: ['mountain', 'snow'],
@@ -326,9 +416,10 @@ export const GAME_CONFIG = {
       name: '兵舎（訓練場）',
       shortName: '兵舎',
       size: 5,
+      maxHp: 300,
       cost: { wood: 50 },
       buildHours: 2,
-      effectText: '最大兵力+10・兵の訓練が可能',
+      effectText: '最大兵力+10・剣/槍/弓の兵を訓練可能',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 10,
@@ -340,6 +431,7 @@ export const GAME_CONFIG = {
       name: '民家',
       shortName: '民家',
       size: 2,
+      maxHp: 150,
       cost: { wood: 15 },
       buildHours: 0.5,
       effectText: '居住+5',
@@ -353,6 +445,7 @@ export const GAME_CONFIG = {
       name: '倉庫',
       shortName: '倉庫',
       size: 3,
+      maxHp: 150,
       cost: { wood: 40 },
       buildHours: 1,
       effectText: '全資源の最大保管量+200',

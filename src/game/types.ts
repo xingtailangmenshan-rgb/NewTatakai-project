@@ -1,4 +1,5 @@
 import type {
+  AssignableJob,
   BiomeType,
   BuildingType,
   CitizenStatus,
@@ -6,6 +7,7 @@ import type {
   ResourceAmount,
   ResourceKey,
   SurfaceType,
+  WeaponType,
 } from './config';
 
 export interface TileData {
@@ -44,10 +46,16 @@ export interface BuildingInstance {
   originZ: number; // 左上タイル座標 (z)
   size: number;
   baseHeight: number;
+  hp: number;
+  maxHp: number;
   progressHours: number; // 経過建設時間（ゲーム内時間）
   totalBuildHours: number;
   completed: boolean;
   productionTimerHours: number; // 次回生産までの累積時間
+  storedResource: ResourceKey | null; // 建物の貯蔵資源種類
+  storedAmount: number; // 建物の貯蔵量（最大60）
+  activeTreeId: number | null; // 伐採所が現在伐採中の木ID
+  activeTreeProgressHours: number; // 現在の木の伐採進行時間
   soldierSpots?: Array<{ x: number; y: number; z: number }>;
 }
 
@@ -58,10 +66,13 @@ export interface NationState {
   capitalCenterZ: number;
   borderColor: string;
   isPlayer: boolean;
+  defeated?: boolean;
 }
 
 export interface TrainingItem {
   id: string;
+  weapon: WeaponType;
+  buildingId: string;
   remainingHours: number;
   totalHours: number;
 }
@@ -88,7 +99,7 @@ export interface FloatingLabel {
   y: number; // screen px
   text: string;
   progress: number; // 0..1
-  kind: 'building' | 'nation' | 'training';
+  kind: 'building' | 'nation' | 'training' | 'target' | 'hp';
   color?: string;
 }
 
@@ -100,6 +111,7 @@ export interface CitizenSnapshot {
   atk: number;
   def: number;
   weapon: string;
+  weaponType?: WeaponType;
   armor: string;
   job: HumanJob;
   jobLabel: string;
@@ -110,7 +122,51 @@ export interface CitizenSnapshot {
   jobDetails: Array<{ label: string; value: string }>;
 }
 
+export interface BuildingStatusLine {
+  text: string;
+  tone: 'positive' | 'negative' | 'neutral';
+}
+
+export interface SelectedBuildingSnapshot {
+  id: string;
+  type: BuildingType;
+  name: string;
+  nationId: number;
+  nationName: string;
+  isPlayer: boolean;
+  completed: boolean;
+  hp: number;
+  maxHp: number;
+  storedResource: ResourceKey | null;
+  storedAmount: number;
+  storedCap: number;
+  workerCount: number;
+  nearbyTreesCount: number;
+  canTrainSoldiers: boolean;
+  statusLines: BuildingStatusLine[];
+}
+
+export interface InvasionTargetItem {
+  buildingId: string;
+  name: string;
+  nationId: number;
+  nationName: string;
+  nationColor: string;
+  hp: number;
+  maxHp: number;
+}
+
+export interface InvasionSnapshot {
+  planningMode: boolean; // 敵建物クリック選択中
+  active: boolean; // 出陣中
+  targets: InvasionTargetItem[];
+  deployCount: number;
+  availableSoldiers: number;
+  deployedSoldiers: number;
+}
+
 export interface GameSnapshot {
+  version: string;
   screen: 'title' | 'playing';
   seed: string;
   year: number;
@@ -129,6 +185,8 @@ export interface GameSnapshot {
   breakdown: Record<ResourceKey, ResourceBreakdown>;
   population: number;
   housingCap: number;
+  jobCounts: Record<AssignableJob, number>;
+  unemployedCount: number;
   soldiers: number;
   maxSoldiers: number;
   hasCapital: boolean;
@@ -147,6 +205,10 @@ export interface GameSnapshot {
   lockedPlacement: PlacementValidation | null;
   hoverPlacement: PlacementValidation | null;
   selectedCitizen: CitizenSnapshot | null;
+  selectedBuilding: SelectedBuildingSnapshot | null;
+  invasion: InvasionSnapshot;
+  enemyCapitalsRemaining: number;
+  victory: boolean;
   nations: NationState[];
   floatingLabels: FloatingLabel[];
   statusToast: { message: string; kind: 'info' | 'success' | 'error'; id: number } | null;

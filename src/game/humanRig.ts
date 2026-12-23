@@ -1,22 +1,21 @@
 import * as THREE from 'three';
-import type { HumanJob } from './config';
+import type { HumanJob, WeaponType } from './config';
 
 /**
- * 共通素体・関節付きドット調3D人間リグ
- * - どの職業でも根本的な身体構造（頭・胴・上腕/前腕/手ソケット・太もも/すね・足）は固定
- * - 職業変更時は各関節に紐づく outfit グループの中身だけを差し替える
- * - 首は左右に ±80° の範囲で曲がる（setHeadYaw）
- * - 正面はローカル +Z 方向（移動時は進行方向 Math.atan2(dx, dz) へ回転）
- * - 左手・右手に持ち物ソケット（leftHandSocket / rightHandSocket）を備える
- * - 将来のモーション追加を前提に全関節の参照とモーション更新APIを公開
+ * 共通素体・関節付きドット調3D人間リグ（仕様書4準拠）
+ * - 各職業1人あたり8色を使用（素体2色：肌・髪 ＋ 衣装側6色 = 計8色）
+ * - 農夫：麦わら帽子・鍬 / 木こり：鉢巻・斧 / 石工：手ぬぐい・革の前掛け・つるはし
+ * - 荷運び：半纏・天秤棒（積載時に荷籠を表示） / 兵士：陣笠・鎧・背指物・剣/槍/弓
+ * - 首は左右 ±80°、正面はローカル +Z
+ * - 各種作業モーション・武器ごとの攻撃モーション・仰向け睡眠モーション対応
  */
 
 export const HEAD_MAX_YAW_RAD = THREE.MathUtils.degToRad(80);
 
 export interface HumanJoints {
-  body: THREE.Group; // 腰〜胴体ルート
+  body: THREE.Group;
   torso: THREE.Group;
-  neck: THREE.Group; // 首の左右回転（±80°）
+  neck: THREE.Group;
   head: THREE.Group;
   leftShoulder: THREE.Group;
   leftElbow: THREE.Group;
@@ -30,14 +29,27 @@ export interface HumanJoints {
   rightKnee: THREE.Group;
 }
 
-export type HumanMotion = 'idle' | 'walk' | 'attention' | 'sleep';
+export type HumanMotion =
+  | 'idle'
+  | 'walk'
+  | 'attention'
+  | 'sleep'
+  | 'farm'
+  | 'chop'
+  | 'mine'
+  | 'carry'
+  | 'attack_sword'
+  | 'attack_spear'
+  | 'attack_bow';
 
 export interface HumanRig {
-  root: THREE.Group; // 足元中央ピボット（y=0が接地）
-  hitbox: THREE.Mesh; // タッチ・クリック選択用ヒットボックス
+  root: THREE.Group;
+  hitbox: THREE.Mesh;
   joints: HumanJoints;
   getJob: () => HumanJob;
-  setJob: (job: HumanJob, factionHex?: number) => void;
+  getWeaponType: () => WeaponType;
+  setJob: (job: HumanJob, factionHex?: number, weaponType?: WeaponType) => void;
+  setCarrying: (carrying: boolean) => void;
   setHeadYaw: (radians: number) => void;
   getHeadYaw: () => number;
   equipRight: (object: THREE.Object3D | null) => void;
@@ -48,31 +60,11 @@ export interface HumanRig {
   dispose: () => void;
 }
 
-// === 無職の配色（厳密に6色） ===
-const UNEMPLOYED_PALETTE = {
-  skin: 0xe5be96, // 1. 肌
-  hair: 0x3b2b20, // 2. 黒茶（髪・眉）
-  cloth: 0xb8ad94, // 3. 褪せた麻布（ボロボロの着物）
-  patch: 0x856e52, // 4. 継ぎ当て・擦れ布
-  dirt: 0x594d3d, // 5. 汚れ・破れた裾・陰り
-  straw: 0xc4a65a, // 6. 縄帯・ボロ草鞋
-} as const;
+// 共通素体色（全職業8色のうち 1.肌 2.髪）
+const BASE_SKIN = 0xe5be96;
+const BASE_HAIR = 0x36281d;
 
-// === 兵士（室町時代の足軽）の配色（厳密に10色） ===
-const SOLDIER_BASE_PALETTE = {
-  skin: 0xe5be96, // 1. 肌
-  hair: 0x33261d, // 2. 黒茶（髪・眉）
-  lacquer: 0x22252b, // 3. 黒漆（陣笠・胴丸・草摺・籠手・脛当）
-  steel: 0x9aa2ab, // 4. 鋼灰（槍穂先・鋲・金具）
-  indigo: 0x283b54, // 5. 濃藍（小袖・袴）
-  redOdoshi: 0xaa3228, // 6. 朱縅（胴の縅糸・草摺縁）
-  // 7. 国色/金陣（陣笠の紋・背指物・胴帯：factionHex、既定は自国の黄 #eab308）
-  whiteWrap: 0xe6dfd0, // 8. 晒白（手甲・脚絆）
-  straw: 0xbfa058, // 9. 藁（草鞋・紐）
-  oak: 0x6b472b, // 10. 樫木（長槍の柄・背指物竿）
-} as const;
-
-function makeMat(color: number, roughness = 0.8, metalness = 0.0): THREE.MeshStandardMaterial {
+function makeMat(color: number, roughness = 0.82, metalness = 0.0): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
 }
 
@@ -108,45 +100,126 @@ function clearGroupDeep(g: THREE.Group): void {
   }
 }
 
-/** 室町足軽の槍（右手ソケット用） */
-function createAshigaruYari(
-  oakMat: THREE.Material,
+/** 右手道具：鍬（農夫） */
+function createHoe(woodMat: THREE.Material, ironMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  addPart(g, 0.036, 0.68, 0.036, 0, 0.14, 0, woodMat);
+  addPart(g, 0.14, 0.04, 0.19, 0, 0.46, 0.09, ironMat);
+  addPart(g, 0.14, 0.09, 0.032, 0, 0.42, 0.175, ironMat);
+  g.rotation.set(0.32, 0, 0);
+  return g;
+}
+
+/** 右手道具：斧（木こり） */
+function createAxe(woodMat: THREE.Material, ironMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  addPart(g, 0.038, 0.62, 0.038, 0, 0.14, 0, woodMat);
+  addPart(g, 0.055, 0.16, 0.16, 0, 0.4, 0.06, ironMat);
+  addPart(g, 0.032, 0.2, 0.075, 0, 0.4, 0.145, ironMat);
+  g.rotation.set(0.24, 0, 0);
+  return g;
+}
+
+/** 右手道具：つるはし（石工） */
+function createPickaxe(woodMat: THREE.Material, ironMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  addPart(g, 0.036, 0.6, 0.036, 0, 0.14, 0, woodMat);
+  addPart(g, 0.055, 0.065, 0.34, 0, 0.42, 0, ironMat);
+  addPart(g, 0.038, 0.05, 0.1, 0, 0.39, 0.19, ironMat);
+  addPart(g, 0.038, 0.05, 0.1, 0, 0.39, -0.19, ironMat);
+  g.rotation.set(0.26, 0, 0);
+  return g;
+}
+
+/** 荷運び：天秤棒（肩掛け用）＋荷籠 */
+function createCarryingPole(
+  woodMat: THREE.Material,
+  ropeMat: THREE.Material,
+  basketMat: THREE.Material
+): { group: THREE.Group; cargoGroup: THREE.Group } {
+  const g = new THREE.Group();
+  // 肩を横切る長い棒（X方向またはZ方向 → 前後担ぎで見やすいZ方向）
+  addPart(g, 0.042, 0.042, 0.96, 0, 0.275, 0, woodMat);
+
+  const cargoGroup = new THREE.Group();
+  g.add(cargoGroup);
+  // 前後の吊り紐
+  addPart(cargoGroup, 0.018, 0.22, 0.018, 0, 0.15, 0.4, ropeMat);
+  addPart(cargoGroup, 0.018, 0.22, 0.018, 0, 0.15, -0.4, ropeMat);
+  // 前後の荷籠
+  addPart(cargoGroup, 0.22, 0.16, 0.22, 0, 0.02, 0.4, basketMat);
+  addPart(cargoGroup, 0.22, 0.16, 0.22, 0, 0.02, -0.4, basketMat);
+  addPart(cargoGroup, 0.18, 0.06, 0.18, 0, 0.11, 0.4, ropeMat);
+  addPart(cargoGroup, 0.18, 0.06, 0.18, 0, 0.11, -0.4, ropeMat);
+  cargoGroup.visible = false;
+  return { group: g, cargoGroup };
+}
+
+/** 兵士武器：剣（刀） */
+function createSoldierSword(
+  woodMat: THREE.Material,
   steelMat: THREE.Material,
-  redMat: THREE.Material
+  accentMat: THREE.Material
 ): THREE.Group {
   const g = new THREE.Group();
-  // 柄を握り中心から上下に伸ばす（少し前傾した構えになりやすい位置）
-  addPart(g, 0.032, 0.96, 0.032, 0, 0.24, 0, oakMat);
-  // 石突（下端金具）
+  // 柄
+  addPart(g, 0.032, 0.18, 0.032, 0, 0.02, 0, woodMat);
+  // 鍔
+  addPart(g, 0.088, 0.026, 0.088, 0, 0.12, 0, accentMat);
+  // 刀身（やや太めのドット刃）
+  addPart(g, 0.028, 0.56, 0.056, 0, 0.41, 0.01, steelMat);
+  addPart(g, 0.022, 0.09, 0.038, 0, 0.72, 0.015, steelMat);
+  g.rotation.set(0.32, 0, 0);
+  return g;
+}
+
+/** 兵士武器：槍 */
+function createSoldierSpear(
+  woodMat: THREE.Material,
+  steelMat: THREE.Material,
+  accentMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  addPart(g, 0.032, 0.96, 0.032, 0, 0.24, 0, woodMat);
   addPart(g, 0.038, 0.06, 0.038, 0, -0.24, 0, steelMat);
-  // 千段巻（穂先下の朱巻き）
-  addPart(g, 0.044, 0.08, 0.044, 0, 0.72, 0, redMat);
-  // 穂先（細身ドット刃）
-  addPart(g, 0.048, 0.16, 0.022, 0, 0.84, 0, steelMat);
-  addPart(g, 0.028, 0.06, 0.018, 0, 0.94, 0, steelMat);
+  addPart(g, 0.044, 0.08, 0.044, 0, 0.72, 0, accentMat);
+  addPart(g, 0.048, 0.18, 0.022, 0, 0.85, 0, steelMat);
+  addPart(g, 0.028, 0.06, 0.018, 0, 0.96, 0, steelMat);
+  g.rotation.set(0.24, 0, 0);
+  return g;
+}
+
+/** 兵士武器：弓 */
+function createSoldierBow(woodMat: THREE.Material, whiteMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  // 和弓（少し長め）
+  addPart(g, 0.034, 0.52, 0.038, 0, 0.22, 0.04, woodMat);
+  addPart(g, 0.03, 0.2, 0.034, 0, 0.56, 0.0, woodMat);
+  addPart(g, 0.03, 0.2, 0.034, 0, -0.1, 0.0, woodMat);
+  // 弦
+  addPart(g, 0.012, 0.82, 0.012, 0, 0.24, -0.055, whiteMat);
+  g.rotation.set(0.05, 0, 0);
   return g;
 }
 
 export function createHumanRig(
   initialJob: HumanJob = 'unemployed',
-  initialFactionHex = 0xeab308
+  initialFactionHex = 0xeab308,
+  initialWeapon: WeaponType = 'spear'
 ): HumanRig {
   const root = new THREE.Group();
   root.name = 'human_rig';
 
-  // 共通素体の基礎マテリアル
-  const baseSkinMat = makeMat(UNEMPLOYED_PALETTE.skin, 0.78);
-  const baseHairMat = makeMat(UNEMPLOYED_PALETTE.hair, 0.88);
+  const baseSkinMat = makeMat(BASE_SKIN, 0.78);
+  const baseHairMat = makeMat(BASE_HAIR, 0.88);
   const ownedMaterials: THREE.Material[] = [baseSkinMat, baseHairMat];
 
-  // === 固定の骨格階層（寸法は全職業共通） ===
-  // 身長 約0.78 ワールド単位（1マス幅=1.0に対して見やすく和風建物と調和する比率）
+  // === 固定の骨格階層（全職業共通） ===
   const body = new THREE.Group();
-  body.position.set(0, 0.34, 0); // 腰（股関節高さ）
+  body.position.set(0, 0.34, 0);
   root.add(body);
 
-  // タップ/クリック判定用の透明ヒットボックス（寝ている時も体に追従）
-  const hitboxGeo = new THREE.BoxGeometry(0.68, 0.92, 0.68);
+  const hitboxGeo = new THREE.BoxGeometry(0.7, 0.96, 0.7);
   const hitboxMat = new THREE.MeshBasicMaterial({
     transparent: true,
     opacity: 0,
@@ -159,13 +232,9 @@ export function createHumanRig(
   body.add(hitbox);
 
   const torso = new THREE.Group();
-  torso.position.set(0, 0, 0);
   body.add(torso);
-
-  // 素体胴（固定形状）
   addPart(torso, 0.22, 0.26, 0.13, 0, 0.13, 0, baseSkinMat);
 
-  // 首（左右±80°回転）＋頭
   const neck = new THREE.Group();
   neck.position.set(0, 0.26, 0);
   torso.add(neck);
@@ -173,26 +242,20 @@ export function createHumanRig(
   const head = new THREE.Group();
   head.position.set(0, 0.02, 0);
   neck.add(head);
-
-  // 素体の首・頭部
   addPart(head, 0.08, 0.04, 0.08, 0, 0.01, 0, baseSkinMat);
   addPart(head, 0.18, 0.18, 0.18, 0, 0.12, 0, baseSkinMat);
-  // 素体の目（正面 +Z がひと目で分かる）
   addPart(head, 0.028, 0.028, 0.016, -0.044, 0.115, 0.09, baseHairMat);
   addPart(head, 0.028, 0.028, 0.016, 0.044, 0.115, 0.09, baseHairMat);
 
-  // 腕（肩関節 → 上腕 → 肘関節 → 前腕 → 手ソケット）
   const makeArm = (side: -1 | 1) => {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 0.155, 0.23, 0);
     torso.add(shoulder);
-    // 上腕素体
     addPart(shoulder, 0.075, 0.12, 0.075, 0, -0.06, 0, baseSkinMat);
 
     const elbow = new THREE.Group();
     elbow.position.set(0, -0.12, 0);
     shoulder.add(elbow);
-    // 前腕素体
     addPart(elbow, 0.068, 0.11, 0.068, 0, -0.055, 0, baseSkinMat);
 
     const handSocket = new THREE.Group();
@@ -207,11 +270,9 @@ export function createHumanRig(
     return { shoulder, elbow, handSocket, outfitUpper, outfitLower };
   };
 
-  // 左右（キャラクターが +Z を向いたとき、-X が右手、+X が左手）
   const rightArm = makeArm(-1);
   const leftArm = makeArm(1);
 
-  // 脚（股関節 → 太もも → 膝関節 → すね・足）
   const makeLeg = (side: -1 | 1) => {
     const hip = new THREE.Group();
     hip.position.set(side * 0.06, 0, 0);
@@ -222,7 +283,6 @@ export function createHumanRig(
     knee.position.set(0, -0.16, 0);
     hip.add(knee);
     addPart(knee, 0.082, 0.15, 0.082, 0, -0.075, 0, baseSkinMat);
-    // 足先（+Z 方向へ伸びる）
     addPart(knee, 0.086, 0.04, 0.125, 0, -0.16, 0.02, baseSkinMat);
 
     const outfitThigh = new THREE.Group();
@@ -235,15 +295,17 @@ export function createHumanRig(
   const rightLeg = makeLeg(-1);
   const leftLeg = makeLeg(1);
 
-  // 衣装専用スロット（素体と完全分離）
   const outfitHead = new THREE.Group();
   head.add(outfitHead);
   const outfitTorso = new THREE.Group();
   torso.add(outfitTorso);
 
   let currentJob: HumanJob = initialJob;
+  let currentWeaponType: WeaponType = initialWeapon;
   let currentHeadYaw = 0;
   let jobMaterials: THREE.Material[] = [];
+  let cargoGroupRef: THREE.Group | null = null;
+  let isCarrying = false;
 
   const clearOutfit = () => {
     clearGroupDeep(outfitHead);
@@ -258,144 +320,276 @@ export function createHumanRig(
     clearGroupDeep(leftLeg.outfitShin);
     clearGroupDeep(rightArm.handSocket);
     clearGroupDeep(leftArm.handSocket);
+    cargoGroupRef = null;
     jobMaterials.forEach((m) => m.dispose());
     jobMaterials = [];
   };
 
-  const applyUnemployedOutfit = () => {
-    // 6色のみ使用（肌・髪は素体と共有し、衣装側4色を追加）
-    const hairMat = baseHairMat;
-    const clothMat = makeMat(UNEMPLOYED_PALETTE.cloth, 0.94);
-    const patchMat = makeMat(UNEMPLOYED_PALETTE.patch, 0.95);
-    const dirtMat = makeMat(UNEMPLOYED_PALETTE.dirt, 0.96);
-    const strawMat = makeMat(UNEMPLOYED_PALETTE.straw, 0.92);
-    jobMaterials.push(clothMat, patchMat, dirtMat, strawMat);
-
-    // ボサボサの髪と小さな髷
+  /** 共通の素足・草鞋・髪（下地用） */
+  const addHairAndKnot = (hairMat: THREE.Material, bandMat: THREE.Material) => {
     addPart(outfitHead, 0.2, 0.06, 0.2, 0, 0.195, -0.005, hairMat);
     addPart(outfitHead, 0.195, 0.09, 0.06, 0, 0.14, -0.075, hairMat);
     addPart(outfitHead, 0.055, 0.11, 0.04, -0.088, 0.135, -0.015, hairMat);
     addPart(outfitHead, 0.055, 0.11, 0.04, 0.088, 0.135, -0.015, hairMat);
     addPart(outfitHead, 0.06, 0.055, 0.07, 0, 0.22, -0.055, hairMat);
-    addPart(outfitHead, 0.066, 0.02, 0.024, 0, 0.225, -0.025, strawMat); // 髪紐
+    addPart(outfitHead, 0.066, 0.02, 0.024, 0, 0.225, -0.025, bandMat);
+  };
 
-    // ボロボロの麻の着物（段差・破れ・継ぎ当て表現）
+  const addWaraji = (strawMat: THREE.Material) => {
+    addPart(rightLeg.outfitShin, 0.092, 0.032, 0.136, 0, -0.164, 0.02, strawMat);
+    addPart(leftLeg.outfitShin, 0.092, 0.032, 0.136, 0, -0.164, 0.02, strawMat);
+  };
+
+  /** 無職：8色（素体2 + 衣装6）ボロボロの麻布 */
+  const applyUnemployedOutfit = () => {
+    const clothMat = makeMat(0xb8ad94, 0.94);     // 3. 褪せた麻布
+    const patchMat = makeMat(0x856e52, 0.95);     // 4. 継ぎ当て
+    const dirtMat = makeMat(0x594d3d, 0.96);      // 5. 汚れ
+    const strawMat = makeMat(0xc4a65a, 0.92);     // 6. 縄帯・草鞋
+    const darkClothMat = makeMat(0x9a8f7a, 0.94); // 7. 擦れ布
+    const tieMat = makeMat(0x6e5c45, 0.95);       // 8. 紐
+    jobMaterials.push(clothMat, patchMat, dirtMat, strawMat, darkClothMat, tieMat);
+
+    addHairAndKnot(baseHairMat, tieMat);
     addPart(outfitTorso, 0.245, 0.22, 0.155, 0, 0.145, 0, clothMat);
-    // 左肩の継ぎ当て
     addPart(outfitTorso, 0.105, 0.09, 0.165, 0.075, 0.21, 0, patchMat);
-    // 右腹の泥汚れと破れ跡
     addPart(outfitTorso, 0.1, 0.07, 0.02, -0.06, 0.095, 0.072, dirtMat);
-    // 縄帯（少し傾きのある擦り切れ帯）
     addPart(outfitTorso, 0.256, 0.045, 0.166, 0, 0.055, 0, strawMat);
     addPart(outfitTorso, 0.04, 0.08, 0.025, 0.06, 0.015, 0.085, strawMat);
-    // 不揃いに擦り切れた腰裾
-    addPart(outfitTorso, 0.11, 0.08, 0.158, -0.065, 0.0, 0, clothMat);
+    addPart(outfitTorso, 0.11, 0.08, 0.158, -0.065, 0.0, 0, darkClothMat);
     addPart(outfitTorso, 0.09, 0.06, 0.156, 0.07, 0.012, 0, patchMat);
     addPart(outfitTorso, 0.07, 0.04, 0.158, 0.005, -0.015, 0, dirtMat);
 
-    // 擦り切れた袖（肩〜上腕、片袖に継ぎ当て）
     addPart(rightArm.outfitUpper, 0.095, 0.115, 0.095, 0, -0.055, 0, clothMat);
     addPart(rightArm.outfitUpper, 0.098, 0.032, 0.098, 0, -0.105, 0, dirtMat);
-    addPart(leftArm.outfitUpper, 0.095, 0.11, 0.095, 0, -0.052, 0, clothMat);
+    addPart(leftArm.outfitUpper, 0.095, 0.11, 0.095, 0, -0.052, 0, darkClothMat);
     addPart(leftArm.outfitUpper, 0.099, 0.045, 0.055, 0, -0.035, 0.025, patchMat);
 
-    // ボロ裾のかかった腿（少し膝が露出）
     addPart(rightLeg.outfitThigh, 0.105, 0.11, 0.105, 0, -0.05, 0, clothMat);
     addPart(leftLeg.outfitThigh, 0.105, 0.095, 0.105, 0, -0.044, 0, patchMat);
     addPart(rightLeg.outfitThigh, 0.108, 0.03, 0.108, 0, -0.095, 0, dirtMat);
-
-    // すねの汚れとボロ草鞋
-    addPart(rightLeg.outfitShin, 0.092, 0.03, 0.135, 0, -0.165, 0.02, strawMat);
-    addPart(leftLeg.outfitShin, 0.092, 0.03, 0.135, 0, -0.165, 0.02, strawMat);
-    addPart(rightLeg.outfitShin, 0.088, 0.04, 0.088, 0, -0.12, 0, dirtMat);
+    addWaraji(strawMat);
   };
 
-  const applySoldierOutfit = (factionHex: number) => {
-    // 10色のみ使用（1.肌 2.髪 は素体と共有し、8色を追加 → 合計10色ちょうど）
-    const hairMat = baseHairMat;
-    const lacquerMat = makeMat(SOLDIER_BASE_PALETTE.lacquer, 0.36, 0.35);
-    const steelMat = makeMat(SOLDIER_BASE_PALETTE.steel, 0.28, 0.72);
-    const indigoMat = makeMat(SOLDIER_BASE_PALETTE.indigo, 0.85);
-    const redMat = makeMat(SOLDIER_BASE_PALETTE.redOdoshi, 0.68);
-    const factionMat = makeMat(factionHex, 0.58, 0.15);
-    const whiteMat = makeMat(SOLDIER_BASE_PALETTE.whiteWrap, 0.86);
-    const strawMat = makeMat(SOLDIER_BASE_PALETTE.straw, 0.9);
-    const oakMat = makeMat(SOLDIER_BASE_PALETTE.oak, 0.82);
-    jobMaterials.push(lacquerMat, steelMat, indigoMat, redMat, factionMat, whiteMat, strawMat, oakMat);
+  /** 農夫：8色（素体2 + 衣装6）麦わら帽子・野良着・鍬 */
+  const applyFarmerOutfit = () => {
+    const strawHatMat = makeMat(0xe6c86e, 0.88);  // 3. 麦わら帽子
+    const hatShadeMat = makeMat(0xc49f47, 0.9);   // 4. 帽子の陰・帯
+    const indigoMat = makeMat(0x456b5e, 0.88);    // 5. 若草・藍染の野良着
+    const trouserMat = makeMat(0x524b3f, 0.92);   // 6. 泥付き股引
+    const woodMat = makeMat(0x7c5330, 0.84);      // 7. 鍬の柄
+    const ironMat = makeMat(0x7e8790, 0.36, 0.65);// 8. 鍬の刃
+    jobMaterials.push(strawHatMat, hatShadeMat, indigoMat, trouserMat, woodMat, ironMat);
 
-    // 髪と鉢巻（黒漆の陣笠の下から覗く）
-    addPart(outfitHead, 0.195, 0.08, 0.195, 0, 0.165, -0.015, hairMat);
-    addPart(outfitHead, 0.198, 0.025, 0.198, 0, 0.165, 0, whiteMat); // 鉢巻
-    // 室町足軽の陣笠（段差のある円錐状ドット笠＋家紋）
+    // 大きな麦わら帽子
+    addPart(outfitHead, 0.38, 0.03, 0.38, 0, 0.21, 0, strawHatMat);
+    addPart(outfitHead, 0.26, 0.04, 0.26, 0, 0.24, 0, strawHatMat);
+    addPart(outfitHead, 0.15, 0.04, 0.15, 0, 0.275, 0, hatShadeMat);
+    addPart(outfitHead, 0.21, 0.025, 0.21, 0, 0.222, 0, hatShadeMat);
+    // 顎紐
+    addPart(outfitHead, 0.018, 0.09, 0.018, -0.088, 0.115, 0.055, hatShadeMat);
+    addPart(outfitHead, 0.018, 0.09, 0.018, 0.088, 0.115, 0.055, hatShadeMat);
+
+    // 野良着
+    addPart(outfitTorso, 0.246, 0.24, 0.156, 0, 0.135, 0, indigoMat);
+    addPart(outfitTorso, 0.256, 0.042, 0.168, 0, 0.055, 0, strawHatMat);
+    addPart(rightArm.outfitUpper, 0.096, 0.115, 0.096, 0, -0.055, 0, indigoMat);
+    addPart(leftArm.outfitUpper, 0.096, 0.115, 0.096, 0, -0.055, 0, indigoMat);
+    addPart(rightLeg.outfitThigh, 0.106, 0.145, 0.106, 0, -0.072, 0, trouserMat);
+    addPart(leftLeg.outfitThigh, 0.106, 0.145, 0.106, 0, -0.072, 0, trouserMat);
+    addWaraji(hatShadeMat);
+
+    // 右手：鍬
+    rightArm.handSocket.add(createHoe(woodMat, ironMat));
+  };
+
+  /** 木こり：8色（素体2 + 衣装6）鉢巻・厚手の上着・斧 */
+  const applyLumberjackOutfit = () => {
+    const coatMat = makeMat(0x7c462b, 0.88);      // 3. 柿渋の厚手上着
+    const vestMat = makeMat(0x3f4e3c, 0.9);       // 4. 苔色の袖無し羽織
+    const bandMat = makeMat(0xe8e0d0, 0.86);      // 5. 白鉢巻
+    const pantMat = makeMat(0x3a3630, 0.92);      // 6. 濃い股引
+    const woodMat = makeMat(0x9a6b3e, 0.82);      // 7. 斧の柄
+    const ironMat = makeMat(0x929ba6, 0.3, 0.72); // 8. 斧の刃
+    jobMaterials.push(coatMat, vestMat, bandMat, pantMat, woodMat, ironMat);
+
+    addHairAndKnot(baseHairMat, bandMat);
+    // 鉢巻
+    addPart(outfitHead, 0.205, 0.036, 0.205, 0, 0.17, 0, bandMat);
+    addPart(outfitHead, 0.05, 0.08, 0.025, 0.03, 0.145, -0.108, bandMat);
+
+    addPart(outfitTorso, 0.252, 0.245, 0.16, 0, 0.132, 0, coatMat);
+    addPart(outfitTorso, 0.264, 0.16, 0.172, 0, 0.17, 0, vestMat);
+    addPart(outfitTorso, 0.266, 0.044, 0.176, 0, 0.058, 0, bandMat);
+    addPart(rightArm.outfitUpper, 0.098, 0.118, 0.098, 0, -0.056, 0, coatMat);
+    addPart(leftArm.outfitUpper, 0.098, 0.118, 0.098, 0, -0.056, 0, coatMat);
+    addPart(rightLeg.outfitThigh, 0.108, 0.15, 0.108, 0, -0.075, 0, pantMat);
+    addPart(leftLeg.outfitThigh, 0.108, 0.15, 0.108, 0, -0.075, 0, pantMat);
+    addWaraji(woodMat);
+
+    // 右手：斧
+    rightArm.handSocket.add(createAxe(woodMat, ironMat));
+  };
+
+  /** 石工：8色（素体2 + 衣装6）頭に手ぬぐい・革の前掛け・つるはし */
+  const applyMinerOutfit = () => {
+    const towelMat = makeMat(0xebe6da, 0.88);     // 3. 頭の手ぬぐい
+    const shirtMat = makeMat(0x4b5563, 0.9);      // 4. 鉄灰の作業着
+    const leatherMat = makeMat(0x8a5229, 0.78);   // 5. 革の前掛け
+    const strapMat = makeMat(0x523118, 0.85);     // 6. 革紐・帯
+    const woodMat = makeMat(0x9a7346, 0.84);      // 7. つるはしの柄
+    const ironMat = makeMat(0x9aa4b0, 0.28, 0.76);// 8. つるはし鉄部
+    jobMaterials.push(towelMat, shirtMat, leatherMat, strapMat, woodMat, ironMat);
+
+    // 頭を覆う手ぬぐい（ほっかむり・鉢巻き風）
+    addPart(outfitHead, 0.205, 0.072, 0.205, 0, 0.195, -0.004, towelMat);
+    addPart(outfitHead, 0.208, 0.042, 0.06, 0, 0.15, -0.088, towelMat);
+    addPart(outfitHead, 0.042, 0.085, 0.04, 0, 0.115, -0.105, towelMat);
+    addPart(outfitHead, 0.21, 0.022, 0.21, 0, 0.168, 0, strapMat);
+
+    // 灰色の仕事着＋正面の革前掛け
+    addPart(outfitTorso, 0.246, 0.25, 0.155, 0, 0.135, 0, shirtMat);
+    addPart(outfitTorso, 0.2, 0.22, 0.032, 0, 0.085, 0.086, leatherMat); // 前掛け胸〜膝
+    addPart(outfitTorso, 0.258, 0.038, 0.172, 0, 0.062, 0, strapMat); // 腰ベルト
+    addPart(outfitTorso, 0.04, 0.14, 0.022, -0.065, 0.21, 0.082, strapMat);
+    addPart(outfitTorso, 0.04, 0.14, 0.022, 0.065, 0.21, 0.082, strapMat);
+
+    addPart(rightArm.outfitUpper, 0.095, 0.115, 0.095, 0, -0.055, 0, shirtMat);
+    addPart(leftArm.outfitUpper, 0.095, 0.115, 0.095, 0, -0.055, 0, shirtMat);
+    addPart(rightLeg.outfitThigh, 0.106, 0.148, 0.106, 0, -0.072, 0, shirtMat);
+    addPart(leftLeg.outfitThigh, 0.106, 0.148, 0.106, 0, -0.072, 0, shirtMat);
+    addWaraji(strapMat);
+
+    // 右手：つるはし
+    rightArm.handSocket.add(createPickaxe(woodMat, ironMat));
+  };
+
+  /** 荷運び：8色（素体2 + 衣装6）半纏・鉢巻・天秤棒（積載時荷籠） */
+  const applyCarrierOutfit = () => {
+    const hantenMat = makeMat(0x2d537a, 0.86);    // 3. 紺の半纏
+    const sashMat = makeMat(0xd99638, 0.84);      // 4. 橙の前帯・目印
+    const headBandMat = makeMat(0xebe4d4, 0.88);  // 5. 白鉢巻
+    const pantMat = makeMat(0x41444c, 0.9);       // 6. 股引
+    const poleMat = makeMat(0x8e6234, 0.8);       // 7. 天秤棒
+    const basketMat = makeMat(0xc5a258, 0.92);    // 8. 荷籠
+    jobMaterials.push(hantenMat, sashMat, headBandMat, pantMat, poleMat, basketMat);
+
+    addHairAndKnot(baseHairMat, headBandMat);
+    addPart(outfitHead, 0.205, 0.036, 0.205, 0, 0.172, 0, headBandMat);
+
+    addPart(outfitTorso, 0.25, 0.245, 0.158, 0, 0.135, 0, hantenMat);
+    addPart(outfitTorso, 0.26, 0.044, 0.172, 0, 0.06, 0, sashMat);
+    addPart(outfitTorso, 0.055, 0.2, 0.025, 0, 0.145, 0.084, headBandMat); // 半纏の襟元
+    addPart(rightArm.outfitUpper, 0.095, 0.11, 0.095, 0, -0.052, 0, hantenMat);
+    addPart(leftArm.outfitUpper, 0.095, 0.11, 0.095, 0, -0.052, 0, hantenMat);
+    addPart(rightLeg.outfitThigh, 0.105, 0.145, 0.105, 0, -0.072, 0, pantMat);
+    addPart(leftLeg.outfitThigh, 0.105, 0.145, 0.105, 0, -0.072, 0, pantMat);
+    addWaraji(basketMat);
+
+    // 肩に担ぐ天秤棒＋荷籠（運搬中は荷籠表示）
+    const pole = createCarryingPole(poleMat, headBandMat, basketMat);
+    pole.group.position.set(0.11, 0, 0);
+    outfitTorso.add(pole.group);
+    cargoGroupRef = pole.cargoGroup;
+    cargoGroupRef.visible = isCarrying;
+  };
+
+  /** 兵士（室町足軽）：8色（素体2 + 衣装6）黒漆鎧・陣笠・背指物・選択武器 */
+  const applySoldierOutfit = (factionHex: number, weaponType: WeaponType) => {
+    const lacquerMat = makeMat(0x22252b, 0.36, 0.38);  // 3. 黒漆（陣笠・胴丸・草摺）
+    const steelMat = makeMat(0x9ea7b2, 0.26, 0.76);    // 4. 鋼（武器刃・金具）
+    const indigoMat = makeMat(0x283b54, 0.85);         // 5. 濃藍（小袖・袴）
+    const redOdoshiMat = makeMat(0xaa3228, 0.68);      // 6. 朱縅・紐
+    const factionMat = makeMat(factionHex, 0.56, 0.18);// 7. 国色（家紋・背指物・帯）
+    const oakWhiteMat = makeMat(0x7c5432, 0.82);       // 8. 樫木（柄・竿・弦アクセント）
+    jobMaterials.push(lacquerMat, steelMat, indigoMat, redOdoshiMat, factionMat, oakWhiteMat);
+
+    // 髪と陣笠
+    addPart(outfitHead, 0.195, 0.075, 0.195, 0, 0.165, -0.015, baseHairMat);
     addPart(outfitHead, 0.35, 0.032, 0.35, 0, 0.205, 0, lacquerMat);
     addPart(outfitHead, 0.27, 0.036, 0.27, 0, 0.236, 0, lacquerMat);
     addPart(outfitHead, 0.17, 0.032, 0.17, 0, 0.268, 0, lacquerMat);
     addPart(outfitHead, 0.09, 0.024, 0.09, 0, 0.292, 0, lacquerMat);
-    addPart(outfitHead, 0.068, 0.055, 0.016, 0, 0.228, 0.135, factionMat); // 正面家紋
-    // 顎紐
-    addPart(outfitHead, 0.02, 0.085, 0.02, -0.085, 0.11, 0.055, redMat);
-    addPart(outfitHead, 0.02, 0.085, 0.02, 0.085, 0.11, 0.055, redMat);
+    addPart(outfitHead, 0.068, 0.055, 0.016, 0, 0.228, 0.135, factionMat);
+    addPart(outfitHead, 0.02, 0.085, 0.02, -0.085, 0.11, 0.055, redOdoshiMat);
+    addPart(outfitHead, 0.02, 0.085, 0.02, 0.085, 0.11, 0.055, redOdoshiMat);
 
-    // 小袖（濃藍の下衣）＋黒漆の胴丸（具足）
+    // 胴丸＋朱縅＋国色帯＋草摺
     addPart(outfitTorso, 0.24, 0.26, 0.15, 0, 0.13, 0, indigoMat);
     addPart(outfitTorso, 0.26, 0.18, 0.175, 0, 0.15, 0, lacquerMat);
-    // 朱縅の段（胸・腹の威糸表現）
-    addPart(outfitTorso, 0.266, 0.024, 0.182, 0, 0.21, 0, redMat);
-    addPart(outfitTorso, 0.266, 0.024, 0.182, 0, 0.16, 0, redMat);
-    addPart(outfitTorso, 0.266, 0.024, 0.182, 0, 0.11, 0, redMat);
-    // 胸の金具・国色の腰帯
+    addPart(outfitTorso, 0.266, 0.024, 0.182, 0, 0.21, 0, redOdoshiMat);
+    addPart(outfitTorso, 0.266, 0.024, 0.182, 0, 0.16, 0, redOdoshiMat);
+    addPart(outfitTorso, 0.266, 0.024, 0.182, 0, 0.11, 0, redOdoshiMat);
     addPart(outfitTorso, 0.06, 0.03, 0.016, 0, 0.23, 0.092, steelMat);
     addPart(outfitTorso, 0.268, 0.04, 0.186, 0, 0.06, 0, factionMat);
-    // 草摺（腰を囲む黒漆＋朱縁の垂れ板）
+
     addPart(outfitTorso, 0.11, 0.09, 0.03, -0.065, 0.0, 0.086, lacquerMat);
     addPart(outfitTorso, 0.11, 0.09, 0.03, 0.065, 0.0, 0.086, lacquerMat);
-    addPart(outfitTorso, 0.112, 0.024, 0.032, -0.065, -0.035, 0.086, redMat);
-    addPart(outfitTorso, 0.112, 0.024, 0.032, 0.065, -0.035, 0.086, redMat);
+    addPart(outfitTorso, 0.112, 0.024, 0.032, -0.065, -0.035, 0.086, redOdoshiMat);
+    addPart(outfitTorso, 0.112, 0.024, 0.032, 0.065, -0.035, 0.086, redOdoshiMat);
     addPart(outfitTorso, 0.11, 0.09, 0.03, -0.065, 0.0, -0.086, lacquerMat);
     addPart(outfitTorso, 0.11, 0.09, 0.03, 0.065, 0.0, -0.086, lacquerMat);
-    addPart(outfitTorso, 0.03, 0.09, 0.16, -0.132, 0.0, 0, lacquerMat);
-    addPart(outfitTorso, 0.03, 0.09, 0.16, 0.132, 0.0, 0, lacquerMat);
 
-    // 背指物（足軽の背旗）
-    addPart(outfitTorso, 0.03, 0.62, 0.03, 0, 0.36, -0.125, oakMat);
-    addPart(outfitTorso, 0.18, 0.028, 0.028, 0.09, 0.65, -0.125, oakMat);
+    // 背指物
+    addPart(outfitTorso, 0.03, 0.62, 0.03, 0, 0.36, -0.125, oakWhiteMat);
+    addPart(outfitTorso, 0.18, 0.028, 0.028, 0.09, 0.65, -0.125, oakWhiteMat);
     addPart(outfitTorso, 0.18, 0.28, 0.022, 0.09, 0.5, -0.125, factionMat);
-    addPart(outfitTorso, 0.185, 0.028, 0.026, 0.09, 0.36, -0.125, redMat);
-    addPart(outfitTorso, 0.06, 0.05, 0.06, 0, 0.17, -0.105, strawMat); // 指物受け縄
+    addPart(outfitTorso, 0.185, 0.028, 0.026, 0.09, 0.36, -0.125, redOdoshiMat);
 
-    // 両腕：小袖＋肩当て（小袖型の黒漆）＋籠手＋白手甲
     for (const arm of [rightArm, leftArm]) {
       addPart(arm.outfitUpper, 0.092, 0.12, 0.092, 0, -0.055, 0, indigoMat);
       addPart(arm.outfitUpper, 0.112, 0.04, 0.112, 0, -0.005, 0, lacquerMat);
-      addPart(arm.outfitUpper, 0.114, 0.018, 0.114, 0, -0.025, 0, redMat);
+      addPart(arm.outfitUpper, 0.114, 0.018, 0.114, 0, -0.025, 0, redOdoshiMat);
       addPart(arm.outfitLower, 0.086, 0.095, 0.086, 0, -0.045, 0, lacquerMat);
       addPart(arm.outfitLower, 0.09, 0.02, 0.09, 0, -0.025, 0, steelMat);
-      addPart(arm.outfitLower, 0.082, 0.032, 0.082, 0, -0.095, 0, whiteMat);
     }
 
-    // 両脚：濃藍の袴＋白脚絆＋黒漆の脛当＋草鞋
     for (const leg of [rightLeg, leftLeg]) {
       addPart(leg.outfitThigh, 0.108, 0.155, 0.108, 0, -0.075, 0, indigoMat);
-      addPart(leg.outfitShin, 0.094, 0.095, 0.094, 0, -0.048, 0, whiteMat);
       addPart(leg.outfitShin, 0.098, 0.095, 0.046, 0, -0.068, 0.038, lacquerMat);
-      addPart(leg.outfitShin, 0.1, 0.018, 0.098, 0, -0.035, 0, strawMat);
-      addPart(leg.outfitShin, 0.092, 0.036, 0.138, 0, -0.162, 0.02, strawMat);
-      addPart(leg.outfitShin, 0.088, 0.028, 0.088, 0, -0.132, 0, indigoMat);
+      addPart(leg.outfitShin, 0.092, 0.036, 0.138, 0, -0.162, 0.02, oakWhiteMat);
     }
 
-    // 右手ソケットに室町足軽の槍を装備
-    const yari = createAshigaruYari(oakMat, steelMat, redMat);
-    yari.rotation.set(0.18, 0, 0);
-    rightArm.handSocket.add(yari);
+    // 武器装備
+    if (weaponType === 'sword') {
+      rightArm.handSocket.add(createSoldierSword(oakWhiteMat, steelMat, factionMat));
+    } else if (weaponType === 'bow') {
+      rightArm.handSocket.add(createSoldierBow(oakWhiteMat, steelMat));
+    } else {
+      rightArm.handSocket.add(createSoldierSpear(oakWhiteMat, steelMat, redOdoshiMat));
+    }
   };
 
-  const setJob = (job: HumanJob, factionHex = 0xeab308) => {
+  const setJob = (job: HumanJob, factionHex = 0xeab308, weaponType: WeaponType = 'spear') => {
     currentJob = job;
+    currentWeaponType = weaponType;
     clearOutfit();
-    if (job === 'soldier') {
-      applySoldierOutfit(factionHex);
-    } else {
-      applyUnemployedOutfit();
+    switch (job) {
+      case 'farmer':
+        applyFarmerOutfit();
+        break;
+      case 'lumberjack':
+        applyLumberjackOutfit();
+        break;
+      case 'miner':
+        applyMinerOutfit();
+        break;
+      case 'carrier':
+        applyCarrierOutfit();
+        break;
+      case 'soldier':
+        applySoldierOutfit(factionHex, weaponType);
+        break;
+      default:
+        applyUnemployedOutfit();
+        break;
+    }
+  };
+
+  const setCarrying = (carrying: boolean) => {
+    isCarrying = carrying;
+    if (cargoGroupRef) {
+      cargoGroupRef.visible = carrying;
     }
   };
 
@@ -430,7 +624,6 @@ export function createHumanRig(
 
   const updateMotion = (_dt: number, motion: HumanMotion, timePhase: number) => {
     if (motion === 'sleep') {
-      // 仰向け（背中を地面につけ、顔と胴体を真上 +Y に向ける）
       const breath = Math.sin(timePhase * 0.65);
       body.position.set(0, 0.11, 0);
       body.rotation.set(-Math.PI / 2, 0, 0);
@@ -449,31 +642,83 @@ export function createHumanRig(
 
     body.rotation.set(0, 0, 0);
 
-    if (motion === 'walk') {
+    if (motion === 'walk' || motion === 'carry') {
       const swing = Math.sin(timePhase);
       const bounce = Math.abs(Math.cos(timePhase)) * 0.025;
       body.position.y = 0.34 + bounce;
-      torso.rotation.set(0.06, Math.sin(timePhase) * 0.06, 0);
+      torso.rotation.set(motion === 'carry' ? 0.12 : 0.06, swing * 0.05, 0);
 
-      // 脚の歩行関節（膝曲げ付き）
       leftLeg.hip.rotation.x = swing * 0.52;
       leftLeg.knee.rotation.x = Math.max(0, -swing) * 0.55;
       rightLeg.hip.rotation.x = -swing * 0.52;
       rightLeg.knee.rotation.x = Math.max(0, swing) * 0.55;
 
-      // 腕の振り（肘曲げ付き）
-      leftArm.shoulder.rotation.x = -swing * 0.44;
-      leftArm.elbow.rotation.x = -0.22 - Math.max(0, swing) * 0.25;
-      if (currentJob === 'soldier') {
-        // 兵士は槍を軽く構えたまま歩く
+      if (motion === 'carry') {
+        leftArm.shoulder.rotation.set(-0.22, 0, 0.18);
+        leftArm.elbow.rotation.set(-0.52, 0, 0);
+        rightArm.shoulder.rotation.set(-0.85, 0, -0.1);
+        rightArm.elbow.rotation.set(-0.68, 0, 0);
+      } else if (currentJob === 'soldier') {
+        leftArm.shoulder.rotation.x = -swing * 0.38;
+        leftArm.elbow.rotation.x = -0.22;
         rightArm.shoulder.rotation.x = -0.35 - swing * 0.14;
         rightArm.elbow.rotation.x = -0.32;
       } else {
+        leftArm.shoulder.rotation.x = -swing * 0.44;
+        leftArm.elbow.rotation.x = -0.22 - Math.max(0, swing) * 0.25;
         rightArm.shoulder.rotation.x = swing * 0.44;
         rightArm.elbow.rotation.x = -0.22 - Math.max(0, -swing) * 0.25;
       }
+    } else if (motion === 'farm' || motion === 'chop' || motion === 'mine') {
+      // 耕す・木を切る・石を打つ（振り下ろしモーション）
+      const s = Math.sin(timePhase * 1.45);
+      const strike = Math.max(0, s);
+      body.position.y = 0.34 - strike * 0.045;
+      const lean = motion === 'farm' ? 0.32 : motion === 'mine' ? 0.24 : 0.16;
+      torso.rotation.set(lean + strike * 0.22, motion === 'chop' ? Math.sin(timePhase) * 0.18 : 0, 0);
+      leftLeg.hip.rotation.x = -0.16;
+      leftLeg.knee.rotation.x = 0.16;
+      rightLeg.hip.rotation.x = 0.14;
+      rightLeg.knee.rotation.x = 0.1;
+      rightArm.shoulder.rotation.set(-1.35 + strike * 1.55, 0, -0.1);
+      rightArm.elbow.rotation.set(-0.45 + strike * 0.25, 0, 0);
+      leftArm.shoulder.rotation.set(-0.95 + strike * 1.05, 0, 0.25);
+      leftArm.elbow.rotation.set(-0.55, 0, 0);
+    } else if (motion === 'attack_sword') {
+      const p = Math.sin(timePhase * 3.0);
+      body.position.y = 0.34;
+      torso.rotation.set(0.14, p * 0.42, 0);
+      leftLeg.hip.rotation.x = -0.22;
+      rightLeg.hip.rotation.x = 0.22;
+      leftLeg.knee.rotation.x = 0.15;
+      rightLeg.knee.rotation.x = 0.12;
+      rightArm.shoulder.setRotationFromEuler(new THREE.Euler(-1.1 + p * 0.65, -0.3 + p * 0.6, -0.25));
+      rightArm.elbow.rotation.set(-0.2, 0, 0);
+      leftArm.shoulder.rotation.set(-0.35, 0, 0.25);
+      leftArm.elbow.rotation.set(-0.4, 0, 0);
+    } else if (motion === 'attack_spear') {
+      const thrust = Math.max(0, Math.sin(timePhase * 2.6));
+      body.position.y = 0.34;
+      torso.rotation.set(0.12 + thrust * 0.12, -0.18 + thrust * 0.16, 0);
+      leftLeg.hip.rotation.x = -0.28;
+      rightLeg.hip.rotation.x = 0.26;
+      leftLeg.knee.rotation.x = 0.2;
+      rightLeg.knee.rotation.x = 0.1;
+      rightArm.shoulder.rotation.set(-1.35 + thrust * 0.18, 0, -0.05);
+      rightArm.elbow.rotation.set(-0.18, 0, 0);
+      leftArm.shoulder.rotation.set(-0.85, 0, 0.32);
+      leftArm.elbow.rotation.set(-0.5, 0, 0);
+    } else if (motion === 'attack_bow') {
+      const pull = Math.max(0, Math.sin(timePhase * 1.8));
+      body.position.y = 0.34;
+      torso.rotation.set(0.02, -0.35, 0);
+      leftLeg.hip.rotation.x = -0.12;
+      rightLeg.hip.rotation.x = 0.12;
+      rightArm.shoulder.rotation.set(-1.42, 0.15, 0);
+      rightArm.elbow.rotation.set(-0.08, 0, 0);
+      leftArm.shoulder.rotation.set(-1.15, -0.25, 0.15);
+      leftArm.elbow.rotation.set(-0.55 - pull * 0.65, 0, 0);
     } else if (motion === 'attention') {
-      // 兵士の待機姿勢（槍を真っ直ぐ支えて呼吸）
       const breath = Math.sin(timePhase);
       body.position.y = 0.34 + breath * 0.008;
       torso.rotation.set(0, 0, 0);
@@ -486,7 +731,6 @@ export function createHumanRig(
       rightArm.shoulder.rotation.set(-0.32, 0, -0.05);
       rightArm.elbow.rotation.set(-0.28 + breath * 0.03, 0, 0);
     } else {
-      // 通常の立ち待機
       const breath = Math.sin(timePhase);
       body.position.y = 0.34 + breath * 0.008;
       torso.rotation.set(0, 0, 0);
@@ -512,7 +756,7 @@ export function createHumanRig(
     jobMaterials.forEach(apply);
   };
 
-  setJob(initialJob, initialFactionHex);
+  setJob(initialJob, initialFactionHex, initialWeapon);
   updateMotion(0, initialJob === 'soldier' ? 'attention' : 'idle', 0);
 
   return {
@@ -535,7 +779,9 @@ export function createHumanRig(
       rightKnee: rightLeg.knee,
     },
     getJob: () => currentJob,
+    getWeaponType: () => currentWeaponType,
     setJob,
+    setCarrying,
     setHeadYaw,
     getHeadYaw: () => currentHeadYaw,
     equipRight,
