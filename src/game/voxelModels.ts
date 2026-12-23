@@ -265,6 +265,10 @@ export function buildVoxelBuilding(
 
     // 参道（石畳）
     addBox(group, 1.0, 0.04, 1.9, 0, 0.32, 1.25, m.stoneDark, false, true);
+    // 扉の前の道（荷運び専用の積込・荷下場：正門外側 z=+3.0）
+    addBox(group, 0.96, 0.04, 0.96, 0, 0.01, 3.0, m.stoneDark, false, true);
+    addBox(group, 0.08, 0.07, 0.96, -0.44, 0.01, 3.0, m.stone, false, true);
+    addBox(group, 0.08, 0.07, 0.96, 0.44, 0.01, 3.0, m.stone, false, true);
 
     // 宮廷本殿の石垣基壇
     addBox(group, 2.9, 0.38, 2.5, 0, 0.32, -0.25, m.stoneDark);

@@ -139,6 +139,7 @@ export const GAME_CONFIG = {
     bridgeCostMultiplier: 0.58, // 経路探索で橋を優先
     maxExpandedNodes: 16000, // 100×100でも十分届く探索ノード上限
     recheckIntervalHours: 20 / 60, // 20分（ゲーム内）ごとに経路を現状維持か更新か再判定
+    stuckRepathHours: 10 / 60, // ゲーム内10分ほど進まない時は経路を作り直す
     aheadAvoidDistance: 1.45, // 進行方向の前方の人を検知する距離
     aheadAvoidHalfWidth: 0.72, // 進行方向の左右検知幅
     aheadAvoidStrength: 1.35, // 少し迂回する横方向ステア強度

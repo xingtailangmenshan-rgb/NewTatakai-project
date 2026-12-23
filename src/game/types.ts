@@ -303,4 +303,18 @@ export interface GameSnapshot {
   floatingLabels: FloatingLabel[];
   statusToast: { message: string; kind: 'info' | 'success' | 'error'; id: number } | null;
   muted: boolean;
+  inspectionOverlayVisible: boolean;
+  rescueLogs: RescueLogEntry[];
+}
+
+export interface RescueLogEntry {
+  id: number;
+  timeText: string;
+  citizenName: string;
+  nationName: string;
+  reason: string;
+  fromX: number;
+  fromZ: number;
+  toX: number;
+  toZ: number;
 }

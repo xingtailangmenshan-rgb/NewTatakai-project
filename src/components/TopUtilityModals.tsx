@@ -3,6 +3,7 @@ import {
   Check,
   Compass,
   Copy,
+  Eye,
   FolderOpen,
   HelpCircle,
   Home,
@@ -26,6 +27,8 @@ interface TopUtilityControlsProps {
   realSecondsPerGameHour: number;
   isPlaying: boolean;
   hasCapital?: boolean;
+  inspectionOverlayVisible?: boolean;
+  onToggleInspectionOverlay?: () => void;
   onToggleMute: () => void;
   onSetRealSecondsPerGameHour: (seconds: number) => void;
   onResetCamera: () => void;
@@ -47,6 +50,8 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
   realSecondsPerGameHour,
   isPlaying,
   hasCapital = false,
+  inspectionOverlayVisible = false,
+  onToggleInspectionOverlay,
   onToggleMute,
   onSetRealSecondsPerGameHour,
   onResetCamera,
@@ -92,6 +97,22 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
             className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a342b] bg-[#26231e] text-[#e5dcc9] transition-colors hover:border-[#d4af6a] hover:text-white"
           >
             <Home className="h-4 w-4" />
+          </button>
+        )}
+        {isPlaying && onToggleInspectionOverlay && (
+          <button
+            type="button"
+            onClick={onToggleInspectionOverlay}
+            title="調査表示（通行不可・荷運び道・作業地点・移動経路）"
+            aria-label="調査表示"
+            className={`flex h-8 cursor-pointer items-center gap-1 border px-2 text-[11px] font-bold transition-colors ${
+              inspectionOverlayVisible
+                ? 'border-[#22d3ee] bg-[#14333a] text-[#67e8f9]'
+                : 'border-[#3a342b] bg-[#26231e]/95 text-[#e5dcc9] hover:border-[#d4af6a] hover:text-white'
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            <span>調査</span>
           </button>
         )}
         {/* 歯車アイコンのすぐ左：セーブ画面を直接開くアイコン */}

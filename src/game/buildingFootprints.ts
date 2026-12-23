@@ -2,67 +2,118 @@ import type { BuildingType } from './config';
 import type { BuildingInstance, MapData } from './types';
 
 /**
- * 仕様書6：すべての建物の1×1マスごとの通行定義（単一情報源）
- * - ローカル座標 (lx, lz) は rotation=0 時、前面（門・出入口）が +Z（lz = size - 1）
- * - '.' = 通行可能（庭、門、出入口、農場の畑）
- * - '#' = 通行不可（壁、屋根のある部分、塀）
- * - 建物を回転すると同じ回転で通行定義も回転する
+ * 総合指示書①：建物通行定義の単一データ（1マス＝3×3サブセル細分化）
+ * - ローカル座標 (mx, mz) は rotation=0 時、前面（門・出入口）が +Z
+ * - '.' = 通行可能（門、出入口、農場の畑、兵舎の庭、荷下し場）
+ * - '#' = 通行不可（壁、塀、屋根のある建物本体）
+ * - 宮廷（capital）は建物・庭ともに全面 '#'（立ち入り禁止）。扉の前の道（+Z側 1×1マス）は荷運び専用。
+ * - 建物を回転すると、同じ回転でサブセル定義・作業地点・宮廷扉前道も一緒に回転する。
  */
-const FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
-  // 5×5 宮廷：周囲を塀で囲い、前面中央(2,4)の門からのみ出入り。中庭(1..3,3)は通行可
+export const SUBCELLS_PER_TILE = 3;
+
+const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
+  // 5×5 宮廷 (15×15)：建物・中庭・塀とも全面立ち入り不可
   capital: [
-    '#####',
-    '#####',
-    '#####',
-    '#...#',
-    '##.##',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
   ],
-  // 5×5 兵舎（訓練所）：奥の武館(0..1)は不可、庭(1..3,2..3)と正面門(2,4)は可
+  // 5×5 兵舎 (15×15)：奥の武館・周囲塀は '#'、訓練用の庭・正門(中央 sx=5..9, sz=13..14)は '.'
   barracks: [
-    '#####',
-    '#####',
-    '#...#',
-    '#...#',
-    '##.##',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '###############',
+    '#.##.......##.#',
+    '#.............#',
+    '#.............#',
+    '#.............#',
+    '#.............#',
+    '#####.....#####',
+    '#####.....#####',
   ],
-  // 3×3 農場：畑と前面は可、右奥の納屋は不可
+  // 3×3 農場 (9×9)：右奥の納屋(sx=5..8, sz=1..5)は '#'、左側の水田・前面は '.'
   farm: [
-    '..#',
-    '..#',
-    '...',
+    '.........',
+    '.....####',
+    '.....####',
+    '.....####',
+    '.....####',
+    '.....####',
+    '.........',
+    '.........',
+    '.........',
   ],
-  // 3×3 伐採所：左奥の作業小屋は不可、丸太庭・前面は可
+  // 3×3 伐採所 (9×9)：左奥の小屋(sx=0..4, sz=0..4)・右側の丸太積(sx=5..8, sz=5..7)は '#'
   lumber: [
-    '##.',
-    '#..',
-    '...',
+    '#####....',
+    '#####....',
+    '#####....',
+    '#####....',
+    '#####....',
+    '.....####',
+    '.....####',
+    '.....####',
+    '.........',
   ],
-  // 3×3 石切場：左奥の段丘・右奥の石工小屋は不可、中央と前面は可
+  // 3×3 石切場 (9×9)：左奥段丘(sx=0..3, sz=0..3)・右奥石工小屋(sx=5..8, sz=0..3)は '#'
   quarry: [
-    '#.#',
-    '...',
-    '...',
+    '####.####',
+    '####.####',
+    '####.####',
+    '####.####',
+    '.........',
+    '.........',
+    '.........',
+    '.........',
+    '.........',
   ],
-  // 2×2 民家：奥の建物本体は不可、前面の出入口は可
+  // 2×2 民家 (6×6)：建物本体(sz=0..4)は '#'、前面軒先(sz=5)は '.'
   house: [
-    '##',
-    '..',
+    '######',
+    '######',
+    '######',
+    '######',
+    '######',
+    '......',
   ],
-  // 3×3 倉庫：奥〜中央の土蔵本体は不可、前面の積み下ろし場は可
+  // 3×3 倉庫 (9×9)：中央土蔵本体(sx=1..7, sz=0..6)は '#'、外周と前面荷捌き場は '.'
   warehouse: [
-    '###',
-    '###',
-    '...',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.........',
+    '.........',
   ],
-  // 1×1 道・橋：全面通行可
-  road: ['.'],
-  bridge: ['.'],
+  // 1×1 道・橋 (3×3)：全面通行可
+  road: ['...', '...', '...'],
+  bridge: ['...', '...', '...'],
 };
 
-const PASSABLE_GRID: Record<BuildingType, boolean[][]> = Object.fromEntries(
-  (Object.keys(FOOTPRINT_STRINGS) as BuildingType[]).map((type) => [
+const SUBCELL_PASSABLE: Record<BuildingType, boolean[][]> = Object.fromEntries(
+  (Object.keys(SUBCELL_FOOTPRINT_STRINGS) as BuildingType[]).map((type) => [
     type,
-    FOOTPRINT_STRINGS[type].map((row) => Array.from(row).map((ch) => ch === '.')),
+    SUBCELL_FOOTPRINT_STRINGS[type].map((row) => Array.from(row).map((ch) => ch === '.')),
   ])
 ) as Record<BuildingType, boolean[][]>;
 
@@ -115,30 +166,29 @@ export function buildingLocalToWorld(
   }
 }
 
-/** 敷地内の特定タイル (tx, tz) が歩行可能か判定（A*経路探索・移動で共通利用） */
+/** 敷地内の特定タイル (tx, tz) が歩行可能か判定（単一3×3サブセル定義の中央サブセルを参照しA*と共通利用） */
 export function isBuildingTileWalkable(
   b: Pick<BuildingInstance, 'type' | 'originX' | 'originZ' | 'size' | 'rotation' | 'completed'>,
   tx: number,
   tz: number,
   mapSize: number
 ): boolean {
-  // 建設中の足場も全面不可ではなく出入口外周のみ可（完了後は定義通り）
   if (!b.completed) return false;
-  const grid = PASSABLE_GRID[b.type];
+  const grid = SUBCELL_PASSABLE[b.type];
   if (!grid) return false;
   const halfMap = mapSize / 2;
   const wx = tx - halfMap + 0.5;
   const wz = tz - halfMap + 0.5;
   const { mx, mz } = worldToBuildingLocal(b, wx, wz, mapSize);
-  const lx = Math.floor(mx + b.size / 2);
-  const lz = Math.floor(mz + b.size / 2);
-  if (lx < 0 || lz < 0 || lx >= b.size || lz >= b.size) return false;
-  return grid[lz][lx];
+  const subSize = b.size * SUBCELLS_PER_TILE;
+  const sx = Math.floor((mx + b.size / 2) * SUBCELLS_PER_TILE);
+  const sz = Math.floor((mz + b.size / 2) * SUBCELLS_PER_TILE);
+  if (sx < 0 || sz < 0 || sx >= subSize || sz >= subSize) return false;
+  return grid[sz][sx];
 }
 
 /**
- * ワールド座標 (wx, wz) が建物敷地内で通行可能か判定
- * - 1×1タイル定義をベースに、宮廷・兵舎は3Dの塀・本殿と一致する精細チェックも行う
+ * ワールド座標 (wx, wz) が建物敷地内で通行可能か判定（3×3サブセル定義に直接照合）
  */
 export function isBuildingWorldPosWalkable(
   b: Pick<BuildingInstance, 'type' | 'originX' | 'originZ' | 'size' | 'rotation' | 'completed'>,
@@ -147,26 +197,86 @@ export function isBuildingWorldPosWalkable(
   mapSize: number
 ): boolean {
   if (!b.completed) return false;
-  const halfMap = mapSize / 2;
-  const tx = Math.floor(wx + halfMap);
-  const tz = Math.floor(wz + halfMap);
-  if (!isBuildingTileWalkable(b, tx, tz, mapSize)) return false;
-
-  // 塀・本殿にめり込まない精細チェック（1×1グリッドと整合）
+  const grid = SUBCELL_PASSABLE[b.type];
+  if (!grid) return false;
   const { mx, mz } = worldToBuildingLocal(b, wx, wz, mapSize);
-  if (b.type === 'capital') {
-    // 塀（左右 |mx|>2.05, 奥 mz<-2.05, 前 mz>2.05 かつ門幅 |mx|>0.58）
-    if (Math.abs(mx) > 1.98) return false;
-    if (mz < -1.98) return false;
-    if (mz > 1.98 && Math.abs(mx) > 0.55) return false;
-    // 宮廷本殿
-    if (Math.abs(mx) < 1.48 && mz < 1.02) return false;
-  } else if (b.type === 'barracks') {
-    if (Math.abs(mx) > 1.98) return false;
-    if (mz < 0.05) return false;
-    if (mz > 1.98 && Math.abs(mx) > 0.65) return false;
+  const subSize = b.size * SUBCELLS_PER_TILE;
+  const sx = Math.floor((mx + b.size / 2) * SUBCELLS_PER_TILE);
+  const sz = Math.floor((mz + b.size / 2) * SUBCELLS_PER_TILE);
+  if (sx < 0 || sz < 0 || sx >= subSize || sz >= subSize) return false;
+  return grid[sz][sx];
+}
+
+/** 調査オーバーレイ用：建物内の全3×3サブセルのワールド位置と通行可否を列挙 */
+export function getBuildingSubcellSamples(
+  b: Pick<BuildingInstance, 'type' | 'originX' | 'originZ' | 'size' | 'rotation' | 'completed'>,
+  mapSize: number
+): Array<{ wx: number; wz: number; walkable: boolean }> {
+  const grid = SUBCELL_PASSABLE[b.type];
+  const subSize = b.size * SUBCELLS_PER_TILE;
+  const step = 1 / SUBCELLS_PER_TILE;
+  const out: Array<{ wx: number; wz: number; walkable: boolean }> = [];
+  for (let sz = 0; sz < subSize; sz++) {
+    for (let sx = 0; sx < subSize; sx++) {
+      const mx = -b.size / 2 + (sx + 0.5) * step;
+      const mz = -b.size / 2 + (sz + 0.5) * step;
+      const wp = buildingLocalToWorld(b, mx, mz, mapSize);
+      const walkable = b.completed && Boolean(grid?.[sz]?.[sx]);
+      out.push({ wx: wp.wx, wz: wp.wz, walkable });
+    }
   }
-  return true;
+  return out;
+}
+
+/** 宮廷（capital）の「扉の前の道」（正門外側 1×1マス：荷運び専用の積込・荷下場） */
+export function getCapitalCarrierRoadTile(
+  b: Pick<BuildingInstance, 'type' | 'originX' | 'originZ' | 'size' | 'rotation'>,
+  mapSize: number
+): { tx: number; tz: number; wx: number; wz: number } {
+  const wp = buildingLocalToWorld(b, 0, b.size / 2 + 0.5, mapSize);
+  const halfMap = mapSize / 2;
+  const tx = Math.max(0, Math.min(mapSize - 1, Math.floor(wp.wx + halfMap)));
+  const tz = Math.max(0, Math.min(mapSize - 1, Math.floor(wp.wz + halfMap)));
+  return {
+    tx,
+    tz,
+    wx: tx - halfMap + 0.5,
+    wz: tz - halfMap + 0.5,
+  };
+}
+
+/** 座標(tx, tz)がいずれかの宮廷の「扉の前の道」に該当するか判定 */
+export function isCapitalCarrierRoadTile(
+  capitals: Array<Pick<BuildingInstance, 'id' | 'type' | 'originX' | 'originZ' | 'size' | 'rotation'>>,
+  tx: number,
+  tz: number,
+  mapSize: number
+): boolean {
+  for (const cap of capitals) {
+    if (cap.type !== 'capital') continue;
+    const tile = getCapitalCarrierRoadTile(cap, mapSize);
+    if (tile.tx === tx && tile.tz === tz) return true;
+  }
+  return false;
+}
+
+/** 宮廷の門の外（扉の前の道を除く）の休息・待機ワールド座標候補一覧 */
+export function getCapitalGateExteriorSpots(
+  b: Pick<BuildingInstance, 'originX' | 'originZ' | 'size' | 'rotation'>,
+  mapSize: number
+): Array<{ wx: number; wz: number }> {
+  const localOffsets: Array<[number, number]> = [
+    [-1.65, 3.05],
+    [1.65, 3.05],
+    [-1.25, 4.1],
+    [1.25, 4.1],
+    [0.0, 4.25],
+    [-2.25, 3.85],
+    [2.25, 3.85],
+    [-2.5, 2.95],
+    [2.5, 2.95],
+  ];
+  return localOffsets.map(([mx, mz]) => buildingLocalToWorld(b, mx, mz, mapSize));
 }
 
 /** 建物の門・出入口のローカル位置（回転前） */
@@ -177,7 +287,17 @@ export function getBuildingGateLocal(type: BuildingType, size: number): { mx: nu
   return { mx: 0, mz: size / 2 - 0.45 };
 }
 
-/** 兵舎の庭に兵士10人が重ならず整列するローカル座標（2列×5人、塀・建物から完全離隔） */
+/** 農場の畑内の作業地点ローカル座標（水田サブセル内の歩行可能な地点） */
+export function getFarmFieldLocalSpots(): Array<{ mx: number; mz: number }> {
+  return [
+    { mx: -0.78, mz: -0.68 },
+    { mx: -0.78, mz: 0.65 },
+    { mx: -0.45, mz: -0.05 },
+    { mx: -1.02, mz: 0.08 },
+  ];
+}
+
+/** 兵舎の庭に兵士10人が重ならず整列するローカル座標（2列×5人、塀・建物・ラックから完全離隔） */
 export function getBarracksCourtyardLocalSpots(): Array<{ x: number; y: number; z: number }> {
   const spots: Array<{ x: number; y: number; z: number }> = [];
   for (let r = 0; r < 2; r++) {
@@ -229,21 +349,18 @@ export function computeExteriorReachableMask(
     return true;
   };
 
-  // 外周または水域隣接の平坦な空き陸地からフラッドフィル開始
   for (let z = 0; z < size; z++) {
     for (let x = 0; x < size; x++) {
       const isEdge = x === 0 || z === 0 || x === size - 1 || z === size - 1;
       const idx = z * size + x;
       if (!canWalk(idx)) continue;
       if (isEdge || (map.tiles[idx].buildingId === null && map.tiles[idx].nationId === -1 && (x + z) % 7 === 0)) {
-        // 建物外の無所属平地をシードにして、閉じ込められた小空間以外を網羅
         reachable[idx] = 1;
         queue[tail++] = idx;
       }
     }
   }
 
-  // 念のためシード0個なら最初の非建物空きタイルを追加
   if (tail === 0) {
     for (let idx = 0; idx < total; idx++) {
       if (map.tiles[idx].buildingId === null && canWalk(idx)) {
@@ -291,7 +408,8 @@ export function findNearestExteriorTile(
   exteriorMask: Uint8Array,
   wx: number,
   wz: number,
-  maxRadius = 12
+  maxRadius = 12,
+  isForbiddenTile?: (tx: number, tz: number) => boolean
 ): { wx: number; wz: number; tx: number; tz: number } | null {
   const size = map.size;
   const half = size / 2;
@@ -301,6 +419,7 @@ export function findNearestExteriorTile(
   const isGood = (tx: number, tz: number): boolean => {
     const idx = tz * size + tx;
     if (!exteriorMask[idx]) return false;
+    if (isForbiddenTile && isForbiddenTile(tx, tz)) return false;
     const t = map.tiles[idx];
     if (t.buildingId !== null) {
       const b = buildingMap.get(t.buildingId);
@@ -326,7 +445,6 @@ export function findNearestExteriorTile(
         if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
         if (!isGood(nx, nz)) continue;
         const t = map.tiles[nz * size + nx];
-        // できれば建物外の平地を優先
         const penalty = t.buildingId !== null ? 9 : 0;
         const d = dx * dx + dz * dz + penalty;
         if (!best || d < best.d) {

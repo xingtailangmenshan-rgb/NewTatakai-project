@@ -69,6 +69,7 @@ interface GameHUDProps {
   onRetreatInvasion: () => void;
   onFocusCapital: () => void;
   onFocusWorldPos: (wx: number, wz: number) => void;
+  onToggleInspectionOverlay: () => void;
   onToggleMute: () => void;
   onSetRealSecondsPerGameHour: (seconds: number) => void;
   onResetCamera: () => void;
@@ -277,6 +278,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onRetreatInvasion,
   onFocusCapital,
   onFocusWorldPos,
+  onToggleInspectionOverlay,
   onToggleMute,
   onSetRealSecondsPerGameHour,
   onResetCamera,
@@ -506,6 +508,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           realSecondsPerGameHour={snap.realSecondsPerGameHour}
           isPlaying
           hasCapital={snap.hasCapital}
+          inspectionOverlayVisible={snap.inspectionOverlayVisible}
+          onToggleInspectionOverlay={onToggleInspectionOverlay}
           onToggleMute={onToggleMute}
           onSetRealSecondsPerGameHour={onSetRealSecondsPerGameHour}
           onResetCamera={onResetCamera}
@@ -538,8 +542,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* === 上部中央通知（決戦バナー・侵略警告・建設バー・侵略選択バー・トースト） === */}
+      {/* === 上部中央通知（調査凡例・決戦バナー・侵略警告・建設バー・侵略選択バー・トースト） === */}
       <div className="pointer-events-none mt-2 flex flex-col items-center gap-2 px-4">
+        {snap.inspectionOverlayVisible && (
+          <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border border-[#22d3ee]/70 bg-[#141a1e]/94 px-3 py-1.5 text-[11px] font-bold text-[#e6f6f9] shadow-md">
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 bg-[#ef4444]" />
+              <span>進入不可（壁・塀・水）</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 bg-[#22d3ee]" />
+              <span>荷運び専用道（宮廷扉前）</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 bg-[#10b981]" />
+              <span>作業・出入口・整列地点</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-0.5 w-3 bg-[#facc15]" />
+              <span>移動経路</span>
+            </span>
+          </div>
+        )}
         {snap.battle && snap.battle.active && !snap.defeat && !snap.victory && (
           <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 border-2 border-[#eab308] bg-[#241c12]/96 px-4 py-2 text-xs text-[#fffaf0] shadow-[0_8px_28px_rgba(0,0,0,0.6)]">
             <div className="flex items-center gap-2 font-bold">
@@ -1237,6 +1261,47 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  {showNationDebug && (
+                    <div className="mt-3">
+                      <h4 className="mb-1.5 text-[11px] font-bold text-[#d4af6a]">
+                        閉じ込め・進入不可の自動転送記録（最新 {snap.rescueLogs.length}件）
+                      </h4>
+                      {snap.rescueLogs.length === 0 ? (
+                        <div className="border border-[#3a342a] bg-[#24211c] px-3 py-2 text-[11px] text-[#9e9585]">
+                          まだ転送は発生していません
+                        </div>
+                      ) : (
+                        <div className="max-h-36 overflow-y-auto border border-[#3a342a] bg-[#24211c]">
+                          <table className="w-full border-collapse text-left text-[10px]">
+                            <thead>
+                              <tr className="border-b border-[#3a342a] bg-[#1b1915] text-[#b4aa98]">
+                                <th className="px-2 py-1 font-bold">時刻</th>
+                                <th className="px-2 py-1 font-bold">国・人物</th>
+                                <th className="px-2 py-1 font-bold">理由</th>
+                                <th className="px-2 py-1 text-right font-bold">転送座標</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#332e26]">
+                              {snap.rescueLogs.map((log) => (
+                                <tr key={log.id}>
+                                  <td className="whitespace-nowrap px-2 py-1 text-[#cfc7b8] tabular-nums">
+                                    {log.timeText}
+                                  </td>
+                                  <td className="px-2 py-1 font-bold text-[#f3efe6]">
+                                    {log.nationName} · {log.citizenName}
+                                  </td>
+                                  <td className="px-2 py-1 text-[#f07c70]">{log.reason}</td>
+                                  <td className="whitespace-nowrap px-2 py-1 text-right text-[#a9c7e8] tabular-nums">
+                                    ({log.fromX},{log.fromZ}) → ({log.toX},{log.toZ})
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
