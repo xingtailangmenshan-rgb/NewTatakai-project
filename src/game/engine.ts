@@ -4,6 +4,8 @@ import { gameAudio } from './audio';
 import {
   GAME_CONFIG,
   type BuildingType,
+  type CitizenStatus,
+  type HumanJob,
   type ResourceAmount,
   type ResourceKey,
 } from './config';
@@ -13,6 +15,7 @@ import { createTerrainVisuals, type TerrainVisuals } from './terrainMesh';
 import { initTouchGestureManager, type TouchGestureManager } from './touchGestures';
 import type {
   BuildingInstance,
+  CitizenSnapshot,
   FloatingLabel,
   GameSnapshot,
   MapData,
@@ -34,6 +37,15 @@ const _vec3A = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _mouseNdc = new THREE.Vector2();
 const _colorTmp = new THREE.Color();
+const _skyTargetColor = new THREE.Color();
+const _sunColorTmp = new THREE.Color();
+const _groundColorTmp = new THREE.Color();
+
+const CITIZEN_NAMES = [
+  '太郎', 'お春', '次郎', 'お夏', '三郎', 'お秋', '源太', 'お冬', '松吉', '千代',
+  '彦六', '菊', '助六', '梅', '文太', '竹', '平八', '亀吉', '甚五郎', '茂助',
+  '清吉', '与一', '弥助', 'お幸', '勘太', '小雪', '佐助', 'お静', '藤吉', 'お凛',
+];
 
 function formatRemaining(hours: number): string {
   const totalMin = Math.max(0, Math.ceil(hours * 60));
@@ -42,17 +54,35 @@ function formatRemaining(hours: number): string {
   return `${h}:${String(m).padStart(2, '0')}`;
 }
 
-interface VillagerActor {
+interface CitizenActor {
+  id: string;
+  name: string;
   rig: HumanRig;
-  homeX: number;
-  homeZ: number;
-  baseY: number;
+  job: HumanJob;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  weapon: string;
+  armor: string;
+  status: CitizenStatus;
+  destination: string;
+  homeBuildingId: string | null;
+  workBuildingId: string | null;
+  slotIndex: number;
+  baseX: number;
+  baseZ: number;
   targetX: number;
   targetZ: number;
   waitTimer: number;
   phase: number;
   headYaw: number;
   headYawTarget: number;
+  isSleepingInside: boolean;
+  isSleepingOutside: boolean;
+  morale: number;
+  skillLv: number;
+  patrolRadius: number;
 }
 
 export class GameEngine {
@@ -78,8 +108,10 @@ export class GameEngine {
   private terrainVisuals: TerrainVisuals | null = null;
   private buildingMeshes = new Map<string, THREE.Group>();
   private popAnimations = new Map<string, number>();
-  private soldierRigs: HumanRig[] = [];
-  private villagers: VillagerActor[] = [];
+  private citizens: CitizenActor[] = [];
+  private citizenSeq = 1;
+  private selectedCitizenId: string | null = null;
+  private selectionRing: THREE.Mesh;
 
   private previewMesh: THREE.Group | null = null;
   private previewType: BuildingType | null = null;
@@ -113,6 +145,7 @@ export class GameEngine {
   private trainingSeq = 1;
 
   private totalGameHours = GAME_CONFIG.time.initialHour;
+  private realSecondsPerGameHour: number = GAME_CONFIG.time.realSecondsPerGameHourAt1x;
   private speedIndex = 0; // 0 = 停止
   private lastNonZeroSpeedIndex = 1; // 等速(1x)
 
@@ -230,6 +263,20 @@ export class GameEngine {
 
     this.sharedMats = createSharedVoxelMaterials();
 
+    const selRingGeo = new THREE.RingGeometry(0.32, 0.44, 24);
+    selRingGeo.rotateX(-Math.PI / 2);
+    const selRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.selectionRing = new THREE.Mesh(selRingGeo, selRingMat);
+    this.selectionRing.visible = false;
+    this.selectionRing.renderOrder = 4;
+    this.worldGroup.add(this.selectionRing);
+
     this.scene.add(this.worldGroup);
     this.worldGroup.add(this.buildingGroup);
     this.worldGroup.add(this.actorGroup);
@@ -265,37 +312,7 @@ export class GameEngine {
     this.touchManager = initTouchGestureManager(dom, {
       onTap: (clientX, clientY) => {
         if (this.screen !== 'playing') return;
-        if (this.activeBuildType && this.map) {
-          const tile = this.raycastTile(clientX, clientY);
-          if (!tile) return;
-          const sz = GAME_CONFIG.buildings[this.activeBuildType].size;
-          const half = Math.floor(sz / 2);
-          const ox = Math.max(0, Math.min(this.map.size - sz, tile.x - half));
-          const oz = Math.max(0, Math.min(this.map.size - sz, tile.z - half));
-          const validation = this.validatePlacement(this.activeBuildType, ox, oz);
-
-          if (
-            this.lockedPlacement &&
-            this.lockedPlacement.originX === ox &&
-            this.lockedPlacement.originZ === oz
-          ) {
-            if (validation.valid) {
-              this.placeBuilding(this.activeBuildType, ox, oz);
-            } else {
-              this.showToast(validation.reason ?? 'ここには建設できません。', 'error');
-              gameAudio.playError();
-            }
-          } else {
-            this.lockedPlacement = validation;
-            this.hoverPlacement = validation;
-            this.updatePreviewVisual(validation);
-            gameAudio.playClick();
-            if (!validation.valid && validation.reason) {
-              this.showToast(validation.reason, 'error');
-            }
-            this.emitSnapshot(true);
-          }
-        }
+        this.handlePrimaryTap(clientX, clientY);
       },
       onPan: (dx, dy) => {
         const h = this.container.clientHeight || window.innerHeight;
@@ -453,6 +470,7 @@ export class GameEngine {
 
     this.resources.food -= foodCost;
     this.population -= popCost;
+    this.removeOneCivilianForMilitary();
     this.trainingQueue.push({
       id: `tr_${this.trainingSeq++}`,
       remainingHours: GAME_CONFIG.military.trainHours,
@@ -465,6 +483,31 @@ export class GameEngine {
   public toggleMute(): void {
     gameAudio.muted = !gameAudio.muted;
     this.emitSnapshot(true);
+  }
+
+  public clearSelectedCitizen(): void {
+    if (this.selectedCitizenId !== null) {
+      this.selectedCitizenId = null;
+      this.selectionRing.visible = false;
+      this.emitSnapshot(true);
+    }
+  }
+
+  public setRealSecondsPerGameHour(seconds: number): void {
+    this.realSecondsPerGameHour = Math.max(5, Math.min(120, seconds));
+    gameAudio.playClick();
+    this.emitSnapshot(true);
+  }
+
+  public resetCameraView(): void {
+    this.azimuthDesired = GAME_CONFIG.camera.initialAzimuth;
+    this.frustumDesired =
+      this.screen === 'title' ? 56 : GAME_CONFIG.camera.initialFrustumSize;
+    if (this.hasPlayerCapital()) {
+      this.focusPlayerCapital();
+    } else {
+      gameAudio.playClick();
+    }
   }
 
   // === ワールド読み込み・リセット ===
@@ -480,6 +523,9 @@ export class GameEngine {
     this.trainingQueue = [];
     this.buildingSeq = 1;
     this.trainingSeq = 1;
+    this.citizenSeq = 1;
+    this.selectedCitizenId = null;
+    this.selectionRing.visible = false;
     this.totalGameHours = GAME_CONFIG.time.initialHour;
     this.speedIndex = 0; // 首都を置くまで停止
     this.lastNonZeroSpeedIndex = 1;
@@ -508,21 +554,16 @@ export class GameEngine {
     this.frustumDesired = targetScreen === 'title' ? 56 : GAME_CONFIG.camera.initialFrustumSize;
     this.frustumSize = this.frustumDesired;
 
-    // タイトル画面では風景に映えるように見本の首都と、無職・足軽のモデルを配置
+    // タイトル画面では風景に映えるように見本の首都と、人口分の住民・足軽を見本配置
     if (targetScreen === 'title') {
       const sample = buildVoxelBuilding('capital', this.sharedMats, 0xeab308, 0xd4a438);
       const t = map.tiles[getTileIndex(focus.x + 2, focus.z + 2, map.size)];
       sample.group.position.set(fx, t.height, fz);
       this.buildingGroup.add(sample.group);
 
-      // 試作モデルの無職（6色）と足軽兵士（10色）を見本配置
-      this.spawnInitialVillagers(fx, t.height, fz);
+      this.spawnInitialPopulation(fx, t.height, fz, GAME_CONFIG.economy.initialPopulation);
       for (let i = 0; i < 2; i++) {
-        const guard = createHumanRig('soldier', GAME_CONFIG.nations[0].bannerHex);
-        guard.root.position.set(fx + (i === 0 ? -1.15 : 1.15), t.height, fz + 2.85);
-        guard.root.rotation.y = 0;
-        this.actorGroup.add(guard.root);
-        this.soldierRigs.push(guard);
+        this.spawnCitizenSoldierAt(fx + (i === 0 ? -1.15 : 1.15), t.height, fz + 2.85, null);
       }
     }
 
@@ -540,17 +581,15 @@ export class GameEngine {
     while (this.buildingGroup.children.length > 0) {
       this.buildingGroup.remove(this.buildingGroup.children[0]);
     }
-    for (const v of this.villagers) {
-      v.rig.dispose();
-    }
-    for (const s of this.soldierRigs) {
-      s.dispose();
+    for (const c of this.citizens) {
+      c.rig.dispose();
     }
     while (this.actorGroup.children.length > 0) {
       this.actorGroup.remove(this.actorGroup.children[0]);
     }
-    this.soldierRigs = [];
-    this.villagers = [];
+    this.citizens = [];
+    this.selectedCitizenId = null;
+    this.selectionRing.visible = false;
     this.popAnimations.clear();
     this.clearPreview();
   }
@@ -787,7 +826,7 @@ export class GameEngine {
       this.spawnEnemyCapitals(originX, originZ);
       assignTerritories(this.map, this.nations);
       this.terrainVisuals?.rebuildBorders();
-      this.spawnInitialVillagers(wx, check.baseHeight, wz);
+      this.spawnInitialPopulation(wx, check.baseHeight, wz, this.population);
 
       // 建設モードを解除し、時間を等速で開始
       this.activeBuildType = null;
@@ -876,27 +915,189 @@ export class GameEngine {
     this.terrainVisuals?.rebuildTerrain(this.getSeasonName());
   }
 
-  private spawnInitialVillagers(cx: number, y: number, cz: number): void {
-    for (let i = 0; i < 3; i++) {
-      const rig = createHumanRig('unemployed', GAME_CONFIG.nations[0].bannerHex);
-      const ox = cx + (Math.random() - 0.5) * 4;
-      const oz = cz + 3.1 + Math.random() * 1.4;
-      rig.root.position.set(ox, y, oz);
-      rig.root.rotation.y = Math.random() * Math.PI * 2;
-      this.actorGroup.add(rig.root);
-      this.villagers.push({
-        rig,
-        homeX: cx,
-        homeZ: cz + 3.5,
-        baseY: y,
-        targetX: ox,
-        targetZ: oz,
-        waitTimer: Math.random() * 2,
-        phase: Math.random() * Math.PI * 2,
-        headYaw: 0,
-        headYawTarget: 0,
-      });
+  private getGroundHeightAtWorld(wx: number, wz: number, fallback: number): number {
+    if (!this.map) return fallback;
+    const half = this.map.size / 2;
+    const tx = Math.floor(wx + half);
+    const tz = Math.floor(wz + half);
+    if (!inBounds(tx, tz, this.map.size)) return fallback;
+    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+    if (t.biome === 'water' && !t.isFord) return Math.max(GAME_CONFIG.map.seaLevel, t.height);
+    return t.height;
+  }
+
+  private isWalkableWorldPos(wx: number, wz: number): boolean {
+    if (!this.map) return false;
+    const half = this.map.size / 2;
+    const tx = Math.floor(wx + half);
+    const tz = Math.floor(wz + half);
+    if (!inBounds(tx, tz, this.map.size)) return false;
+    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+    return t.biome !== 'water' || t.isFord;
+  }
+
+  private getBuildingWorldCenter(b: BuildingInstance): { wx: number; wz: number; doorZ: number } {
+    const halfMap = (this.map?.size ?? 100) / 2;
+    const wx = b.originX + b.size / 2 - halfMap;
+    const wz = b.originZ + b.size / 2 - halfMap;
+    return { wx, wz, doorZ: wz + b.size / 2 + 0.42 };
+  }
+
+  private makeCitizenName(seq: number): string {
+    const base = CITIZEN_NAMES[(seq - 1) % CITIZEN_NAMES.length];
+    const cycle = Math.floor((seq - 1) / CITIZEN_NAMES.length);
+    return cycle === 0 ? base : `${base}${cycle + 1}`;
+  }
+
+  private applyJobProfile(c: CitizenActor, job: HumanJob): void {
+    const profile = GAME_CONFIG.citizens.jobs[job];
+    const hpRatio = c.maxHp > 0 ? c.hp / c.maxHp : 1;
+    const bonus = (c.slotIndex % 3) * 5;
+    c.job = job;
+    c.maxHp = profile.baseHp + bonus;
+    c.hp = Math.max(1, Math.min(c.maxHp, Math.round(c.maxHp * hpRatio)));
+    c.atk = profile.atk + (c.slotIndex % 2);
+    c.def = profile.def + (c.slotIndex % 2);
+    c.weapon = profile.weapon;
+    c.armor = profile.armor;
+    if (c.rig.getJob() !== job) {
+      c.rig.setJob(job, GAME_CONFIG.nations[0].bannerHex);
     }
+  }
+
+  private spawnCivilianActor(cx: number, y: number, cz: number): CitizenActor {
+    const seq = this.citizenSeq++;
+    const id = `cit_${seq}`;
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 2.6 + Math.random() * 2.8;
+    let ox = cx + Math.cos(angle) * dist;
+    let oz = cz + Math.sin(angle) * dist;
+    if (!this.isWalkableWorldPos(ox, oz)) {
+      ox = cx;
+      oz = cz + 3.0;
+    }
+    const gy = this.getGroundHeightAtWorld(ox, oz, y);
+    const rig = createHumanRig('unemployed', GAME_CONFIG.nations[0].bannerHex);
+    rig.hitbox.userData.citizenId = id;
+    rig.root.position.set(ox, gy, oz);
+    rig.root.rotation.y = Math.random() * Math.PI * 2;
+    this.actorGroup.add(rig.root);
+
+    const profile = GAME_CONFIG.citizens.jobs.unemployed;
+    const bonus = (seq % 3) * 5;
+    const actor: CitizenActor = {
+      id,
+      name: this.makeCitizenName(seq),
+      rig,
+      job: 'unemployed',
+      hp: profile.baseHp + bonus,
+      maxHp: profile.baseHp + bonus,
+      atk: profile.atk + (seq % 2),
+      def: profile.def + (seq % 2),
+      weapon: profile.weapon,
+      armor: profile.armor,
+      status: '自由時間',
+      destination: '城下広場',
+      homeBuildingId: null,
+      workBuildingId: null,
+      slotIndex: seq,
+      baseX: cx,
+      baseZ: cz + 3.2,
+      targetX: ox,
+      targetZ: oz,
+      waitTimer: Math.random() * 1.8,
+      phase: Math.random() * Math.PI * 2,
+      headYaw: 0,
+      headYawTarget: 0,
+      isSleepingInside: false,
+      isSleepingOutside: false,
+      morale: 82 + (seq % 15),
+      skillLv: 1 + (seq % 3),
+      patrolRadius: 3.4,
+    };
+    this.citizens.push(actor);
+    return actor;
+  }
+
+  private spawnInitialPopulation(cx: number, y: number, cz: number, count: number): void {
+    for (let i = 0; i < count; i++) {
+      this.spawnCivilianActor(cx, y, cz);
+    }
+    this.syncCitizenHomesAndJobs();
+  }
+
+  private removeOneCivilianForMilitary(): void {
+    // 無職・選択されていない住民を優先して1名訓練へ送り出す
+    let idx = this.citizens.findIndex(
+      (c) => c.job === 'unemployed' && c.id !== this.selectedCitizenId
+    );
+    if (idx < 0) {
+      idx = this.citizens.findIndex((c) => c.job !== 'soldier' && c.id !== this.selectedCitizenId);
+    }
+    if (idx < 0) {
+      idx = this.citizens.findIndex((c) => c.job !== 'soldier');
+    }
+    if (idx >= 0) {
+      const removed = this.citizens[idx];
+      if (this.selectedCitizenId === removed.id) {
+        this.selectedCitizenId = null;
+        this.selectionRing.visible = false;
+      }
+      this.actorGroup.remove(removed.rig.root);
+      removed.rig.dispose();
+      this.citizens.splice(idx, 1);
+      this.syncCitizenHomesAndJobs();
+    }
+  }
+
+  private spawnCitizenSoldierAt(
+    wx: number,
+    wy: number,
+    wz: number,
+    barrackId: string | null
+  ): CitizenActor {
+    const seq = this.citizenSeq++;
+    const id = `cit_${seq}`;
+    const rig = createHumanRig('soldier', GAME_CONFIG.nations[0].bannerHex);
+    rig.hitbox.userData.citizenId = id;
+    rig.root.position.set(wx, wy, wz);
+    rig.root.rotation.y = 0;
+    this.actorGroup.add(rig.root);
+
+    const profile = GAME_CONFIG.citizens.jobs.soldier;
+    const bonus = (seq % 4) * 5;
+    const actor: CitizenActor = {
+      id,
+      name: this.makeCitizenName(seq),
+      rig,
+      job: 'soldier',
+      hp: profile.baseHp + bonus,
+      maxHp: profile.baseHp + bonus,
+      atk: profile.atk + (seq % 3),
+      def: profile.def + (seq % 2),
+      weapon: profile.weapon,
+      armor: profile.armor,
+      status: '警戒中',
+      destination: '兵舎の庭',
+      homeBuildingId: barrackId,
+      workBuildingId: barrackId,
+      slotIndex: seq,
+      baseX: wx,
+      baseZ: wz,
+      targetX: wx,
+      targetZ: wz,
+      waitTimer: 2 + Math.random() * 2,
+      phase: Math.random() * Math.PI * 2,
+      headYaw: 0,
+      headYawTarget: 0,
+      isSleepingInside: false,
+      isSleepingOutside: false,
+      morale: 90 + (seq % 10),
+      skillLv: 2 + (seq % 3),
+      patrolRadius: 2.0,
+    };
+    this.citizens.push(actor);
+    return actor;
   }
 
   private addSoldierActor(): void {
@@ -907,9 +1108,9 @@ export class GameEngine {
     if (completedBarracks.length === 0) return;
 
     const halfMap = this.map.size / 2;
-    const idx = this.soldierRigs.length;
-    const bIdx = Math.floor(idx / 10) % completedBarracks.length;
-    const slotIdx = idx % 10;
+    const soldierCount = this.citizens.filter((c) => c.job === 'soldier').length;
+    const bIdx = Math.floor(soldierCount / 10) % completedBarracks.length;
+    const slotIdx = soldierCount % 10;
     const barrack = completedBarracks[bIdx];
     const spot = barrack.soldierSpots?.[slotIdx] ?? {
       x: (slotIdx % 5) * 0.65 - 1.3,
@@ -919,12 +1120,103 @@ export class GameEngine {
 
     const wx = barrack.originX + barrack.size / 2 - halfMap + spot.x;
     const wz = barrack.originZ + barrack.size / 2 - halfMap + spot.z;
+    this.spawnCitizenSoldierAt(wx, barrack.baseHeight + spot.y, wz, barrack.id);
+    this.syncCitizenHomesAndJobs();
+  }
 
-    const soldierRig = createHumanRig('soldier', GAME_CONFIG.nations[0].bannerHex);
-    soldierRig.root.position.set(wx, barrack.baseHeight + spot.y, wz);
-    soldierRig.root.rotation.y = 0; // 正面（+Z）を向いて整列
-    this.actorGroup.add(soldierRig.root);
-    this.soldierRigs.push(soldierRig);
+  private syncCitizenHomesAndJobs(): void {
+    const validIds = new Set(
+      this.buildings.filter((b) => b.nationId === 0 && b.completed).map((b) => b.id)
+    );
+    const houses = this.buildings.filter(
+      (b) => b.nationId === 0 && b.completed && b.type === 'house'
+    );
+    const barracksList = this.buildings.filter(
+      (b) => b.nationId === 0 && b.completed && b.type === 'barracks'
+    );
+    const workplaces = this.buildings.filter(
+      (b) =>
+        b.nationId === 0 &&
+        b.completed &&
+        (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry')
+    );
+
+    // 存在しない建物参照をクリア
+    for (const c of this.citizens) {
+      if (c.homeBuildingId && !validIds.has(c.homeBuildingId)) {
+        c.homeBuildingId = null;
+      }
+      if (c.workBuildingId && !validIds.has(c.workBuildingId)) {
+        c.workBuildingId = null;
+        if (c.job !== 'soldier') {
+          this.applyJobProfile(c, 'unemployed');
+        }
+      }
+    }
+
+    // 民家の居住割り当て（1棟につき5人まで）
+    const houseOccupancy = new Map<string, number>();
+    for (const h of houses) houseOccupancy.set(h.id, 0);
+    for (const c of this.citizens) {
+      if (c.job !== 'soldier' && c.homeBuildingId && houseOccupancy.has(c.homeBuildingId)) {
+        houseOccupancy.set(c.homeBuildingId, (houseOccupancy.get(c.homeBuildingId) ?? 0) + 1);
+      }
+    }
+    for (const c of this.citizens) {
+      if (c.job === 'soldier' || c.homeBuildingId !== null) continue;
+      for (const h of houses) {
+        const occ = houseOccupancy.get(h.id) ?? 0;
+        if (occ < GAME_CONFIG.citizens.houseCapacity) {
+          c.homeBuildingId = h.id;
+          houseOccupancy.set(h.id, occ + 1);
+          break;
+        }
+      }
+    }
+
+    // 兵士の宿舎（兵舎）割り当て
+    const barrackOccupancy = new Map<string, number>();
+    for (const br of barracksList) barrackOccupancy.set(br.id, 0);
+    for (const c of this.citizens) {
+      if (c.job === 'soldier' && c.homeBuildingId && barrackOccupancy.has(c.homeBuildingId)) {
+        barrackOccupancy.set(c.homeBuildingId, (barrackOccupancy.get(c.homeBuildingId) ?? 0) + 1);
+      }
+    }
+    for (const c of this.citizens) {
+      if (c.job !== 'soldier' || c.homeBuildingId !== null) continue;
+      for (const br of barracksList) {
+        const occ = barrackOccupancy.get(br.id) ?? 0;
+        if (occ < GAME_CONFIG.citizens.barracksCapacity) {
+          c.homeBuildingId = br.id;
+          c.workBuildingId = br.id;
+          barrackOccupancy.set(br.id, occ + 1);
+          break;
+        }
+      }
+    }
+
+    // 民間人の職業割り当て（完成した農場・伐採所・石切屋に各2名）
+    const workOccupancy = new Map<string, number>();
+    for (const w of workplaces) workOccupancy.set(w.id, 0);
+    for (const c of this.citizens) {
+      if (c.job !== 'soldier' && c.workBuildingId && workOccupancy.has(c.workBuildingId)) {
+        workOccupancy.set(c.workBuildingId, (workOccupancy.get(c.workBuildingId) ?? 0) + 1);
+      }
+    }
+    for (const c of this.citizens) {
+      if (c.job !== 'unemployed') continue;
+      for (const w of workplaces) {
+        const occ = workOccupancy.get(w.id) ?? 0;
+        if (occ < 2) {
+          c.workBuildingId = w.id;
+          workOccupancy.set(w.id, occ + 1);
+          const nextJob: HumanJob =
+            w.type === 'farm' ? 'farmer' : w.type === 'lumber' ? 'lumberjack' : 'miner';
+          this.applyJobProfile(c, nextJob);
+          break;
+        }
+      }
+    }
   }
 
   // === プレビュー表示 ===
@@ -1124,53 +1416,216 @@ export class GameEngine {
       }
     });
 
-    // 人の歩行・待機モーション（体は進行方向向き、首は左右±80°以内で見回す）
-    for (const v of this.villagers) {
-      if (v.waitTimer > 0) {
-        v.waitTimer -= dtReal;
-        v.phase += dtReal * 2.2;
-        v.headYaw = THREE.MathUtils.damp(v.headYaw, v.headYawTarget, 4.5, dtReal);
-        v.rig.setHeadYaw(v.headYaw);
-        v.rig.updateMotion(dtReal, 'idle', v.phase);
-        if (v.waitTimer <= 0) {
-          v.targetX = v.homeX + (Math.random() - 0.5) * 4.2;
-          v.targetZ = v.homeZ + (Math.random() - 0.5) * 2.6;
-          v.headYawTarget = 0;
+    // 住民（人口＋兵士）のAI・時間帯別行動（22時〜6時は就寝）
+    const calNow = this.getCalendar();
+    const hourNow = this.screen === 'title' ? 9.5 : calNow.hour + calNow.minute / 60;
+    const isSleepHours =
+      hourNow >= GAME_CONFIG.citizens.sleepStartHour || hourNow < GAME_CONFIG.citizens.sleepEndHour;
+    const isWorkHours =
+      hourNow >= GAME_CONFIG.citizens.workStartHour && hourNow < GAME_CONFIG.citizens.workEndHour;
+    const buildingById = new Map(this.buildings.map((b) => [b.id, b]));
+    const capBld = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
+
+    for (const c of this.citizens) {
+      const homeBld = c.homeBuildingId ? buildingById.get(c.homeBuildingId) ?? null : null;
+      const workBld = c.workBuildingId ? buildingById.get(c.workBuildingId) ?? null : null;
+
+      if (isSleepHours) {
+        if (homeBld) {
+          // 家がある人は帰宅して就寝
+          c.isSleepingOutside = false;
+          c.status = '就寝中';
+          c.destination = c.job === 'soldier' ? '兵舎（宿舎）' : '自宅（民家）';
+          if (c.isSleepingInside) {
+            c.rig.root.visible = false;
+            continue;
+          }
+          const door = this.getBuildingWorldCenter(homeBld);
+          const dx = door.wx - c.rig.root.position.x;
+          const dz = door.doorZ - c.rig.root.position.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.42) {
+            c.isSleepingInside = true;
+            c.rig.root.visible = false;
+            this.snapshotDirty = true;
+          } else {
+            const speed = 1.05;
+            c.rig.root.visible = true;
+            c.rig.root.position.x += (dx / dist) * speed * dtReal;
+            c.rig.root.position.z += (dz / dist) * speed * dtReal;
+            c.rig.root.position.y = this.getGroundHeightAtWorld(
+              c.rig.root.position.x,
+              c.rig.root.position.z,
+              homeBld.baseHeight
+            );
+            const targetFacing = Math.atan2(dx, dz);
+            const diff = Math.atan2(
+              Math.sin(targetFacing - c.rig.root.rotation.y),
+              Math.cos(targetFacing - c.rig.root.rotation.y)
+            );
+            c.rig.root.rotation.y += diff * Math.min(1, dtReal * 10);
+            c.phase += dtReal * 9.5;
+            c.headYaw = THREE.MathUtils.damp(c.headYaw, 0, 5.0, dtReal);
+            c.rig.setHeadYaw(c.headYaw);
+            c.rig.updateMotion(dtReal, 'walk', c.phase);
+          }
+        } else {
+          // 家がない人はその場で仰向けになり睡眠状態
+          c.isSleepingInside = false;
+          c.isSleepingOutside = true;
+          c.rig.root.visible = true;
+          c.status = '就寝中';
+          c.destination = 'その場（野宿）';
+          c.rig.root.position.y = this.getGroundHeightAtWorld(
+            c.rig.root.position.x,
+            c.rig.root.position.z,
+            c.rig.root.position.y
+          );
+          c.phase += dtReal * 2.0;
+          c.rig.updateMotion(dtReal, 'sleep', c.phase);
+        }
+        continue;
+      }
+
+      // 朝6時〜22時の起床状態
+      if (c.isSleepingInside) {
+        c.isSleepingInside = false;
+        c.rig.root.visible = true;
+        if (homeBld) {
+          const door = this.getBuildingWorldCenter(homeBld);
+          c.rig.root.position.set(door.wx, homeBld.baseHeight, door.doorZ);
+        }
+        c.waitTimer = 0.2;
+      }
+      c.isSleepingOutside = false;
+      c.rig.root.visible = true;
+
+      if (c.job === 'soldier') {
+        c.status = '警戒中';
+        c.destination = workBld ? '兵舎・拠点周辺' : '城門警護';
+        if (this.screen === 'title' || !workBld) {
+          c.phase += dtReal * 2.1;
+          c.rig.updateMotion(dtReal, 'attention', c.phase);
+          const scanYaw = Math.sin(this.elapsedSec * 0.65 + c.slotIndex * 1.4) * (HEAD_MAX_YAW_RAD * 0.52);
+          c.rig.setHeadYaw(scanYaw);
+        } else {
+          // 訓練場周辺の持ち場で警戒・見回り
+          const dx = c.baseX - c.rig.root.position.x;
+          const dz = c.baseZ - c.rig.root.position.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.22) {
+            const speed = 0.92;
+            c.rig.root.position.x += (dx / dist) * speed * dtReal;
+            c.rig.root.position.z += (dz / dist) * speed * dtReal;
+            c.rig.root.position.y = workBld.baseHeight + 0.24;
+            const targetFacing = Math.atan2(dx, dz);
+            const diff = Math.atan2(
+              Math.sin(targetFacing - c.rig.root.rotation.y),
+              Math.cos(targetFacing - c.rig.root.rotation.y)
+            );
+            c.rig.root.rotation.y += diff * Math.min(1, dtReal * 10);
+            c.phase += dtReal * 8.5;
+            c.rig.setHeadYaw(0);
+            c.rig.updateMotion(dtReal, 'walk', c.phase);
+          } else {
+            c.rig.root.position.y = workBld.baseHeight + 0.24;
+            c.rig.root.rotation.y = THREE.MathUtils.damp(c.rig.root.rotation.y, 0, 5, dtReal);
+            c.phase += dtReal * 2.1;
+            c.rig.updateMotion(dtReal, 'attention', c.phase);
+            const scanYaw = Math.sin(this.elapsedSec * 0.65 + c.slotIndex * 1.4) * (HEAD_MAX_YAW_RAD * 0.52);
+            c.rig.setHeadYaw(scanYaw);
+          }
+        }
+        continue;
+      }
+
+      // 民間人の昼間行動（勤務中 or 自由時間）
+      let anchorX = c.baseX;
+      let anchorZ = c.baseZ;
+      if (workBld && isWorkHours) {
+        c.status = '勤務中';
+        c.destination = GAME_CONFIG.buildings[workBld.type].shortName;
+        const wc = this.getBuildingWorldCenter(workBld);
+        anchorX = wc.wx;
+        anchorZ = wc.doorZ + 0.4;
+      } else {
+        c.status = '自由時間';
+        if (homeBld) {
+          c.destination = '自宅周辺・城下';
+          const hc = this.getBuildingWorldCenter(homeBld);
+          anchorX = hc.wx;
+          anchorZ = hc.doorZ + 0.5;
+        } else if (capBld) {
+          c.destination = '城下広場';
+          const cc = this.getBuildingWorldCenter(capBld);
+          anchorX = cc.wx;
+          anchorZ = cc.doorZ + 0.8;
+        } else {
+          c.destination = '城下広場';
+        }
+      }
+
+      if (c.waitTimer > 0) {
+        c.waitTimer -= dtReal;
+        c.phase += dtReal * 2.2;
+        c.headYaw = THREE.MathUtils.damp(c.headYaw, c.headYawTarget, 4.5, dtReal);
+        c.rig.setHeadYaw(c.headYaw);
+        c.rig.updateMotion(dtReal, 'idle', c.phase);
+        if (c.waitTimer <= 0) {
+          const rx = anchorX + (Math.random() - 0.5) * 4.4;
+          const rz = anchorZ + (Math.random() - 0.5) * 3.4;
+          if (this.isWalkableWorldPos(rx, rz)) {
+            c.targetX = rx;
+            c.targetZ = rz;
+          } else {
+            c.targetX = anchorX;
+            c.targetZ = anchorZ;
+          }
+          c.headYawTarget = 0;
         }
       } else {
-        const dx = v.targetX - v.rig.root.position.x;
-        const dz = v.targetZ - v.rig.root.position.z;
+        const dx = c.targetX - c.rig.root.position.x;
+        const dz = c.targetZ - c.rig.root.position.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 0.12) {
-          v.waitTimer = 1.6 + Math.random() * 2.4;
-          // 立ち止まった際に左右最大80°の範囲で見回す
-          v.headYawTarget = (Math.random() * 2 - 1) * HEAD_MAX_YAW_RAD * 0.85;
+        if (dist < 0.14) {
+          c.waitTimer = 1.4 + Math.random() * 2.4;
+          c.headYawTarget = (Math.random() * 2 - 1) * HEAD_MAX_YAW_RAD * 0.85;
         } else {
-          const speed = 0.72;
-          v.rig.root.position.x += (dx / dist) * speed * dtReal;
-          v.rig.root.position.z += (dz / dist) * speed * dtReal;
-          v.rig.root.position.y = v.baseY;
-          // 進行方向（+Z基準）を向く
+          const speed = 0.78;
+          const nx = c.rig.root.position.x + (dx / dist) * speed * dtReal;
+          const nz = c.rig.root.position.z + (dz / dist) * speed * dtReal;
+          c.rig.root.position.x = nx;
+          c.rig.root.position.z = nz;
+          c.rig.root.position.y = this.getGroundHeightAtWorld(nx, nz, c.rig.root.position.y);
           const targetFacing = Math.atan2(dx, dz);
           const diff = Math.atan2(
-            Math.sin(targetFacing - v.rig.root.rotation.y),
-            Math.cos(targetFacing - v.rig.root.rotation.y)
+            Math.sin(targetFacing - c.rig.root.rotation.y),
+            Math.cos(targetFacing - c.rig.root.rotation.y)
           );
-          v.rig.root.rotation.y += diff * Math.min(1, dtReal * 10);
-          v.phase += dtReal * 8.5;
-          v.headYaw = THREE.MathUtils.damp(v.headYaw, 0, 5.0, dtReal);
-          v.rig.setHeadYaw(v.headYaw);
-          v.rig.updateMotion(dtReal, 'walk', v.phase);
+          c.rig.root.rotation.y += diff * Math.min(1, dtReal * 10);
+          c.phase += dtReal * 8.5;
+          c.headYaw = THREE.MathUtils.damp(c.headYaw, 0, 5.0, dtReal);
+          c.rig.setHeadYaw(c.headYaw);
+          c.rig.updateMotion(dtReal, 'walk', c.phase);
         }
       }
     }
 
-    // 足軽兵士の待機姿勢と左右見張り（首±80°以内）
-    for (let i = 0; i < this.soldierRigs.length; i++) {
-      const s = this.soldierRigs[i];
-      s.updateMotion(dtReal, 'attention', this.elapsedSec * 2.1 + i * 0.7);
-      const scanYaw = Math.sin(this.elapsedSec * 0.65 + i * 1.4) * (HEAD_MAX_YAW_RAD * 0.52);
-      s.setHeadYaw(scanYaw);
+    // 選択リングの位置更新
+    if (this.selectedCitizenId) {
+      const sel = this.citizens.find((c) => c.id === this.selectedCitizenId);
+      if (sel && sel.rig.root.visible) {
+        this.selectionRing.visible = true;
+        this.selectionRing.position.set(
+          sel.rig.root.position.x,
+          sel.rig.root.position.y + 0.04,
+          sel.rig.root.position.z
+        );
+      } else {
+        this.selectionRing.visible = false;
+      }
+    } else {
+      this.selectionRing.visible = false;
     }
 
     // トーストタイマー
@@ -1187,7 +1642,7 @@ export class GameEngine {
     const speedMul = GAME_CONFIG.time.speeds[this.speedIndex];
     if (speedMul <= 0 || !this.hasPlayerCapital()) return;
 
-    const dtHours = (dtReal * speedMul) / GAME_CONFIG.time.realSecondsPerGameHourAt1x;
+    const dtHours = (dtReal * speedMul) / this.realSecondsPerGameHour;
     this.totalGameHours += dtHours;
 
     // 季節が変わったら地形色味を更新
@@ -1223,6 +1678,7 @@ export class GameEngine {
           this.buildingMeshes.set(b.id, built.group);
           this.popAnimations.set(b.id, 0);
         }
+        this.syncCitizenHomesAndJobs();
         gameAudio.playComplete(false);
         this.showToast(`${GAME_CONFIG.buildings[b.type].name}が完成しました。`, 'success');
         this.snapshotDirty = true;
@@ -1263,6 +1719,12 @@ export class GameEngine {
         this.popGrowthTimer -= GAME_CONFIG.economy.populationGrowthIntervalHours;
         if (this.population < housingCap) {
           this.population += 1;
+          const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
+          if (cap) {
+            const cc = this.getBuildingWorldCenter(cap);
+            this.spawnCivilianActor(cc.wx, cap.baseHeight, cc.wz);
+            this.syncCitizenHomesAndJobs();
+          }
           this.snapshotDirty = true;
         }
       }
@@ -1288,10 +1750,47 @@ export class GameEngine {
     const cal = this.getCalendar();
     // タイトル画面は爽やかな朝の固定光
     const h = this.screen === 'title' ? 9.5 : cal.hour + cal.minute / 60;
-    // 6〜18時が昼、夜は視認性の高い静かな藍色の月夜
-    const sunArc = Math.sin(((h - 6) / 12) * Math.PI);
-    const dayFactor = THREE.MathUtils.clamp((sunArc + 0.18) / 0.85, 0, 1);
 
+    // 季節ごとの日中基準空色
+    const daySky =
+      cal.season === '春'
+        ? 0xcfe2ec
+        : cal.season === '夏'
+        ? 0xbfdcf0
+        : cal.season === '秋'
+        ? 0xdfd3c3
+        : 0xd0d9e3;
+
+    // 24時間のなめらかな空色・太陽光・環境光キーフレーム
+    const keyframes = [
+      { h: 0.0, sky: 0x18233a, sun: 0x7392cb, sunI: 0.56, hemiI: 0.42, envI: 0.34, tintW: 0.28 },
+      { h: 4.5, sky: 0x263252, sun: 0x869fd4, sunI: 0.64, hemiI: 0.46, envI: 0.38, tintW: 0.26 },
+      { h: 6.0, sky: 0xd8886a, sun: 0xffb376, sunI: 1.18, hemiI: 0.62, envI: 0.68, tintW: 0.22 },
+      { h: 8.2, sky: daySky,   sun: 0xfff3d8, sunI: 1.74, hemiI: 0.74, envI: 0.92, tintW: 0.10 },
+      { h: 12.5, sky: daySky,  sun: 0xfff8ea, sunI: 1.92, hemiI: 0.80, envI: 1.00, tintW: 0.05 },
+      { h: 15.8, sky: daySky,  sun: 0xffe8c2, sunI: 1.65, hemiI: 0.72, envI: 0.88, tintW: 0.12 },
+      { h: 17.8, sky: 0xd97554, sun: 0xff9352, sunI: 1.24, hemiI: 0.62, envI: 0.64, tintW: 0.24 },
+      { h: 19.3, sky: 0x4b476e, sun: 0x9980b8, sunI: 0.80, hemiI: 0.50, envI: 0.46, tintW: 0.26 },
+      { h: 21.0, sky: 0x1c2842, sun: 0x7694cc, sunI: 0.60, hemiI: 0.44, envI: 0.36, tintW: 0.28 },
+      { h: 24.0, sky: 0x18233a, sun: 0x7392cb, sunI: 0.56, hemiI: 0.42, envI: 0.34, tintW: 0.28 },
+    ];
+
+    let k0 = keyframes[0];
+    let k1 = keyframes[keyframes.length - 1];
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      if (h >= keyframes[i].h && h <= keyframes[i + 1].h) {
+        k0 = keyframes[i];
+        k1 = keyframes[i + 1];
+        break;
+      }
+    }
+    const rawT = k1.h > k0.h ? (h - k0.h) / (k1.h - k0.h) : 0;
+    const t = rawT * rawT * (3 - 2 * rawT); // smoothstep
+
+    _skyTargetColor.setHex(k0.sky).lerp(_colorTmp.setHex(k1.sky), t);
+    _sunColorTmp.setHex(k0.sun).lerp(_colorTmp.setHex(k1.sun), t);
+
+    const sunArc = Math.sin(((h - 6) / 12) * Math.PI);
     const sunAngle = ((h - 6) / 24) * Math.PI * 2;
     this.sunLight.position.set(
       this.camTarget.x + Math.cos(sunAngle) * 70,
@@ -1301,28 +1800,45 @@ export class GameEngine {
     this.sunLight.target.position.copy(this.camTarget);
     this.sunLight.target.updateMatrixWorld();
 
-    // 季節ごとの空・霧色
-    const daySky =
-      cal.season === '春'
-        ? 0xcfe2ec
-        : cal.season === '夏'
-        ? 0xbfdcf0
-        : cal.season === '秋'
-        ? 0xdfd3c3
-        : 0xd0d9e3;
-    const nightSky = 0x263248;
+    (this.scene.background as THREE.Color).copy(_skyTargetColor);
+    (this.scene.fog as THREE.FogExp2).color.copy(_skyTargetColor);
 
-    _colorTmp.setHex(nightSky).lerp(new THREE.Color(daySky), dayFactor);
-    (this.scene.background as THREE.Color).copy(_colorTmp);
-    (this.scene.fog as THREE.FogExp2).color.copy(_colorTmp);
+    this.sunLight.color.copy(_sunColorTmp);
+    this.sunLight.intensity = THREE.MathUtils.lerp(k0.sunI, k1.sunI, t);
 
-    // 朝夕の暖かみ
-    const duskFactor = Math.max(0, 1 - Math.abs(sunArc - 0.12) * 3.5);
-    const sunColor = new THREE.Color(0xfff1d4).lerp(new THREE.Color(0xffb478), duskFactor * 0.6);
-    const moonColor = new THREE.Color(0x88a8dc);
-    this.sunLight.color.copy(moonColor).lerp(sunColor, dayFactor);
-    this.sunLight.intensity = THREE.MathUtils.lerp(0.68, 1.85, dayFactor);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.45, 0.78, dayFactor);
+    this.hemiLight.color.copy(_skyTargetColor);
+    _groundColorTmp.setHex(0x6f684e).lerp(_skyTargetColor, 0.35);
+    this.hemiLight.groundColor.copy(_groundColorTmp);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(k0.hemiI, k1.hemiI, t);
+
+    this.rimLight.color.copy(_skyTargetColor).lerp(_colorTmp.setHex(0xffffff), 0.25);
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(k0.envI, k1.envI, t);
+
+    // 土地・水・自然・建物・人の色も空の色に合わせて少しずつ変化させる
+    const tintW = THREE.MathUtils.lerp(k0.tintW, k1.tintW, t);
+    this.terrainVisuals?.setAtmosphereTint(_skyTargetColor, tintW);
+
+    const bldTint = tintW * 0.72;
+    const mats = this.sharedMats;
+    const tintable = [
+      mats.stone, mats.stoneDark, mats.plaster, mats.vermilion, mats.darkWood,
+      mats.timber, mats.roofTile, mats.roofTrim, mats.straw, mats.paddyWater,
+      mats.riceCrop, mats.dirt, mats.gravel, mats.bamboo, mats.pineLeaf,
+      mats.skin, mats.armorDark,
+    ];
+    for (const m of tintable) {
+      m.emissive.copy(_skyTargetColor);
+      m.emissiveIntensity = bldTint;
+    }
+
+    // 夜間は行灯を暖かく灯す
+    const nightGlow = h >= 18 || h <= 6 ? 1.45 : 0.65;
+    mats.lanternGlow.emissiveIntensity = nightGlow;
+
+    const humanTint = tintW * 0.78;
+    for (const c of this.citizens) {
+      c.rig.setAtmosphereTint(_skyTargetColor, humanTint);
+    }
   }
 
   private updateCameraTransform(dtReal: number): void {
@@ -1466,15 +1982,30 @@ export class GameEngine {
     this.keys.delete(e.code);
   }
 
-  private handlePointerDown(e: PointerEvent): void {
+  private raycastCitizen(clientX: number, clientY: number): CitizenActor | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    _raycaster.setFromCamera(_mouseNdc, this.camera);
+
+    const hitboxes: THREE.Mesh[] = [];
+    for (const c of this.citizens) {
+      if (c.rig.root.visible) {
+        hitboxes.push(c.rig.hitbox);
+      }
+    }
+    if (hitboxes.length === 0) return null;
+    const hits = _raycaster.intersectObjects(hitboxes, false);
+    if (hits.length === 0) return null;
+    const cid = hits[0].object.userData.citizenId as string | undefined;
+    if (!cid) return null;
+    return this.citizens.find((c) => c.id === cid) ?? null;
+  }
+
+  private handlePrimaryTap(clientX: number, clientY: number): void {
     if (this.screen !== 'playing') return;
-    if (e.button === 2) {
-      this.isRightDragging = true;
-      this.rightDragged = false;
-      this.rightDownPos = { x: e.clientX, y: e.clientY };
-      this.rightLastPos = { x: e.clientX, y: e.clientY };
-    } else if (e.button === 0 && this.activeBuildType && this.map) {
-      const tile = this.raycastTile(e.clientX, e.clientY);
+    if (this.activeBuildType && this.map) {
+      const tile = this.raycastTile(clientX, clientY);
       if (!tile) return;
       const sz = GAME_CONFIG.buildings[this.activeBuildType].size;
       const half = Math.floor(sz / 2);
@@ -1487,7 +2018,7 @@ export class GameEngine {
         this.lockedPlacement.originX === ox &&
         this.lockedPlacement.originZ === oz
       ) {
-        // 同じ場所をもう一度左クリックで決定
+        // 同じ場所をもう一度左クリック/タップで決定
         if (validation.valid) {
           this.placeBuilding(this.activeBuildType, ox, oz);
         } else {
@@ -1495,7 +2026,7 @@ export class GameEngine {
           gameAudio.playError();
         }
       } else {
-        // 1回目の左クリック：場所を指定（ロック）
+        // 1回目：場所を指定（ロック）
         this.lockedPlacement = validation;
         this.hoverPlacement = validation;
         this.updatePreviewVisual(validation);
@@ -1505,6 +2036,32 @@ export class GameEngine {
         }
         this.emitSnapshot(true);
       }
+      return;
+    }
+
+    // 住民の選択
+    const hitCitizen = this.raycastCitizen(clientX, clientY);
+    if (hitCitizen) {
+      this.selectedCitizenId = hitCitizen.id;
+      gameAudio.playClick();
+      this.emitSnapshot(true);
+    } else if (this.selectedCitizenId !== null) {
+      this.selectedCitizenId = null;
+      this.selectionRing.visible = false;
+      this.emitSnapshot(true);
+    }
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (this.screen !== 'playing') return;
+    if (e.pointerType === 'touch') return; // タッチ操作は touchGestures.ts に任せる
+    if (e.button === 2) {
+      this.isRightDragging = true;
+      this.rightDragged = false;
+      this.rightDownPos = { x: e.clientX, y: e.clientY };
+      this.rightLastPos = { x: e.clientX, y: e.clientY };
+    } else if (e.button === 0) {
+      this.handlePrimaryTap(e.clientX, e.clientY);
     }
   }
 
@@ -1635,6 +2192,75 @@ export class GameEngine {
     this.snapshotDirty = true;
   }
 
+  private buildCitizenSnapshot(c: CitizenActor): CitizenSnapshot {
+    const profile = GAME_CONFIG.citizens.jobs[c.job];
+    let jobDetails: Array<{ label: string; value: string }>;
+
+    switch (c.job) {
+      case 'farmer':
+        jobDetails = [
+          { label: '勤務地', value: '農場（水田・畑）' },
+          { label: '役割', value: '稲作・収穫作業' },
+          { label: '生産貢献', value: '食糧 +5 / 30分' },
+          { label: '農作業熟練', value: `Lv.${c.skillLv}` },
+        ];
+        break;
+      case 'lumberjack':
+        jobDetails = [
+          { label: '勤務地', value: '伐採所' },
+          { label: '役割', value: '伐木・製材運搬' },
+          { label: '生産貢献', value: '木 +4 / 20分' },
+          { label: '伐採技術', value: `Lv.${c.skillLv}` },
+        ];
+        break;
+      case 'miner':
+        jobDetails = [
+          { label: '勤務地', value: '石切屋' },
+          { label: '役割', value: '岩石切り出し' },
+          { label: '生産貢献', value: '石 +3 / 30分' },
+          { label: '採掘技能', value: `Lv.${c.skillLv}` },
+        ];
+        break;
+      case 'soldier':
+        jobDetails = [
+          { label: '所属隊', value: '常備足軽隊' },
+          { label: '兵種', value: '長槍足軽' },
+          { label: '士気 / 練度', value: `${c.morale}% / Lv.${c.skillLv}` },
+          { label: '維持費', value: '食糧 -2 / 日' },
+        ];
+        break;
+      default:
+        jobDetails = [
+          { label: '就業状況', value: '未配属（仕事探し）' },
+          { label: '経済貢献', value: '金 +2 / 日 · 食糧 -1 / 日' },
+          { label: '配属可能施設', value: '農場・伐採所・石切屋' },
+        ];
+        break;
+    }
+
+    return {
+      id: c.id,
+      name: c.name,
+      hp: c.hp,
+      maxHp: c.maxHp,
+      atk: c.atk,
+      def: c.def,
+      weapon: c.weapon,
+      armor: c.armor,
+      job: c.job,
+      jobLabel: profile.label,
+      destination: c.destination,
+      status: c.status,
+      hasHome: c.homeBuildingId !== null,
+      homeName: c.homeBuildingId
+        ? c.job === 'soldier'
+          ? '兵舎（宿舎）'
+          : '民家'
+        : 'なし（野宿）',
+      jobDetails,
+    };
+  }
+
   private emitSnapshot(force = false): void {
     const now = performance.now();
     if (!force && !this.snapshotDirty && now - this.lastSnapshotEmit < 160) return;
@@ -1671,6 +2297,10 @@ export class GameEngine {
       }
     }
 
+    const selActor = this.selectedCitizenId
+      ? this.citizens.find((c) => c.id === this.selectedCitizenId) ?? null
+      : null;
+
     this.onSnapshot({
       screen: this.screen,
       seed: this.map?.seed ?? '',
@@ -1683,6 +2313,7 @@ export class GameEngine {
       speedIndex: this.speedIndex,
       speedMultiplier: GAME_CONFIG.time.speeds[this.speedIndex],
       isPaused: this.speedIndex === 0,
+      realSecondsPerGameHour: this.realSecondsPerGameHour,
       resources: {
         gold: Math.floor(this.resources.gold),
         food: Math.floor(this.resources.food),
@@ -1709,6 +2340,7 @@ export class GameEngine {
       activeBuildType: this.activeBuildType,
       lockedPlacement: this.lockedPlacement,
       hoverPlacement: this.hoverPlacement,
+      selectedCitizen: selActor ? this.buildCitizenSnapshot(selActor) : null,
       nations: this.nations.slice(),
       floatingLabels: this.projectFloatingLabels(),
       statusToast: this.statusToast,
@@ -1797,6 +2429,8 @@ export class GameEngine {
     dom.removeEventListener('contextmenu', this.boundContextMenu);
 
     this.clearWorldObjects();
+    this.selectionRing.geometry.dispose();
+    (this.selectionRing.material as THREE.Material).dispose();
     this.sharedMats.dispose();
     if (this.scene.environment) {
       this.scene.environment.dispose();

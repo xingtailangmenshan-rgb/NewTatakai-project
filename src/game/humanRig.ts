@@ -30,10 +30,11 @@ export interface HumanJoints {
   rightKnee: THREE.Group;
 }
 
-export type HumanMotion = 'idle' | 'walk' | 'attention';
+export type HumanMotion = 'idle' | 'walk' | 'attention' | 'sleep';
 
 export interface HumanRig {
   root: THREE.Group; // 足元中央ピボット（y=0が接地）
+  hitbox: THREE.Mesh; // タッチ・クリック選択用ヒットボックス
   joints: HumanJoints;
   getJob: () => HumanJob;
   setJob: (job: HumanJob, factionHex?: number) => void;
@@ -43,6 +44,7 @@ export interface HumanRig {
   equipLeft: (object: THREE.Object3D | null) => void;
   resetPose: () => void;
   updateMotion: (dt: number, motion: HumanMotion, timePhase: number) => void;
+  setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
 }
 
@@ -142,6 +144,19 @@ export function createHumanRig(
   const body = new THREE.Group();
   body.position.set(0, 0.34, 0); // 腰（股関節高さ）
   root.add(body);
+
+  // タップ/クリック判定用の透明ヒットボックス（寝ている時も体に追従）
+  const hitboxGeo = new THREE.BoxGeometry(0.68, 0.92, 0.68);
+  const hitboxMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    colorWrite: false,
+  });
+  const hitbox = new THREE.Mesh(hitboxGeo, hitboxMat);
+  hitbox.position.set(0, 0.14, 0);
+  hitbox.name = 'human_hitbox';
+  body.add(hitbox);
 
   const torso = new THREE.Group();
   torso.position.set(0, 0, 0);
@@ -377,10 +392,10 @@ export function createHumanRig(
   const setJob = (job: HumanJob, factionHex = 0xeab308) => {
     currentJob = job;
     clearOutfit();
-    if (job === 'unemployed') {
-      applyUnemployedOutfit();
-    } else {
+    if (job === 'soldier') {
       applySoldierOutfit(factionHex);
+    } else {
+      applyUnemployedOutfit();
     }
   };
 
@@ -401,6 +416,7 @@ export function createHumanRig(
 
   const resetPose = () => {
     body.position.set(0, 0.34, 0);
+    body.rotation.set(0, 0, 0);
     torso.rotation.set(0, 0, 0);
     rightArm.shoulder.rotation.set(0, 0, 0);
     rightArm.elbow.rotation.set(0, 0, 0);
@@ -413,6 +429,26 @@ export function createHumanRig(
   };
 
   const updateMotion = (_dt: number, motion: HumanMotion, timePhase: number) => {
+    if (motion === 'sleep') {
+      // 仰向け（背中を地面につけ、顔と胴体を真上 +Y に向ける）
+      const breath = Math.sin(timePhase * 0.65);
+      body.position.set(0, 0.11, 0);
+      body.rotation.set(-Math.PI / 2, 0, 0);
+      torso.rotation.set(0, 0, 0);
+      neck.rotation.set(0, breath * 0.04, 0);
+      leftLeg.hip.rotation.set(0.04, 0, 0.08);
+      leftLeg.knee.rotation.set(0.08, 0, 0);
+      rightLeg.hip.rotation.set(0.04, 0, -0.08);
+      rightLeg.knee.rotation.set(0.08, 0, 0);
+      leftArm.shoulder.rotation.set(0, 0, 0.18 + breath * 0.02);
+      leftArm.elbow.rotation.set(-0.08, 0, 0);
+      rightArm.shoulder.rotation.set(0, 0, -0.18 - breath * 0.02);
+      rightArm.elbow.rotation.set(-0.08, 0, 0);
+      return;
+    }
+
+    body.rotation.set(0, 0, 0);
+
     if (motion === 'walk') {
       const swing = Math.sin(timePhase);
       const bounce = Math.abs(Math.cos(timePhase)) * 0.025;
@@ -465,11 +501,23 @@ export function createHumanRig(
     }
   };
 
+  const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
+    const apply = (mat: THREE.Material) => {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.emissive.copy(skyColor);
+        mat.emissiveIntensity = weight;
+      }
+    };
+    ownedMaterials.forEach(apply);
+    jobMaterials.forEach(apply);
+  };
+
   setJob(initialJob, initialFactionHex);
   updateMotion(0, initialJob === 'soldier' ? 'attention' : 'idle', 0);
 
   return {
     root,
+    hitbox,
     joints: {
       body,
       torso,
@@ -494,8 +542,11 @@ export function createHumanRig(
     equipLeft,
     resetPose,
     updateMotion,
+    setAtmosphereTint,
     dispose: () => {
       clearOutfit();
+      hitboxGeo.dispose();
+      hitboxMat.dispose();
       clearGroupDeep(root);
       ownedMaterials.forEach((m) => m.dispose());
     },

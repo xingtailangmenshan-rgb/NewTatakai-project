@@ -1,13 +1,15 @@
 /**
  * 「戦い」簡易版 — 中央設定ファイル
- * マップ・時間・資源・建物・兵・敵国・カメラの数値はすべてここで調整できます。
+ * マップ・時間・資源・建物・兵・敵国・カメラ・住民の数値はすべてここで調整できます。
  */
 
 export type BiomeType = 'water' | 'swamp' | 'plains' | 'forest' | 'mountain' | 'snow';
 
 export type SurfaceType = 'water' | 'swamp' | 'plains' | 'forest' | 'rock' | 'snow' | 'sand';
 
-export type HumanJob = 'unemployed' | 'soldier';
+export type HumanJob = 'unemployed' | 'farmer' | 'lumberjack' | 'miner' | 'soldier';
+
+export type CitizenStatus = '勤務中' | '戦闘中' | '警戒中' | '自由時間' | '就寝中';
 
 export type ResourceKey = 'gold' | 'food' | 'wood' | 'stone';
 
@@ -63,23 +65,32 @@ export interface NationPalette {
   isPlayer: boolean;
 }
 
+export interface JobProfile {
+  label: string;
+  baseHp: number;
+  atk: number;
+  def: number;
+  weapon: string;
+  armor: string;
+}
+
 export const GAME_CONFIG = {
-  // === マップ生成（提供アルゴリズムを100×100・0.5刻みスケールへ調整） ===
+  // === マップ生成（緩やかな起伏と広い平地＋6バイオーム・河川） ===
   map: {
     size: 100, // 100×100マス
     sourceSize: 500, // 元コード基準サイズ（周波数・距離スケーリング用）
     heightStep: 0.5, // 高さ刻み
-    maxHeight: 11.5, // 100×100で見映えと可読性のバランスが良い最大標高
+    maxHeight: 9.5, // 穏やかな地形に調和する最大標高
     seaLevel: 0.5, // 海面の高さ（陸地は0.5以上、海底は0.0）
     waterLevel: 0.5, // 描画・判定上の基準水面
-    seaRatioBase: 0.24, // クォンタイル閾値（海・水域の基準比率：5首都と陸路を確保）
-    seaRatioJitter: 0.05, // シードに応じた比率ゆらぎ
+    seaRatioBase: 0.21, // クォンタイル閾値（海・水域の基準比率）
+    seaRatioJitter: 0.04, // シードに応じた比率ゆらぎ
     swampMaxHeight: 1.5, // 低湿地帯の高さ上限
-    mountainMinHeight: 5.5, // 岩肌（山岳）開始高さ
-    snowMinHeight: 8.2, // 雪山開始高さ
+    mountainMinHeight: 4.5, // 岩肌（山岳）開始高さ
+    snowMinHeight: 7.0, // 雪山開始高さ
     riverMaxCount: 6, // 源流候補上限
-    riverMinHeadwaterHeight: 4.0,
-    riverMaxHeadwaterHeight: 10.5,
+    riverMinHeadwaterHeight: 3.0,
+    riverMaxHeadwaterHeight: 9.0,
     riverMinHeadwaterSpacing: 16,
     riverMinLength: 16,
     maxMapGenRetries: 28,
@@ -112,7 +123,6 @@ export const GAME_CONFIG = {
       wood: 40,
       stone: 0,
     } as ResourceAmount,
-    // 首都建設前の基本保管上限（初期資源が欠損しない最低限の値＋ゴールド基礎保管）
     baseStorage: {
       gold: 200,
       food: 50,
@@ -127,6 +137,58 @@ export const GAME_CONFIG = {
     populationGrowthIntervalHours: 2, // 2時間ごとに+1（空き居住 & 食糧>0）
   },
 
+  // === 住民・職業ステータス ===
+  citizens: {
+    sleepStartHour: 22,
+    sleepEndHour: 6,
+    workStartHour: 7,
+    workEndHour: 18,
+    houseCapacity: 5, // 民家1棟につき5人まで居住（帰宅先）
+    barracksCapacity: 10, // 兵舎1棟につき10人まで宿舎として利用
+    jobs: {
+      unemployed: {
+        label: '無職',
+        baseHp: 80,
+        atk: 3,
+        def: 2,
+        weapon: 'なし（素手）',
+        armor: 'ボロボロの麻布',
+      },
+      farmer: {
+        label: '農民',
+        baseHp: 95,
+        atk: 5,
+        def: 3,
+        weapon: '鉄鍬（くわ）',
+        armor: '麻の野良着',
+      },
+      lumberjack: {
+        label: '木こり',
+        baseHp: 105,
+        atk: 8,
+        def: 4,
+        weapon: '木割り斧',
+        armor: '厚手の麻布・肩当て',
+      },
+      miner: {
+        label: '石工',
+        baseHp: 110,
+        atk: 7,
+        def: 5,
+        weapon: '鉄製鶴嘴（つるはし）',
+        armor: '革前垂れ・麻布',
+      },
+      soldier: {
+        label: '兵士（足軽）',
+        baseHp: 140,
+        atk: 16,
+        def: 12,
+        weapon: '長槍（樫柄）',
+        armor: '黒漆胴丸・陣笠',
+      },
+    } as Record<HumanJob, JobProfile>,
+  },
+
   // === 兵の訓練 ===
   military: {
     foodCost: 10,
@@ -137,8 +199,8 @@ export const GAME_CONFIG = {
   // === 敵国の配置 ===
   enemies: {
     count: 4,
-    preferredMinDistance: 41, // 首都同士はできるだけ41マス以上離す
-    fallbackMinDistance: 35, // 無理な地形では35マスまで縮める
+    preferredMinDistance: 41,
+    fallbackMinDistance: 35,
   },
 
   // === 国カラー ===
@@ -317,10 +379,10 @@ export const GAME_CONFIG = {
     minFrustumSize: 16,
     maxFrustumSize: 115,
     zoomSensitivity: 0.0014,
-    panSpeed: 32, // ワールド単位/秒（ズーム連動）
-    rotateSpeed: 1.45, // ラジアン/秒
+    panSpeed: 32,
+    rotateSpeed: 1.45,
     dampingLambda: 9.5,
-    elevationAngle: Math.atan(1 / Math.SQRT2), // クラシックなクォータービュー仰角
+    elevationAngle: Math.atan(1 / Math.SQRT2),
     initialAzimuth: Math.PI / 4,
     distance: 150,
   },

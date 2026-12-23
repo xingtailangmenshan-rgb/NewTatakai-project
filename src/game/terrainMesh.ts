@@ -82,6 +82,7 @@ export interface TerrainVisuals {
   rebuildTerrain: (season: string) => void;
   rebuildBorders: () => void;
   clearDecorInRect: (originX: number, originZ: number, size: number) => void;
+  setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
 }
 
@@ -646,6 +647,26 @@ export function createTerrainVisuals(
     }
   };
 
+  const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
+    terrainMat.emissive.copy(skyColor);
+    terrainMat.emissiveIntensity = weight * 0.85;
+    waterMat.emissive.copy(skyColor);
+    waterMat.emissiveIntensity = weight * 1.15;
+    horizonWaterMat.emissive.copy(skyColor);
+    horizonWaterMat.emissiveIntensity = weight * 1.1;
+
+    trunkMat.emissive.copy(skyColor);
+    trunkMat.emissiveIntensity = weight * 0.85;
+    pineLeafMat.emissive.copy(skyColor);
+    pineLeafMat.emissiveIntensity = weight * 0.85;
+    bambooMat.emissive.copy(skyColor);
+    bambooMat.emissiveIntensity = weight * 0.85;
+    rockMat.emissive.copy(skyColor);
+    rockMat.emissiveIntensity = weight * 0.85;
+    reedMat.emissive.copy(skyColor);
+    reedMat.emissiveIntensity = weight * 0.85;
+  };
+
   // 初回ビルド
   rebuildTerrain(initialSeason);
 
@@ -658,6 +679,7 @@ export function createTerrainVisuals(
     rebuildTerrain,
     rebuildBorders,
     clearDecorInRect,
+    setAtmosphereTint,
     dispose: () => {
       terrainMesh.geometry.dispose();
       terrainMat.dispose();

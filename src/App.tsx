@@ -37,8 +37,13 @@ export default function App() {
       {/* タイトル画面 */}
       {snap?.screen === 'title' && (
         <TitleScreen
+          muted={snap.muted}
+          realSecondsPerGameHour={snap.realSecondsPerGameHour}
           onStartRandom={() => engineRef.current?.startNewGame()}
           onStartWithSeed={(seed) => engineRef.current?.startNewGame(seed)}
+          onToggleMute={() => engineRef.current?.toggleMute()}
+          onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
+          onResetCamera={() => engineRef.current?.resetCameraView()}
         />
       )}
 
@@ -53,6 +58,9 @@ export default function App() {
           onTrainSoldier={() => engineRef.current?.queueSoldierTraining()}
           onFocusCapital={() => engineRef.current?.focusPlayerCapital()}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
+          onResetCamera={() => engineRef.current?.resetCameraView()}
+          onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
         />
       )}

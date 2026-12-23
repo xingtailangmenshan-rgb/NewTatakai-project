@@ -1,4 +1,12 @@
-import type { BiomeType, BuildingType, ResourceAmount, ResourceKey, SurfaceType } from './config';
+import type {
+  BiomeType,
+  BuildingType,
+  CitizenStatus,
+  HumanJob,
+  ResourceAmount,
+  ResourceKey,
+  SurfaceType,
+} from './config';
 
 export interface TileData {
   x: number;
@@ -84,6 +92,24 @@ export interface FloatingLabel {
   color?: string;
 }
 
+export interface CitizenSnapshot {
+  id: string;
+  name: string;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  weapon: string;
+  armor: string;
+  job: HumanJob;
+  jobLabel: string;
+  destination: string;
+  status: CitizenStatus;
+  hasHome: boolean;
+  homeName: string | null;
+  jobDetails: Array<{ label: string; value: string }>;
+}
+
 export interface GameSnapshot {
   screen: 'title' | 'playing';
   seed: string;
@@ -96,6 +122,7 @@ export interface GameSnapshot {
   speedIndex: number; // index into GAME_CONFIG.time.speeds
   speedMultiplier: number;
   isPaused: boolean;
+  realSecondsPerGameHour: number;
   resources: ResourceAmount;
   storage: ResourceAmount;
   dailyNet: Record<ResourceKey, number>;
@@ -119,6 +146,7 @@ export interface GameSnapshot {
   activeBuildType: BuildingType | null;
   lockedPlacement: PlacementValidation | null;
   hoverPlacement: PlacementValidation | null;
+  selectedCitizen: CitizenSnapshot | null;
   nations: NationState[];
   floatingLabels: FloatingLabel[];
   statusToast: { message: string; kind: 'info' | 'success' | 'error'; id: number } | null;

@@ -59,14 +59,14 @@ function perlin2D(x: number, z: number, scale: number, seed: number): number {
   return Math.min(1, Math.max(0, val));
 }
 
-/** 提供コードと同じ多オクターブ fBM（元スケール500基準を100×100比率へスケーリング） */
+/** 穏やかな起伏を生む多オクターブ fBM */
 function perlinFbm(x: number, z: number, seed: number, coordScale: number): number {
   const sx = x * coordScale;
   const sz = z * coordScale;
-  const n1 = perlin2D(sx, sz, 118, seed + 17) * 0.50;
-  const n2 = perlin2D(sx, sz, 56, seed + 43) * 0.28;
-  const n3 = perlin2D(sx, sz, 26, seed + 79) * 0.14;
-  const n4 = perlin2D(sx, sz, 12, seed + 109) * 0.08;
+  const n1 = perlin2D(sx, sz, 118, seed + 17) * 0.64;
+  const n2 = perlin2D(sx, sz, 56, seed + 43) * 0.24;
+  const n3 = perlin2D(sx, sz, 26, seed + 79) * 0.09;
+  const n4 = perlin2D(sx, sz, 12, seed + 109) * 0.03;
   return n1 + n2 + n3 + n4;
 }
 
@@ -242,6 +242,8 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   const MAP_SIZE = cfg.size;
   const total = MAP_SIZE * MAP_SIZE;
   const coordScale = cfg.sourceSize / MAP_SIZE; // 500 / 100 = 5.0
+  // 丘陵感を抑えて緩やかな地形・広い平地をつくるための地形用スケール
+  const terrainScale = coordScale * 0.46;
   const MAX_ELEVATION = cfg.maxHeight;
   const SEA_LEVEL = cfg.seaLevel;
 
@@ -254,7 +256,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   const plainsField = new Float32Array(total);
 
   // =====================================================================
-  // STEP 1: ベース地形生成（パーリンノイズ＋リッジ変形＋非線形標高スケーリング）
+  // STEP 1: ベース地形生成（緩やかなパーリンノイズ＋控えめなリッジ変形）
   // =====================================================================
   const ang1 = hash2D(3, 7, seed) * Math.PI;
   const ang2 = ang1 + 0.85 + hash2D(11, 17, seed) * 0.65;
@@ -275,37 +277,39 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       const idx = z * MAP_SIZE + x;
       const sx = x * coordScale;
       const sz = z * coordScale;
+      const tsx = x * terrainScale;
+      const tsz = z * terrainScale;
 
-      const e = perlinFbm(x, z, seed, coordScale);
-      const warpX = sx + (perlin2D(sx + 40, sz + 15, 96, seed + 131) - 0.5) * 44;
-      const warpZ = sz + (perlin2D(sx + 190, sz + 75, 96, seed + 173) - 0.5) * 44;
+      const e = perlinFbm(x, z, seed, terrainScale);
+      const warpX = tsx + (perlin2D(tsx + 40, tsz + 15, 96, seed + 131) - 0.5) * 32;
+      const warpZ = tsz + (perlin2D(tsx + 190, tsz + 75, 96, seed + 173) - 0.5) * 32;
 
       const u1 = warpX * c1 - warpZ * s1;
       const v1 = warpX * s1 + warpZ * c1;
-      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.56 + 120, v1 * 1.28 + 120, 88, seed + 201) * 2.0 - 1.0);
+      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.56 + 120, v1 * 1.15 + 120, 96, seed + 201) * 2.0 - 1.0);
 
       const u2 = warpX * c2 - warpZ * s2;
       const v2 = warpX * s2 + warpZ * c2;
-      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 0.72 + 40, v2 * 1.22 + 200, 44, seed + 257) * 2.0 - 1.0);
+      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 0.72 + 40, v2 * 1.15 + 200, 52, seed + 257) * 2.0 - 1.0);
 
       const detailRidge =
-        1.0 - Math.abs(perlin2D(warpX * 1.25 + 80, warpZ * 1.25 + 160, 24, seed + 293) * 2.0 - 1.0);
+        1.0 - Math.abs(perlin2D(warpX * 1.1 + 80, warpZ * 1.1 + 160, 28, seed + 293) * 2.0 - 1.0);
 
       const nx = (x - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
       const nz = (z - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
       const seaProj = nx * seaDx + nz * seaDz;
       const edgeDist = Math.hypot(nx, nz);
-      const seaDrop = Math.max(0, seaProj - 0.16) * 0.42 + Math.max(0, edgeDist - 0.80) * 0.32;
-      const basinGuard = Math.max(0, 0.46 - Math.hypot(nx * 1.05, nz * 1.05)) * 0.16;
+      const seaDrop = Math.max(0, seaProj - 0.22) * 0.36 + Math.max(0, edgeDist - 0.84) * 0.28;
+      const basinGuard = Math.max(0, 0.48 - Math.hypot(nx * 1.02, nz * 1.02)) * 0.14;
 
-      const passVal = perlin2D(sx + 260, sz + 170, 74, seed + 307);
-      const passCut = Math.max(0, 0.42 - passVal) * 0.16;
+      const passVal = perlin2D(tsx + 260, tsz + 170, 80, seed + 307);
+      const passCut = Math.max(0, 0.40 - passVal) * 0.08;
 
       const rVal =
-        e * 0.38 +
-        Math.pow(ridge1, 1.8) * 0.40 +
-        Math.pow(ridge2, 1.7) * 0.22 +
-        Math.pow(detailRidge, 2.0) * 0.08 +
+        e * 0.68 +
+        Math.pow(ridge1, 2.2) * 0.20 +
+        Math.pow(ridge2, 2.4) * 0.08 +
+        Math.pow(detailRidge, 2.6) * 0.02 +
         basinGuard -
         seaDrop -
         passCut;
@@ -315,17 +319,17 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       if (rVal < minRaw) minRaw = rVal;
 
       moistField[idx] =
-        perlin2D(sx + 310, sz + 90, 96, seed + 311) * 0.58 +
-        perlin2D(sx + 60, sz + 140, 38, seed + 359) * 0.28 +
-        perlin2D(sx + 180, sz + 220, 14, seed + 409) * 0.14;
+        perlin2D(sx + 310, sz + 90, 108, seed + 311) * 0.60 +
+        perlin2D(sx + 60, sz + 140, 44, seed + 359) * 0.28 +
+        perlin2D(sx + 180, sz + 220, 18, seed + 409) * 0.12;
 
       plainsField[idx] =
-        perlin2D(sx + 90, sz + 280, 92, seed + 503) * 0.68 +
-        perlin2D(sx + 210, sz + 60, 28, seed + 547) * 0.32;
+        perlin2D(sx + 90, sz + 280, 104, seed + 503) * 0.70 +
+        perlin2D(sx + 210, sz + 60, 34, seed + 547) * 0.30;
     }
   }
 
-  // 海水面クォンタイル閾値調整（100×100でも5首都の陸路を保てる比率）
+  // 海水面クォンタイル閾値調整
   const rawSpan = Math.max(0.001, maxRaw - minRaw);
   const hist = new Uint32Array(256);
   for (let i = 0; i < total; i++) {
@@ -335,7 +339,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   const targetSeaRatio = cfg.seaRatioBase + hash2D(71, 103, seed) * cfg.seaRatioJitter;
   const targetSeaCount = Math.floor(total * targetSeaRatio);
   let acc = 0;
-  let seaBin = 80;
+  let seaBin = 72;
   for (let b = 0; b < 256; b++) {
     acc += hist[b];
     if (acc >= targetSeaCount) {
@@ -343,37 +347,36 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       break;
     }
   }
-  const seaNorm = Math.max(0.14, Math.min(0.66, (seaBin + 0.5) / 256));
+  const seaNorm = Math.max(0.12, Math.min(0.62, (seaBin + 0.5) / 256));
 
-  // 非線形標高スケーリング（0.5刻み・山頂付近の鋭い峰増幅）
+  // 緩やかな段丘スケーリング（広い平地・穏やかな丘・山岳部のみ滑らかに隆起）
   for (let z = 0; z < MAP_SIZE; z++) {
     for (let x = 0; x < MAP_SIZE; x++) {
       const i = z * MAP_SIZE + x;
-      const sx = x * coordScale;
-      const sz = z * coordScale;
+      const tsx = x * terrainScale;
+      const tsz = z * terrainScale;
       const n = Math.min(1, Math.max(0, (rawField[i] - minRaw) / rawSpan));
       if (n <= seaNorm) {
         height[i] = 0.0;
         waterHeight[i] = SEA_LEVEL;
       } else {
         const lt = (n - seaNorm) / Math.max(0.001, 1.0 - seaNorm);
-        let h = SEA_LEVEL + Math.pow(lt, 2.2) * (MAX_ELEVATION - SEA_LEVEL);
-        if (h > MAX_ELEVATION * 0.42) {
-          const altT = Math.min(1.0, (h - MAX_ELEVATION * 0.42) / (MAX_ELEVATION * 0.58));
-          const crag = perlin2D(sx, sz, 10.5, seed + 701) * 2.0 - 1.0;
-          const sharpSpike = (hash2D(x, z, seed + 743) - 0.5) * 1.4;
-          const delta = (crag * 1.4 + sharpSpike * 0.65) * Math.pow(altT, 1.6);
-          h = Math.max(MAX_ELEVATION * 0.38, Math.min(MAX_ELEVATION, h + delta));
-          height[i] = snapHalf(h);
-        } else if (h < 1.35) {
+        if (lt < 0.30) {
           height[i] = 0.5;
-        } else if (h < 2.4) {
+        } else if (lt < 0.47) {
           height[i] = 1.0;
-        } else if (h < 3.45) {
+        } else if (lt < 0.61) {
           height[i] = 1.5;
-        } else if (h < 4.35) {
+        } else if (lt < 0.72) {
           height[i] = 2.0;
         } else {
+          const mt = (lt - 0.72) / 0.28;
+          let h = 2.0 + Math.pow(mt, 1.45) * (MAX_ELEVATION - 2.0);
+          if (h > 4.0) {
+            const altT = Math.min(1.0, (h - 4.0) / Math.max(1.0, MAX_ELEVATION - 4.0));
+            const gentleCrag = perlin2D(tsx, tsz, 24, seed + 701) * 2.0 - 1.0;
+            h = Math.max(3.5, Math.min(MAX_ELEVATION, h + gentleCrag * 0.65 * altT));
+          }
           height[i] = snapHalf(h);
         }
         waterHeight[i] = 0.0;
@@ -724,14 +727,14 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     }
   }
 
-  // 6種類すべてのバイオームがしっかり現れているか確認
+  // 6種類すべてのバイオームが現れているか確認
   const minRequired: Record<BiomeType, number> = {
     water: 100,
-    swamp: 20,
-    plains: 450,
+    swamp: 15,
+    plains: 500,
     forest: 250,
-    mountain: 100,
-    snow: 16,
+    mountain: 80,
+    snow: 10,
   };
   for (const key of Object.keys(minRequired) as BiomeType[]) {
     if (biomeCounts[key] < minRequired[key]) {

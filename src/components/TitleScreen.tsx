@@ -1,11 +1,25 @@
 import React, { useState } from 'react';
+import { TopUtilityControls } from './TopUtilityModals';
 
 interface TitleScreenProps {
+  muted: boolean;
+  realSecondsPerGameHour: number;
   onStartRandom: () => void;
   onStartWithSeed: (seed: string) => void;
+  onToggleMute: () => void;
+  onSetRealSecondsPerGameHour: (seconds: number) => void;
+  onResetCamera: () => void;
 }
 
-export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartRandom, onStartWithSeed }) => {
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  muted,
+  realSecondsPerGameHour,
+  onStartRandom,
+  onStartWithSeed,
+  onToggleMute,
+  onSetRealSecondsPerGameHour,
+  onResetCamera,
+}) => {
   const [mode, setMode] = useState<'main' | 'seed'>('main');
   const [seedInput, setSeedInput] = useState('');
 
@@ -17,7 +31,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartRandom, onStart
   };
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-20 flex flex-col items-center justify-center px-4">
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-4">
       {/* 薄いグラデーションスクリムで文字の視認性を確保（背景の3D世界はそのまま見える） */}
       <div
         className="pointer-events-none absolute inset-0"
@@ -27,7 +41,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartRandom, onStart
         }}
       />
 
-      <div className="relative z-10 flex w-full max-w-md flex-col items-center">
+      {/* 上部右側の設定・メニューアイコン */}
+      <div className="pointer-events-auto fixed top-3 right-3 z-30">
+        <TopUtilityControls
+          muted={muted}
+          realSecondsPerGameHour={realSecondsPerGameHour}
+          isPlaying={false}
+          onToggleMute={onToggleMute}
+          onSetRealSecondsPerGameHour={onSetRealSecondsPerGameHour}
+          onResetCamera={onResetCamera}
+        />
+      </div>
+
+      <div className="ui-panel pointer-events-auto relative z-10 flex w-full max-w-md flex-col items-center">
         {/* Minecraft風の大きな題字 */}
         <div className="mb-10 flex flex-col items-center text-center">
           <h1

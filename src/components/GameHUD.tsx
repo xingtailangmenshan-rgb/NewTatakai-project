@@ -3,17 +3,13 @@ import {
   BarChart3,
   BookOpen,
   Hammer,
-  Home,
   Pause,
   Play,
-  RotateCcw,
   Swords,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { GAME_CONFIG, type BuildingType, type ResourceKey } from '../game/config';
-import type { GameSnapshot } from '../game/types';
+import { GAME_CONFIG, type BuildingType, type CitizenStatus, type ResourceKey } from '../game/config';
+import type { CitizenSnapshot, GameSnapshot } from '../game/types';
 import {
   BuildingGlyph,
   GoldIcon,
@@ -23,6 +19,7 @@ import {
   StoneIcon,
   WoodIcon,
 } from './Icons';
+import { TopUtilityControls } from './TopUtilityModals';
 
 type DockTab = 'build' | 'military' | 'research' | 'report' | null;
 
@@ -35,6 +32,9 @@ interface GameHUDProps {
   onTrainSoldier: () => void;
   onFocusCapital: () => void;
   onToggleMute: () => void;
+  onSetRealSecondsPerGameHour: (seconds: number) => void;
+  onResetCamera: () => void;
+  onCloseCitizen: () => void;
   onReturnTitle: () => void;
 }
 
@@ -72,6 +72,135 @@ const RESOURCE_META: Array<{ key: ResourceKey; label: string; Icon: React.FC<{ c
   { key: 'stone', label: '石', Icon: StoneIcon },
 ];
 
+function getStatusTextClass(status: CitizenStatus): string {
+  switch (status) {
+    case '勤務中':
+      return 'text-[#f5cb5c]';
+    case '戦闘中':
+      return 'text-[#f07c70]';
+    case '警戒中':
+      return 'text-[#f59e0b]';
+    case '自由時間':
+      return 'text-[#7fd17c]';
+    case '就寝中':
+      return 'text-[#9cb4e8]';
+  }
+}
+
+const CitizenStatusPanel: React.FC<{
+  citizen: CitizenSnapshot;
+  onClose: () => void;
+}> = ({ citizen, onClose }) => {
+  const hpPct = Math.max(0, Math.min(100, (citizen.hp / Math.max(1, citizen.maxHp)) * 100));
+  const hpBarColor =
+    hpPct > 60 ? 'bg-[#4f9f5a]' : hpPct > 30 ? 'bg-[#d4a02c]' : 'bg-[#c44235]';
+
+  return (
+    <aside
+      aria-label="人物ステータス"
+      className="ui-panel pointer-events-auto fixed top-14 right-3 z-20 flex max-h-[calc(100vh-11.5rem)] w-[248px] flex-col border border-[#4f4739] bg-[#1c1a17]/95 text-[#f3efe6] shadow-[0_12px_32px_rgba(0,0,0,0.55)] sm:w-[266px]"
+    >
+      {/* 見出し・閉じる */}
+      <div className="flex items-center justify-between border-b border-[#342f26] px-3 py-2">
+        <div className="min-w-0">
+          <div className="truncate text-xs font-bold tracking-wide text-[#f7f1e3]">
+            {citizen.name}
+          </div>
+          <div className="truncate text-[10px] text-[#afa695]">
+            住居：{citizen.homeName ?? 'なし（野宿）'}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="ステータスを閉じる"
+          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* 本体（コンパクト縦積・スクロール対応） */}
+      <div className="game-scroll flex flex-col gap-2 overflow-y-auto px-3 py-2.5 text-[11px]">
+        {/* 1. HPゲージ */}
+        <div>
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-[#c9bfae]">HP</span>
+            <span className="font-bold text-[#f7f1e3] tabular-nums">
+              {citizen.hp} / {citizen.maxHp}
+            </span>
+          </div>
+          <div className="mt-1 h-2 w-full border border-[#363026] bg-[#13110e]">
+            <div className={`h-full transition-all ${hpBarColor}`} style={{ width: `${hpPct}%` }} />
+          </div>
+        </div>
+
+        {/* 2. 攻撃力・防御力 */}
+        <div className="grid grid-cols-2 gap-1.5 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[#a89f8e]">攻撃力</span>
+            <span className="font-bold text-[#f5cb5c] tabular-nums">{citizen.atk}</span>
+          </div>
+          <div className="flex items-center justify-between border-l border-[#363027] pl-2">
+            <span className="text-[#a89f8e]">防御力</span>
+            <span className="font-bold text-[#9fc5e8] tabular-nums">{citizen.def}</span>
+          </div>
+        </div>
+
+        {/* 3. 装備武器・装備防具・職業 */}
+        <dl className="flex flex-col gap-1 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <dt className="shrink-0 text-[#a89f8e]">装備武器</dt>
+            <dd className="truncate text-right font-medium text-[#f3efe6]">{citizen.weapon}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt className="shrink-0 text-[#a89f8e]">装備防具</dt>
+            <dd className="truncate text-right font-medium text-[#f3efe6]">{citizen.armor}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt className="shrink-0 text-[#a89f8e]">職業</dt>
+            <dd className="truncate text-right font-bold text-[#d4af6a]">{citizen.jobLabel}</dd>
+          </div>
+        </dl>
+
+        {/* 4. 行動（目的地・状況） */}
+        <div className="border-t border-[#342f26] pt-2">
+          <div className="mb-1 text-[10px] font-bold tracking-wider text-[#d4af6a]">行動</div>
+          <dl className="flex flex-col gap-1 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <dt className="shrink-0 text-[#a89f8e]">目的地</dt>
+              <dd className="truncate text-right font-medium text-[#f3efe6]">
+                {citizen.destination}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="shrink-0 text-[#a89f8e]">状況</dt>
+              <dd className={`font-bold ${getStatusTextClass(citizen.status)}`}>
+                {citizen.status}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* 5. 職業項目（職業により内容が変化） */}
+        <div className="border-t border-[#342f26] pt-2">
+          <div className="mb-1 text-[10px] font-bold tracking-wider text-[#d4af6a]">職業項目</div>
+          <dl className="flex flex-col gap-1 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
+            {citizen.jobDetails.map((item) => (
+              <div key={item.label} className="flex items-center justify-between gap-2">
+                <dt className="shrink-0 text-[#a89f8e]">{item.label}</dt>
+                <dd className="truncate text-right font-medium text-[#e9e1d0] tabular-nums">
+                  {item.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </div>
+    </aside>
+  );
+};
+
 export const GameHUD: React.FC<GameHUDProps> = ({
   snap,
   onSetSpeed,
@@ -81,6 +210,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTrainSoldier,
   onFocusCapital,
   onToggleMute,
+  onSetRealSecondsPerGameHour,
+  onResetCamera,
+  onCloseCitizen,
   onReturnTitle,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
@@ -295,36 +427,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </div>
 
-        {/* 右端ユーティリティ */}
-        <div className="flex shrink-0 items-center gap-1">
-          {snap.hasCapital && (
-            <button
-              type="button"
-              onClick={onFocusCapital}
-              title="首都へ移動"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a342b] bg-[#26231e] text-[#e5dcc9] hover:border-[#d4af6a] hover:text-white"
-            >
-              <Home className="h-4 w-4" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onToggleMute}
-            title={snap.muted ? '効果音をオン' : '効果音をオフ'}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a342b] bg-[#26231e] text-[#e5dcc9] hover:border-[#d4af6a] hover:text-white"
-          >
-            {snap.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={onReturnTitle}
-            title="タイトルへ戻る"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a342b] bg-[#26231e] text-[#e5dcc9] hover:border-[#d4af6a] hover:text-white"
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
-        </div>
+        {/* 右端ユーティリティ（首都へ移動・設定アイコン・メニューアイコン） */}
+        <TopUtilityControls
+          muted={snap.muted}
+          realSecondsPerGameHour={snap.realSecondsPerGameHour}
+          isPlaying
+          hasCapital={snap.hasCapital}
+          onToggleMute={onToggleMute}
+          onSetRealSecondsPerGameHour={onSetRealSecondsPerGameHour}
+          onResetCamera={onResetCamera}
+          onFocusCapital={onFocusCapital}
+          onReturnTitle={onReturnTitle}
+        />
       </header>
+
+      {/* === 選択中の人物ステータス欄（画面右側） === */}
+      {snap.selectedCitizen && (
+        <CitizenStatusPanel citizen={snap.selectedCitizen} onClose={onCloseCitizen} />
+      )}
 
       {/* === 通知トースト / 建設中の案内（上部直下・視界を塞がない位置） === */}
       <div className="pointer-events-none mt-2 flex flex-col items-center gap-2 px-4">
@@ -391,7 +511,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       <div className="mt-auto flex flex-col items-center">
         {/* 展開パネル（下部バーの直上に開く） */}
         {activeTab !== null && (
-          <section className="pointer-events-auto mb-2 w-[min(920px,95vw)] border border-[#494135] bg-[#1d1b17]/95 text-[#f3efe6] shadow-[0_-8px_28px_rgba(0,0,0,0.45)]">
+          <section className="ui-panel pointer-events-auto mb-2 w-[min(920px,95vw)] border border-[#494135] bg-[#1d1b17]/95 text-[#f3efe6] shadow-[0_-8px_28px_rgba(0,0,0,0.45)]">
             <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2">
               <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
                 {activeTab === 'build'
