@@ -453,6 +453,12 @@ export function buildVoxelBuilding(
     // 荷車・米俵
     addBox(group, 0.34, 0.26, 0.46, -0.95, 0.28, 1.12, m.straw);
     addBox(group, 0.42, 0.28, 0.42, 0.95, 0.28, 1.12, m.timber);
+  } else if (type === 'road') {
+    addBox(group, 0.96, 0.08, 0.96, 0, 0, 0, m.gravel, false, true);
+  } else if (type === 'bridge') {
+    addBox(group, 0.96, 0.12, 0.96, 0, 0.08, 0, m.timber, false, true);
+    addBox(group, 0.96, 0.24, 0.1, 0, 0.12, -0.44, m.darkWood, false, true);
+    addBox(group, 0.96, 0.24, 0.1, 0, 0.12, 0.44, m.darkWood, false, true);
   }
 
   return { group };

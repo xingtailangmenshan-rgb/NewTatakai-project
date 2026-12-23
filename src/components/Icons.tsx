@@ -145,5 +145,26 @@ export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }>
           <path d="M3.5 12.5L8.5 6.5h15l5 6h-25z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
         </svg>
       );
+    case 'road':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="4" y="10" width="24" height="12" rx="1" fill="#b49a74" stroke="#4a3c2a" strokeWidth="1.5" />
+          <path d="M4 11.5h24M4 20.5h24" stroke="#7d7567" strokeWidth="2.2" />
+          <rect x="7" y="14" width="5" height="4" rx="0.6" fill="#c9b492" stroke="#856f50" strokeWidth="0.8" />
+          <rect x="14" y="13.5" width="5" height="4.5" rx="0.6" fill="#cbb694" stroke="#856f50" strokeWidth="0.8" />
+          <rect x="20.5" y="14.5" width="4.5" height="3.8" rx="0.6" fill="#c5af8b" stroke="#856f50" strokeWidth="0.8" />
+        </svg>
+      );
+    case 'bridge':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="2" y="19" width="28" height="9" fill="#3e7ba3" />
+          <path d="M2 22c3-1.5 6-1.5 9 0s6 1.5 9 0 6-1.5 9 0" stroke="#79b8df" strokeWidth="1.2" />
+          <rect x="6" y="16" width="3.5" height="8" fill="#5c4632" stroke="#2d2116" strokeWidth="1" />
+          <rect x="22.5" y="16" width="3.5" height="8" fill="#5c4632" stroke="#2d2116" strokeWidth="1" />
+          <rect x="3" y="13.5" width="26" height="4.2" fill="#9c6c3b" stroke="#3c230e" strokeWidth="1.3" />
+          <path d="M4 9.5h24M6 9.5v4M12 9.5v4M20 9.5v4M26 9.5v4" stroke="#6e4722" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
   }
 };

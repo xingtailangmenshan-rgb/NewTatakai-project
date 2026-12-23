@@ -4,6 +4,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import {
+  FloatingLabelsLayer,
+  type FloatingLabelsLayerHandle,
+} from './components/FloatingLabelsLayer';
 import { GameHUD } from './components/GameHUD';
 import { TitleScreen } from './components/TitleScreen';
 import { GameEngine } from './game/engine';
@@ -12,15 +16,22 @@ import type { GameSnapshot } from './game/types';
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
+  const labelsLayerRef = useRef<FloatingLabelsLayerHandle | null>(null);
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const engine = new GameEngine(container, (nextSnap) => {
-      setSnap(nextSnap);
-    });
+    const engine = new GameEngine(
+      container,
+      (nextSnap) => {
+        setSnap(nextSnap);
+      },
+      (labels) => {
+        labelsLayerRef.current?.update(labels);
+      }
+    );
     engineRef.current = engine;
 
     return () => {
@@ -34,6 +45,9 @@ export default function App() {
       {/* Three.js WebGL キャンバス（独立したrefコンテナ） */}
       <div ref={mountRef} className="fixed inset-0 h-full w-full" />
 
+      {/* 毎フレーム滑らかに追従する3D空間ラベル（国名・進捗・HP・目標・満杯） */}
+      {snap?.screen === 'playing' && <FloatingLabelsLayer ref={labelsLayerRef} />}
+
       {/* タイトル画面 */}
       {snap?.screen === 'title' && (
         <TitleScreen
@@ -41,6 +55,7 @@ export default function App() {
           realSecondsPerGameHour={snap.realSecondsPerGameHour}
           onStartRandom={() => engineRef.current?.startNewGame()}
           onStartWithSeed={(seed) => engineRef.current?.startNewGame(seed)}
+          onImportSave={(data) => engineRef.current?.importSaveData(data)}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
           onResetCamera={() => engineRef.current?.resetCameraView()}
@@ -54,10 +69,12 @@ export default function App() {
           onSetSpeed={(idx) => engineRef.current?.setSpeedIndex(idx)}
           onTogglePause={() => engineRef.current?.togglePause()}
           onSelectBuild={(type) => engineRef.current?.selectBuildType(type)}
+          onRotateBuild={() => engineRef.current?.rotateBuildPreview()}
           onConfirmPlacement={() => engineRef.current?.confirmLockedPlacement()}
           onNudgePlacement={(dir) => engineRef.current?.nudgeLockedPlacement(dir)}
           onAdjustJob={(job, delta) => engineRef.current?.adjustJobCount(job, delta)}
           onTrainSoldier={(weapon, bId) => engineRef.current?.queueSoldierTraining(weapon, bId)}
+          onRallyBarracks={(bId) => engineRef.current?.rallySoldiersAtBarracks(bId)}
           onSetInvasionPlanning={(enabled) => engineRef.current?.setInvasionPlanningMode(enabled)}
           onToggleInvasionTarget={(bId) => engineRef.current?.toggleInvasionTarget(bId)}
           onReorderInvasionTargets={(from, to) => engineRef.current?.reorderInvasionTargets(from, to)}
@@ -72,6 +89,8 @@ export default function App() {
           onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
           onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
+          onExportSave={() => engineRef.current?.exportSaveData() ?? null}
+          onImportSave={(data) => engineRef.current?.importSaveData(data)}
         />
       )}
     </main>

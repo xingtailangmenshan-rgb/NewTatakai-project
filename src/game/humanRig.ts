@@ -669,13 +669,26 @@ export function createHumanRig(
         rightArm.shoulder.rotation.x = swing * 0.44;
         rightArm.elbow.rotation.x = -0.22 - Math.max(0, -swing) * 0.25;
       }
-    } else if (motion === 'farm' || motion === 'chop' || motion === 'mine') {
-      // 耕す・木を切る・石を打つ（振り下ろしモーション）
+    } else if (motion === 'chop') {
+      // 斧を横に振って切るモーション（仕様書5）
+      const swing = Math.sin(timePhase * 1.65);
+      body.position.y = 0.34 - Math.abs(swing) * 0.025;
+      torso.rotation.set(0.14, swing * 0.42, 0);
+      leftLeg.hip.rotation.x = -0.18;
+      leftLeg.knee.rotation.x = 0.14;
+      rightLeg.hip.rotation.x = 0.16;
+      rightLeg.knee.rotation.x = 0.1;
+      rightArm.shoulder.rotation.set(-1.05, -0.55 + swing * 1.05, -0.35);
+      rightArm.elbow.rotation.set(-0.28, 0, -0.15);
+      leftArm.shoulder.rotation.set(-0.92, -0.25 + swing * 0.85, 0.28);
+      leftArm.elbow.rotation.set(-0.45, 0, 0);
+    } else if (motion === 'farm' || motion === 'mine') {
+      // 耕す・石を掘る（振り下ろしモーション）
       const s = Math.sin(timePhase * 1.45);
       const strike = Math.max(0, s);
       body.position.y = 0.34 - strike * 0.045;
-      const lean = motion === 'farm' ? 0.32 : motion === 'mine' ? 0.24 : 0.16;
-      torso.rotation.set(lean + strike * 0.22, motion === 'chop' ? Math.sin(timePhase) * 0.18 : 0, 0);
+      const lean = motion === 'farm' ? 0.32 : 0.24;
+      torso.rotation.set(lean + strike * 0.22, 0, 0);
       leftLeg.hip.rotation.x = -0.16;
       leftLeg.knee.rotation.x = 0.16;
       rightLeg.hip.rotation.x = 0.14;

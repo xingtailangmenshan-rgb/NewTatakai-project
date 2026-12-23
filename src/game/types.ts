@@ -6,6 +6,7 @@ import type {
   HumanJob,
   ResourceAmount,
   ResourceKey,
+  RoadKind,
   SurfaceType,
   WeaponType,
 } from './config';
@@ -14,25 +15,27 @@ export interface TileData {
   x: number;
   z: number;
   height: number; // 0.5刻み（海は0.0、陸は0.5以上）
-  waterHeight: number; // 水面標高
-  riverFlow: number; // 河川流量
-  slope: number; // 隣接マスとの最大標高差
+  waterHeight: number;
+  riverFlow: number;
+  slope: number;
   buildable: boolean;
   biome: BiomeType;
   surface: SurfaceType;
   isRiver: boolean;
-  isFord: boolean; // 浅瀬（陸路で渡れる河川マス）
+  isFord: boolean; // 仕様書5：徒歩通行には使わない（互換保持のみ、常にfalse）
   moisture: number;
   buildingId: string | null;
   nationId: number; // -1: 無所属, 0: プレイヤー, 1..4: 敵
   hasDecor: boolean;
+  road: RoadKind; // 仕様書5：道 / 橋
+  roadNationId: number; // -1: なし, 0..4: 所有国
 }
 
 export interface MapData {
   size: number;
   seed: string;
   numericSeed: number;
-  tiles: TileData[]; // index = z * size + x
+  tiles: TileData[];
   rivers: Array<Array<{ x: number; z: number }>>;
   biomeCounts: Record<BiomeType, number>;
   capitalSpots: Array<{ x: number; z: number }>;
@@ -42,20 +45,22 @@ export interface BuildingInstance {
   id: string;
   type: BuildingType;
   nationId: number;
-  originX: number; // 左上タイル座標 (x)
-  originZ: number; // 左上タイル座標 (z)
+  originX: number;
+  originZ: number;
   size: number;
+  rotation: number; // 0, 1, 2, 3 (×90°、出入口の向き)
   baseHeight: number;
   hp: number;
   maxHp: number;
-  progressHours: number; // 経過建設時間（ゲーム内時間）
+  progressHours: number;
   totalBuildHours: number;
   completed: boolean;
-  productionTimerHours: number; // 次回生産までの累積時間
-  storedResource: ResourceKey | null; // 建物の貯蔵資源種類
-  storedAmount: number; // 建物の貯蔵量（最大60）
-  activeTreeId: number | null; // 伐採所が現在伐採中の木ID
-  activeTreeProgressHours: number; // 現在の木の伐採進行時間
+  productionTimerHours: number;
+  storedResource: ResourceKey | null;
+  storedAmount: number;
+  activeTreeId: number | null;
+  activeTreeProgressHours: number;
+  regrowthTimerHours: number; // 伐採所の木の再生タイマー（2時間で1本）
   soldierSpots?: Array<{ x: number; y: number; z: number }>;
 }
 
@@ -84,6 +89,16 @@ export interface PlacementValidation {
   originZ: number;
   size: number;
   baseHeight: number;
+  rotation: number;
+}
+
+export interface RoadBatchSummary {
+  type: 'road' | 'bridge';
+  count: number;
+  validCount: number;
+  invalidReason: string | null;
+  totalCostWood: number;
+  canAfford: boolean;
 }
 
 export interface ResourceBreakdown {
@@ -95,11 +110,11 @@ export interface ResourceBreakdown {
 
 export interface FloatingLabel {
   id: string;
-  x: number; // screen px
-  y: number; // screen px
+  x: number;
+  y: number;
   text: string;
-  progress: number; // 0..1
-  kind: 'building' | 'nation' | 'training' | 'target' | 'hp';
+  progress: number;
+  kind: 'building' | 'nation' | 'training' | 'target' | 'hp' | 'storageFull';
   color?: string;
 }
 
@@ -141,8 +156,11 @@ export interface SelectedBuildingSnapshot {
   storedAmount: number;
   storedCap: number;
   workerCount: number;
+  maxWorkers: number;
   nearbyTreesCount: number;
+  nearbyRocksCount: number;
   canTrainSoldiers: boolean;
+  isRallying: boolean;
   statusLines: BuildingStatusLine[];
 }
 
@@ -157,8 +175,8 @@ export interface InvasionTargetItem {
 }
 
 export interface InvasionSnapshot {
-  planningMode: boolean; // 敵建物クリック選択中
-  active: boolean; // 出陣中
+  planningMode: boolean;
+  active: boolean;
   targets: InvasionTargetItem[];
   deployCount: number;
   availableSoldiers: number;
@@ -175,7 +193,7 @@ export interface GameSnapshot {
   hour: number;
   minute: number;
   season: string;
-  speedIndex: number; // index into GAME_CONFIG.time.speeds
+  speedIndex: number;
   speedMultiplier: number;
   isPaused: boolean;
   realSecondsPerGameHour: number;
@@ -202,8 +220,10 @@ export interface GameSnapshot {
   }>;
   trainingQueue: TrainingItem[];
   activeBuildType: BuildingType | null;
+  buildRotation: number;
   lockedPlacement: PlacementValidation | null;
   hoverPlacement: PlacementValidation | null;
+  roadBatch: RoadBatchSummary | null;
   selectedCitizen: CitizenSnapshot | null;
   selectedBuilding: SelectedBuildingSnapshot | null;
   invasion: InvasionSnapshot;

@@ -1,15 +1,11 @@
 import * as THREE from 'three';
 import { GAME_CONFIG, type BiomeType } from './config';
 import { createRng } from './noise';
+import type { SavedDecorState } from './saveDb';
 import type { MapData } from './types';
 
 /**
- * 100×100ボクセル地形を最適化された単一BufferGeometryで構築する
- * - 頂点カラー＋ピクセル調ノイズテクスチャで高フレームレートかつ美しいドット立体感
- * - 季節（春・夏・秋・冬）の色味調整をサポート
- * - 建設で地形を平らにした際も高速に再構築可能
- * - 松・竹・岩・葦をInstancedMeshで大量配置
- * - 統治範囲の外周線を国別カラーで地形に沿って太く描画
+ * 100×100ボクセル地形・装飾・道／橋（4隅×8近傍オートタイル）・統治境界・グリッド描画（仕様書5）
  */
 
 function createGroundPixelTexture(): THREE.CanvasTexture {
@@ -73,8 +69,9 @@ const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
   },
 };
 
-export interface TreeInfo {
+export interface DecorInfo {
   id: number;
+  kind: 'pine' | 'bamboo' | 'rock' | 'reed';
   wx: number;
   wz: number;
   tx: number;
@@ -82,20 +79,42 @@ export interface TreeInfo {
   y: number;
 }
 
+export type TreeInfo = DecorInfo;
+
 export interface TerrainVisuals {
   root: THREE.Group;
   terrainMesh: THREE.Mesh;
   waterMesh: THREE.Mesh;
   decorGroup: THREE.Group;
+  roadGroup: THREE.Group;
   borderGroup: THREE.Group;
   gridLines: THREE.LineSegments;
   rebuildTerrain: (season: string) => void;
+  rebuildRoads: () => void;
   rebuildBorders: () => void;
   clearDecorInRect: (originX: number, originZ: number, size: number) => void;
-  findNearestTree: (originX: number, originZ: number, rectSize: number, maxRadius: number) => TreeInfo | null;
+  findNearestTree: (
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number,
+    excludeIds?: Set<number>
+  ) => TreeInfo | null;
+  findNearestRock: (
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number,
+    excludeIds?: Set<number>
+  ) => DecorInfo | null;
   countTreesInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
-  removeTreeById: (id: number) => boolean;
+  countRocksInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
+  getDecorById: (id: number) => DecorInfo | null;
+  removeTreeById: (id: number, lumberId?: string | null, removedAtHours?: number) => boolean;
+  regrowOneTreeForLumber: (lumberId: string) => boolean;
   getTreeObstaclesNear: (wx: number, wz: number, radius: number) => Array<{ wx: number; wz: number }>;
+  getDecorStateSnapshot: () => SavedDecorState[];
+  restoreDecorState: (saved: SavedDecorState[]) => void;
   setGridVisible: (visible: boolean) => void;
   setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
@@ -130,7 +149,6 @@ export function createTerrainVisuals(
   terrainMesh.name = 'voxel_terrain';
   root.add(terrainMesh);
 
-  // 水面オーバーレイ（川や湖の上を少し透過した光沢水で覆う）
   const waterMat = new THREE.MeshStandardMaterial({
     color: 0x3a87a6,
     roughness: 0.16,
@@ -144,7 +162,6 @@ export function createTerrainVisuals(
   waterMesh.renderOrder = 1;
   root.add(waterMesh);
 
-  // 周囲に広がる遠景の水面スカート（空虚な切れ目を防ぎ、霧に溶かす）
   const horizonWaterGeo = new THREE.PlaneGeometry(520, 520);
   horizonWaterGeo.rotateX(-Math.PI / 2);
   const horizonWaterMat = new THREE.MeshStandardMaterial({
@@ -157,15 +174,15 @@ export function createTerrainVisuals(
   horizonWater.receiveShadow = true;
   root.add(horizonWater);
 
-  // 装飾（松・竹・岩・葦）用グループ
   const decorGroup = new THREE.Group();
   root.add(decorGroup);
 
-  // 統治範囲の外周線グループ
+  const roadGroup = new THREE.Group();
+  root.add(roadGroup);
+
   const borderGroup = new THREE.Group();
   root.add(borderGroup);
 
-  // 建設モード用マス目グリッド線（地形の高さに沿って描画）
   const gridMat = new THREE.LineBasicMaterial({
     color: 0xffffff,
     transparent: true,
@@ -177,31 +194,48 @@ export function createTerrainVisuals(
   gridLines.renderOrder = 2;
   root.add(gridLines);
 
-  // 各タイルの装飾位置を事前に確定
-  interface DecorItem {
-    id: number;
-    tx: number;
-    tz: number;
-    kind: 'pine' | 'bamboo' | 'rock' | 'reed';
-    ox: number;
-    oz: number;
-    scale: number;
-    rot: number;
-    tint: number;
-    removed: boolean;
-  }
+  // 道・橋オートタイル用マテリアル
+  const roadMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: groundTex,
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const roadMesh = new THREE.Mesh(new THREE.BufferGeometry(), roadMat);
+  roadMesh.receiveShadow = true;
+  roadMesh.castShadow = true;
+  roadMesh.renderOrder = 1;
+  roadGroup.add(roadMesh);
 
+  // 装飾アイテム
   let nextDecorId = 1;
-  const decorItems: DecorItem[] = [];
-  const treeTileLookup = new Map<number, DecorItem[]>();
-  const registerDecor = (item: DecorItem) => {
+  let decorItems: SavedDecorState[] = [];
+  const treeTileLookup = new Map<number, SavedDecorState[]>();
+  const rockTileLookup = new Map<number, SavedDecorState[]>();
+  const decorById = new Map<number, SavedDecorState>();
+
+  const clearLookups = () => {
+    treeTileLookup.clear();
+    rockTileLookup.clear();
+    decorById.clear();
+  };
+
+  const registerDecor = (item: SavedDecorState) => {
     decorItems.push(item);
+    decorById.set(item.id, item);
+    const key = item.tz * size + item.tx;
     if (item.kind === 'pine' || item.kind === 'bamboo') {
-      const key = item.tz * size + item.tx;
       let list = treeTileLookup.get(key);
       if (!list) {
         list = [];
         treeTileLookup.set(key, list);
+      }
+      list.push(item);
+    } else if (item.kind === 'rock') {
+      let list = rockTileLookup.get(key);
+      if (!list) {
+        list = [];
+        rockTileLookup.set(key, list);
       }
       list.push(item);
     }
@@ -226,10 +260,12 @@ export function createTerrainVisuals(
             rot: rng() * Math.PI * 2,
             tint: 0.9 + rng() * 0.2,
             removed: false,
+            removedAtHours: null,
+            removedByLumberId: null,
           });
         }
         t.hasDecor = true;
-      } else if (t.biome === 'mountain' && rng() < 0.24) {
+      } else if (t.biome === 'mountain' && rng() < 0.44) {
         registerDecor({
           id: nextDecorId++,
           tx: x,
@@ -237,10 +273,12 @@ export function createTerrainVisuals(
           kind: 'rock',
           ox: (rng() - 0.5) * 0.4,
           oz: (rng() - 0.5) * 0.4,
-          scale: 0.75 + rng() * 0.5,
+          scale: 0.78 + rng() * 0.5,
           rot: rng() * Math.PI * 2,
-          tint: 0.88 + rng() * 0.22,
+          tint: 0.86 + rng() * 0.24,
           removed: false,
+          removedAtHours: null,
+          removedByLumberId: null,
         });
         t.hasDecor = true;
       } else if (t.biome === 'plains' && rng() < 0.032) {
@@ -255,6 +293,24 @@ export function createTerrainVisuals(
           rot: rng() * Math.PI * 2,
           tint: 0.92 + rng() * 0.16,
           removed: false,
+          removedAtHours: null,
+          removedByLumberId: null,
+        });
+        t.hasDecor = true;
+      } else if (t.biome === 'plains' && rng() < 0.022) {
+        registerDecor({
+          id: nextDecorId++,
+          tx: x,
+          tz: z,
+          kind: 'rock',
+          ox: (rng() - 0.5) * 0.35,
+          oz: (rng() - 0.5) * 0.35,
+          scale: 0.72 + rng() * 0.4,
+          rot: rng() * Math.PI * 2,
+          tint: 0.88 + rng() * 0.2,
+          removed: false,
+          removedAtHours: null,
+          removedByLumberId: null,
         });
         t.hasDecor = true;
       } else if (t.biome === 'swamp' && rng() < 0.28) {
@@ -269,6 +325,8 @@ export function createTerrainVisuals(
           rot: rng() * Math.PI * 2,
           tint: 0.9 + rng() * 0.18,
           removed: false,
+          removedAtHours: null,
+          removedByLumberId: null,
         });
         t.hasDecor = true;
       }
@@ -288,8 +346,8 @@ export function createTerrainVisuals(
   const bambooTopGeo = new THREE.BoxGeometry(0.36, 0.26, 0.34);
   bambooTopGeo.translate(0, 1.15, 0);
 
-  const rockGeo = new THREE.BoxGeometry(0.48, 0.34, 0.44);
-  rockGeo.translate(0, 0.17, 0);
+  const rockGeo = new THREE.BoxGeometry(0.52, 0.38, 0.48);
+  rockGeo.translate(0, 0.19, 0);
 
   const reedGeo = new THREE.BoxGeometry(0.08, 0.42, 0.08);
   reedGeo.translate(0, 0.21, 0);
@@ -297,7 +355,7 @@ export function createTerrainVisuals(
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.9 });
   const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
   const bambooMat = new THREE.MeshStandardMaterial({ color: 0x629648, roughness: 0.65 });
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x7a7973, roughness: 0.92 });
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x807e78, roughness: 0.92 });
   const reedMat = new THREE.MeshStandardMaterial({ color: 0x7e8a4a, roughness: 0.88 });
 
   let lastSeason = initialSeason;
@@ -338,11 +396,9 @@ export function createTerrainVisuals(
         mTrunk.setMatrixAt(i, _dummy.matrix);
         mLeaf1.setMatrixAt(i, _dummy.matrix);
         mLeaf2.setMatrixAt(i, _dummy.matrix);
-
-        // 春はときどき薄紅の桜、秋は紅葉混ぜで季節感を演出
-        if (season === '春' && (i % 13 === 0)) {
+        if (season === '春' && i % 13 === 0) {
           _color.setHex(0xeba6b8).multiplyScalar(it.tint);
-        } else if (season === '秋' && (i % 4 === 0)) {
+        } else if (season === '秋' && i % 4 === 0) {
           _color.setHex(0xc44c2e).multiplyScalar(it.tint);
         } else {
           _color.copy(leafBase).multiplyScalar(it.tint);
@@ -431,6 +487,217 @@ export function createTerrainVisuals(
     }
   };
 
+  /**
+   * 仕様書5：道・橋オートタイル描画
+   * - 1マスを4つの角（NW / NE / SW / SE）に分割
+   * - 角ごとに「隣の2辺」と「斜め1マス」の道・橋の有無で縁（石縁／橋欄干）や角丸めを自動描画
+   */
+  const rebuildRoads = () => {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const col: number[] = [];
+    const uv: number[] = [];
+
+    const hasLink = (x: number, z: number): boolean => {
+      if (x < 0 || z < 0 || x >= size || z >= size) return false;
+      const t = map.tiles[z * size + x];
+      return t.road === 'road' || t.road === 'bridge';
+    };
+
+    const pushBox = (
+      cx: number,
+      by: number,
+      cz: number,
+      w: number,
+      h: number,
+      d: number,
+      hex: number
+    ) => {
+      _color.setHex(hex);
+      const x0 = cx - w / 2;
+      const x1 = cx + w / 2;
+      const y0 = by;
+      const y1 = by + h;
+      const z0 = cz - d / 2;
+      const z1 = cz + d / 2;
+
+      const quad = (
+        ax: number, ay: number, az: number,
+        bx: number, bby: number, bz: number,
+        qx: number, qy: number, qz: number,
+        rx: number, ry: number, rz: number,
+        nx: number, ny: number, nz: number,
+        shade: number
+      ) => {
+        pos.push(
+          ax, ay, az, bx, bby, bz, qx, qy, qz,
+          ax, ay, az, qx, qy, qz, rx, ry, rz
+        );
+        for (let i = 0; i < 6; i++) {
+          norm.push(nx, ny, nz);
+          col.push(_color.r * shade, _color.g * shade, _color.b * shade);
+        }
+        uv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+      };
+
+      // Top
+      quad(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0, 0, 1, 0, 1.0);
+      // South (+Z)
+      quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1, 0.88);
+      // North (-Z)
+      quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, -1, 0.78);
+      // East (+X)
+      quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1, 0, 0, 0.84);
+      // West (-X)
+      quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1, 0, 0, 0.74);
+    };
+
+    const corners: Array<{
+      sx: -1 | 1;
+      sz: -1 | 1;
+    }> = [
+      { sx: -1, sz: -1 }, // NW
+      { sx: 1, sz: -1 },  // NE
+      { sx: -1, sz: 1 },  // SW
+      { sx: 1, sz: 1 },   // SE
+    ];
+
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const t = map.tiles[z * size + x];
+        if (t.road === 'none') continue;
+        const wx = x - half + 0.5;
+        const wz = z - half + 0.5;
+        const isBridge = t.road === 'bridge';
+
+        // 路面高さ（橋は水面より少し高め）
+        const deckY = isBridge
+          ? Math.max(GAME_CONFIG.map.seaLevel + 0.14, t.height + 0.12)
+          : t.height + 0.025;
+        const baseHex = isBridge
+          ? ((x + z) & 1) === 0 ? 0x9b7042 : 0x8f663b
+          : ((x + z) & 1) === 0 ? 0xa59a86 : 0x988e7c;
+        const edgeHex = isBridge ? 0x5c3e22 : 0x6f675b;
+        const railHex = 0x4b311a;
+
+        // 橋脚（水域・河川底まで伸びる支柱）
+        if (isBridge) {
+          const pierBottom = Math.min(0, t.height - 0.5);
+          const pierH = Math.max(0.2, deckY - pierBottom);
+          pushBox(wx - 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
+          pushBox(wx + 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
+          pushBox(wx - 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
+          pushBox(wx + 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
+        }
+
+        // 4つの角（各0.5×0.5）ごとに「隣の2辺」と「斜め1マス」を見て絵を決定
+        for (const { sx, sz } of corners) {
+          const qx = wx + sx * 0.25;
+          const qz = wz + sz * 0.25;
+          const linkX = hasLink(x + sx, z); // 東西の隣
+          const linkZ = hasLink(x, z + sz); // 南北の隣
+          const linkDiag = hasLink(x + sx, z + sz); // 斜め1マス
+
+          const trim = isBridge ? 0.08 : 0.09;
+          const deckH = isBridge ? 0.1 : 0.055;
+          const curbH = isBridge ? 0.26 : 0.075;
+
+          // 外角（どちらも繋がっていない場合は角を少し内側へ丸め・切り欠き）
+          const outerTrimX = !linkX ? 0.04 : 0;
+          const outerTrimZ = !linkZ ? 0.04 : 0;
+          const qw = 0.5 - outerTrimX;
+          const qd = 0.5 - outerTrimZ;
+          const centerX = qx - sx * (outerTrimX * 0.5);
+          const centerZ = qz - sz * (outerTrimZ * 0.5);
+
+          // 舗装コア
+          pushBox(centerX, deckY, centerZ, qw, deckH, qd, baseHex);
+
+          // 隣X側が空なら東西縁（側面）を描画
+          if (!linkX) {
+            pushBox(
+              wx + sx * (0.5 - outerTrimX - trim * 0.5),
+              deckY,
+              centerZ,
+              trim,
+              curbH,
+              qd,
+              edgeHex
+            );
+            if (isBridge) {
+              // 欄干の柱
+              pushBox(
+                wx + sx * (0.5 - outerTrimX - trim * 0.5),
+                deckY + curbH,
+                wz + sz * 0.34,
+                0.08,
+                0.14,
+                0.08,
+                railHex
+              );
+            }
+          }
+
+          // 隣Z側が空なら南北縁を描画
+          if (!linkZ) {
+            pushBox(
+              centerX,
+              deckY,
+              wz + sz * (0.5 - outerTrimZ - trim * 0.5),
+              qw,
+              curbH,
+              trim,
+              edgeHex
+            );
+            if (isBridge) {
+              pushBox(
+                wx + sx * 0.34,
+                deckY + curbH,
+                wz + sz * (0.5 - outerTrimZ - trim * 0.5),
+                0.08,
+                0.14,
+                0.08,
+                railHex
+              );
+            }
+          }
+
+          // 内角（両隣は繋がっているが斜めが繋がっていない → 角に縁キャップを描画）
+          if (linkX && linkZ && !linkDiag) {
+            pushBox(
+              wx + sx * (0.5 - trim * 0.65),
+              deckY,
+              wz + sz * (0.5 - trim * 0.65),
+              trim * 1.3,
+              curbH,
+              trim * 1.3,
+              edgeHex
+            );
+            if (isBridge) {
+              pushBox(
+                wx + sx * (0.5 - trim * 0.65),
+                deckY + curbH,
+                wz + sz * (0.5 - trim * 0.65),
+                0.09,
+                0.14,
+                0.09,
+                railHex
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    rGeo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    rGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    roadMesh.geometry.dispose();
+    roadMesh.geometry = rGeo;
+  };
+
   const rebuildTerrain = (season: string) => {
     lastSeason = season;
     const palette = SEASON_TINTS[season] ?? SEASON_TINTS['春'];
@@ -476,19 +743,13 @@ export function createTerrainVisuals(
 
         const checker = ((x + z) & 1) === 0 ? 1.0 : 0.955;
         if (t.isRiver) {
-          if (t.isFord) {
-            // 浅瀬（飛び石風の明るい色）
-            _color.setHex(0xb8ab90).multiplyScalar(checker);
-          } else {
-            _color.setHex(0x4b7485).multiplyScalar(checker);
-          }
+          _color.setHex(0x4b7485).multiplyScalar(checker);
         } else if (t.surface === 'sand') {
           _color.setHex(season === '冬' ? 0xc8c0aa : 0xd2be8d).multiplyScalar(checker);
         } else {
           _color.copy(palette[t.biome]).multiplyScalar(checker);
         }
 
-        // 上面
         pushQuad(
           wx0, topY, wz1,
           wx1, topY, wz1,
@@ -498,8 +759,8 @@ export function createTerrainVisuals(
           _color.r, _color.g, _color.b
         );
 
-        // 河川・水域の透過水面
-        if (t.isRiver && !t.isFord) {
+        // 河川・水域の透過水面（浅瀬廃止：すべての河川に水を張る）
+        if (t.isRiver) {
           const wy = topY + 0.14;
           wPos.push(
             wx0, wy, wz1, wx1, wy, wz1, wx1, wy, wz0,
@@ -517,16 +778,16 @@ export function createTerrainVisuals(
           wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
         }
 
-        // 側面（隣より高い場合だけ生成して高速化）
         const sideHex = t.surface === 'sand' ? 0xb49f73 : GAME_CONFIG.biomes[t.biome].sideHex;
         _sideColor.setHex(sideHex);
 
-        // +Z (South)
-        const nhS = z < size - 1
-          ? (map.tiles[(z + 1) * size + x].isRiver
-              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[(z + 1) * size + x].height - 0.2)
-              : map.tiles[(z + 1) * size + x].height)
-          : baseFloor;
+        const getNeighborTop = (nx: number, nz: number): number => {
+          if (nx < 0 || nz < 0 || nx >= size || nz >= size) return baseFloor;
+          const nt = map.tiles[nz * size + nx];
+          return nt.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, nt.height - 0.2) : nt.height;
+        };
+
+        const nhS = getNeighborTop(x, z + 1);
         if (topY > nhS) {
           pushQuad(
             wx0, nhS, wz1, wx1, nhS, wz1, wx1, topY, wz1, wx0, topY, wz1,
@@ -534,12 +795,7 @@ export function createTerrainVisuals(
             _sideColor.r * 0.94, _sideColor.g * 0.94, _sideColor.b * 0.94
           );
         }
-        // -Z (North)
-        const nhN = z > 0
-          ? (map.tiles[(z - 1) * size + x].isRiver
-              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[(z - 1) * size + x].height - 0.2)
-              : map.tiles[(z - 1) * size + x].height)
-          : baseFloor;
+        const nhN = getNeighborTop(x, z - 1);
         if (topY > nhN) {
           pushQuad(
             wx1, nhN, wz0, wx0, nhN, wz0, wx0, topY, wz0, wx1, topY, wz0,
@@ -547,12 +803,7 @@ export function createTerrainVisuals(
             _sideColor.r * 0.82, _sideColor.g * 0.82, _sideColor.b * 0.82
           );
         }
-        // +X (East)
-        const nhE = x < size - 1
-          ? (map.tiles[z * size + (x + 1)].isRiver
-              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[z * size + (x + 1)].height - 0.2)
-              : map.tiles[z * size + (x + 1)].height)
-          : baseFloor;
+        const nhE = getNeighborTop(x + 1, z);
         if (topY > nhE) {
           pushQuad(
             wx1, nhE, wz1, wx1, nhE, wz0, wx1, topY, wz0, wx1, topY, wz1,
@@ -560,12 +811,7 @@ export function createTerrainVisuals(
             _sideColor.r * 0.88, _sideColor.g * 0.88, _sideColor.b * 0.88
           );
         }
-        // -X (West)
-        const nhW = x > 0
-          ? (map.tiles[z * size + (x - 1)].isRiver
-              ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, map.tiles[z * size + (x - 1)].height - 0.2)
-              : map.tiles[z * size + (x - 1)].height)
-          : baseFloor;
+        const nhW = getNeighborTop(x - 1, z);
         if (topY > nhW) {
           pushQuad(
             wx0, nhW, wz0, wx0, nhW, wz1, wx0, topY, wz1, wx0, topY, wz0,
@@ -591,18 +837,21 @@ export function createTerrainVisuals(
     waterMesh.geometry.dispose();
     waterMesh.geometry = wGeo;
 
-    // 建設モード用グリッド線を地形上面に密着させて構築
+    // グリッド線（水域・橋建設時にも見えるよう全マス描画）
     const gPos: number[] = [];
     for (let z = 0; z < size; z++) {
       for (let x = 0; x < size; x++) {
         const t = map.tiles[z * size + x];
-        if (t.biome === 'water') continue;
         const wx0 = x - half;
         const wx1 = wx0 + 1;
         const wz0 = z - half;
         const wz1 = wz0 + 1;
-        const gy = (t.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, t.height - 0.2) : t.height) + 0.035;
-        // North & West edges + South/East boundary edges
+        const baseY = t.isRiver
+          ? Math.max(GAME_CONFIG.map.seaLevel - 0.02, t.height - 0.04)
+          : t.biome === 'water'
+          ? GAME_CONFIG.map.seaLevel - 0.01
+          : t.height;
+        const gy = baseY + 0.035;
         gPos.push(wx0, gy, wz0, wx1, gy, wz0);
         gPos.push(wx0, gy, wz0, wx0, gy, wz1);
         if (z === size - 1) gPos.push(wx0, gy, wz1, wx1, gy, wz1);
@@ -615,9 +864,9 @@ export function createTerrainVisuals(
     gridLines.geometry = gGeo;
 
     rebuildDecor(season);
+    rebuildRoads();
   };
 
-  /** 国別の統治範囲外周を太めの立体リボン線で描画 */
   const rebuildBorders = () => {
     while (borderGroup.children.length > 0) {
       const child = borderGroup.children[0] as THREE.Mesh;
@@ -648,19 +897,15 @@ export function createTerrainVisuals(
         const wz = z - half;
         const y = t.height + 0.08;
 
-        // North edge
         if (z === 0 || map.tiles[(z - 1) * size + x].nationId !== nId) {
           pushSeg(nId, wx, wz, wx + 1, wz, y);
         }
-        // South edge
         if (z === size - 1 || map.tiles[(z + 1) * size + x].nationId !== nId) {
           pushSeg(nId, wx, wz + 1, wx + 1, wz + 1, y);
         }
-        // West edge
         if (x === 0 || map.tiles[z * size + (x - 1)].nationId !== nId) {
           pushSeg(nId, wx, wz, wx, wz + 1, y);
         }
-        // East edge
         if (x === size - 1 || map.tiles[z * size + (x + 1)].nationId !== nId) {
           pushSeg(nId, wx + 1, wz, wx + 1, wz + 1, y);
         }
@@ -709,6 +954,8 @@ export function createTerrainVisuals(
         d.tz < originZ + rectSize
       ) {
         d.removed = true;
+        d.removedAtHours = null;
+        d.removedByLumberId = null;
         changed = true;
       }
     }
@@ -717,12 +964,14 @@ export function createTerrainVisuals(
     }
   };
 
-  const findNearestTree = (
+  const findNearestInLookup = (
+    lookup: Map<number, SavedDecorState[]>,
     originX: number,
     originZ: number,
     rectSize: number,
-    maxRadius: number
-  ): TreeInfo | null => {
+    maxRadius: number,
+    excludeIds?: Set<number>
+  ): DecorInfo | null => {
     const cx = originX + rectSize * 0.5;
     const cz = originZ + rectSize * 0.5;
     const minX = Math.max(0, Math.floor(cx - maxRadius));
@@ -731,14 +980,15 @@ export function createTerrainVisuals(
     const maxZ = Math.min(size - 1, Math.ceil(cz + maxRadius));
     const maxDistSq = maxRadius * maxRadius;
 
-    let best: TreeInfo | null = null;
+    let best: DecorInfo | null = null;
     let bestDistSq = Infinity;
     for (let z = minZ; z <= maxZ; z++) {
       for (let x = minX; x <= maxX; x++) {
-        const list = treeTileLookup.get(z * size + x);
+        const list = lookup.get(z * size + x);
         if (!list) continue;
         for (const d of list) {
           if (d.removed) continue;
+          if (excludeIds && excludeIds.has(d.id)) continue;
           const dx = d.tx + 0.5 + d.ox - cx;
           const dz = d.tz + 0.5 + d.oz - cz;
           const dSq = dx * dx + dz * dz;
@@ -747,6 +997,7 @@ export function createTerrainVisuals(
             const t = map.tiles[d.tz * size + d.tx];
             best = {
               id: d.id,
+              kind: d.kind,
               wx: d.tx - half + 0.5 + d.ox,
               wz: d.tz - half + 0.5 + d.oz,
               tx: d.tx,
@@ -760,7 +1011,8 @@ export function createTerrainVisuals(
     return best;
   };
 
-  const countTreesInRadius = (
+  const countInLookup = (
+    lookup: Map<number, SavedDecorState[]>,
     originX: number,
     originZ: number,
     rectSize: number,
@@ -776,30 +1028,84 @@ export function createTerrainVisuals(
     let count = 0;
     for (let z = minZ; z <= maxZ; z++) {
       for (let x = minX; x <= maxX; x++) {
-        const list = treeTileLookup.get(z * size + x);
+        const list = lookup.get(z * size + x);
         if (!list) continue;
         for (const d of list) {
           if (d.removed) continue;
           const dx = d.tx + 0.5 + d.ox - cx;
           const dz = d.tz + 0.5 + d.oz - cz;
-          if (dx * dx + dz * dz <= maxDistSq) {
-            count++;
-          }
+          if (dx * dx + dz * dz <= maxDistSq) count++;
         }
       }
     }
     return count;
   };
 
-  const removeTreeById = (id: number): boolean => {
+  const findNearestTree = (
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number,
+    excludeIds?: Set<number>
+  ) => findNearestInLookup(treeTileLookup, originX, originZ, rectSize, maxRadius, excludeIds);
+
+  const findNearestRock = (
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number,
+    excludeIds?: Set<number>
+  ) => findNearestInLookup(rockTileLookup, originX, originZ, rectSize, maxRadius, excludeIds);
+
+  const countTreesInRadius = (originX: number, originZ: number, rectSize: number, maxRadius: number) =>
+    countInLookup(treeTileLookup, originX, originZ, rectSize, maxRadius);
+
+  const countRocksInRadius = (originX: number, originZ: number, rectSize: number, maxRadius: number) =>
+    countInLookup(rockTileLookup, originX, originZ, rectSize, maxRadius);
+
+  const getDecorById = (id: number): DecorInfo | null => {
+    const d = decorById.get(id);
+    if (!d || d.removed) return null;
+    const t = map.tiles[d.tz * size + d.tx];
+    return {
+      id: d.id,
+      kind: d.kind,
+      wx: d.tx - half + 0.5 + d.ox,
+      wz: d.tz - half + 0.5 + d.oz,
+      tx: d.tx,
+      tz: d.tz,
+      y: t.height,
+    };
+  };
+
+  const removeTreeById = (id: number, lumberId: string | null = null, removedAtHours = 0): boolean => {
+    const d = decorById.get(id);
+    if (!d || d.removed || (d.kind !== 'pine' && d.kind !== 'bamboo')) return false;
+    d.removed = true;
+    d.removedByLumberId = lumberId;
+    d.removedAtHours = removedAtHours;
+    rebuildDecor(lastSeason);
+    return true;
+  };
+
+  const regrowOneTreeForLumber = (lumberId: string): boolean => {
+    let oldest: SavedDecorState | null = null;
     for (const d of decorItems) {
-      if (d.id === id && !d.removed) {
-        d.removed = true;
-        rebuildDecor(lastSeason);
-        return true;
+      if (d.removed && d.removedByLumberId === lumberId && (d.kind === 'pine' || d.kind === 'bamboo')) {
+        // 建物が上に建てられていないかチェック
+        const t = map.tiles[d.tz * size + d.tx];
+        if (t.buildingId !== null) continue;
+        if (!oldest || (d.removedAtHours ?? 0) < (oldest.removedAtHours ?? 0)) {
+          oldest = d;
+        }
       }
     }
-    return false;
+    if (!oldest) return false;
+    oldest.removed = false;
+    oldest.removedAtHours = null;
+    oldest.removedByLumberId = null;
+    rebuildDecor(lastSeason);
+    return true;
   };
 
   const getTreeObstaclesNear = (
@@ -814,19 +1120,37 @@ export function createTerrainVisuals(
     for (let z = cz - r; z <= cz + r; z++) {
       for (let x = cx - r; x <= cx + r; x++) {
         if (x < 0 || z < 0 || x >= size || z >= size) continue;
-        const list = treeTileLookup.get(z * size + x);
-        if (!list) continue;
-        for (const d of list) {
-          if (d.removed) continue;
-          const twx = d.tx - half + 0.5 + d.ox;
-          const twz = d.tz - half + 0.5 + d.oz;
-          if (Math.hypot(twx - wx, twz - wz) <= radius) {
-            out.push({ wx: twx, wz: twz });
+        const key = z * size + x;
+        const lists = [treeTileLookup.get(key), rockTileLookup.get(key)];
+        for (const list of lists) {
+          if (!list) continue;
+          for (const d of list) {
+            if (d.removed) continue;
+            const twx = d.tx - half + 0.5 + d.ox;
+            const twz = d.tz - half + 0.5 + d.oz;
+            if (Math.hypot(twx - wx, twz - wz) <= radius) {
+              out.push({ wx: twx, wz: twz });
+            }
           }
         }
       }
     }
     return out;
+  };
+
+  const getDecorStateSnapshot = (): SavedDecorState[] =>
+    decorItems.map((d) => ({ ...d }));
+
+  const restoreDecorState = (saved: SavedDecorState[]) => {
+    decorItems = [];
+    clearLookups();
+    let maxId = 0;
+    for (const d of saved) {
+      if (d.id > maxId) maxId = d.id;
+      registerDecor({ ...d });
+    }
+    nextDecorId = maxId + 1;
+    rebuildDecor(lastSeason);
   };
 
   const setGridVisible = (visible: boolean) => {
@@ -836,6 +1160,8 @@ export function createTerrainVisuals(
   const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
     terrainMat.emissive.copy(skyColor);
     terrainMat.emissiveIntensity = weight * 0.85;
+    roadMat.emissive.copy(skyColor);
+    roadMat.emissiveIntensity = weight * 0.72;
     waterMat.emissive.copy(skyColor);
     waterMat.emissiveIntensity = weight * 1.15;
     horizonWaterMat.emissive.copy(skyColor);
@@ -853,7 +1179,6 @@ export function createTerrainVisuals(
     reedMat.emissiveIntensity = weight * 0.85;
   };
 
-  // 初回ビルド
   rebuildTerrain(initialSeason);
 
   return {
@@ -861,20 +1186,30 @@ export function createTerrainVisuals(
     terrainMesh,
     waterMesh,
     decorGroup,
+    roadGroup,
     borderGroup,
     gridLines,
     rebuildTerrain,
+    rebuildRoads,
     rebuildBorders,
     clearDecorInRect,
     findNearestTree,
+    findNearestRock,
     countTreesInRadius,
+    countRocksInRadius,
+    getDecorById,
     removeTreeById,
+    regrowOneTreeForLumber,
     getTreeObstaclesNear,
+    getDecorStateSnapshot,
+    restoreDecorState,
     setGridVisible,
     setAtmosphereTint,
     dispose: () => {
       terrainMesh.geometry.dispose();
       terrainMat.dispose();
+      roadMesh.geometry.dispose();
+      roadMat.dispose();
       waterMesh.geometry.dispose();
       waterMat.dispose();
       horizonWaterGeo.dispose();

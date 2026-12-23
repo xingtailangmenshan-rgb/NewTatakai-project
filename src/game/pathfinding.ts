@@ -1,0 +1,326 @@
+import { GAME_CONFIG } from './config';
+import type { MapData, TileData } from './types';
+
+/**
+ * 仕様書5：A*経路探索
+ * - 水の上は徒歩不可（橋の上のみ通行可能）
+ * - 道と橋を優先的に選択（コスト割引）
+ * - 建物は回避（目的地または出発地が建物マス・兵舎庭の場合は許可）
+ * - 高低差0.5以下のみ移動可（橋の上は隣接段差1.0まで許容）
+ */
+
+export interface PathNode {
+  tx: number;
+  tz: number;
+  wx: number;
+  wz: number;
+}
+
+export interface FindPathOptions {
+  allowBuildingIds?: Set<string>;
+  maxExpanded?: number;
+}
+
+export interface PathResult {
+  reachable: boolean;
+  path: PathNode[];
+  reason?: string;
+}
+
+export function isTileWalkableBase(t: TileData): boolean {
+  if (t.road === 'bridge') return true;
+  if (t.isRiver || t.biome === 'water') return false;
+  return true;
+}
+
+/** タイルが経路通行可能か判定 */
+export function isTilePassable(
+  t: TileData,
+  allowBuildingIds?: Set<string>
+): boolean {
+  if (!isTileWalkableBase(t)) return false;
+  if (t.buildingId !== null && (!allowBuildingIds || !allowBuildingIds.has(t.buildingId))) {
+    return false;
+  }
+  return true;
+}
+
+/** 2つの隣接タイルが段差・対角抜け的に渡れるか */
+function canStepBetween(from: TileData, to: TileData): boolean {
+  if (from.road === 'bridge' || to.road === 'bridge') {
+    return Math.abs(to.height - from.height) <= 1.25;
+  }
+  return Math.abs(to.height - from.height) <= GAME_CONFIG.map.maxStepForLandRoute + 0.05;
+}
+
+export function findNearestPassableTile(
+  map: MapData,
+  tx: number,
+  tz: number,
+  allowBuildingIds?: Set<string>,
+  maxRadius = 4
+): { x: number; z: number } | null {
+  const size = map.size;
+  const cx = Math.max(0, Math.min(size - 1, tx));
+  const cz = Math.max(0, Math.min(size - 1, tz));
+  if (isTilePassable(map.tiles[cz * size + cx], allowBuildingIds)) {
+    return { x: cx, z: cz };
+  }
+  for (let r = 1; r <= maxRadius; r++) {
+    let best: { x: number; z: number } | null = null;
+    let bestD = Infinity;
+    for (let dz = -r; dz <= r; dz++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+        if (!isTilePassable(map.tiles[nz * size + nx], allowBuildingIds)) continue;
+        const d = dx * dx + dz * dz;
+        if (d < bestD) {
+          bestD = d;
+          best = { x: nx, z: nz };
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+// 事前確保バッファ（GC削減のため高速A*で再利用）
+let _bufSize = 0;
+let _gScore = new Float32Array(0);
+let _fScore = new Float32Array(0);
+let _parent = new Int32Array(0);
+let _stamp = new Uint32Array(0);
+let _closed = new Uint32Array(0);
+let _curStamp = 1;
+
+function ensureBuffers(total: number): void {
+  if (_bufSize < total) {
+    _bufSize = total;
+    _gScore = new Float32Array(total);
+    _fScore = new Float32Array(total);
+    _parent = new Int32Array(total);
+    _stamp = new Uint32Array(total);
+    _closed = new Uint32Array(total);
+  }
+  _curStamp++;
+  if (_curStamp >= 0xfffffff0) {
+    _stamp.fill(0);
+    _closed.fill(0);
+    _curStamp = 1;
+  }
+}
+
+/** 最小ヒープ（openSet） */
+class MinHeap {
+  private nodes: number[] = [];
+  private scores: number[] = [];
+
+  get size(): number {
+    return this.nodes.length;
+  }
+
+  push(node: number, score: number): void {
+    const i = this.nodes.length;
+    this.nodes.push(node);
+    this.scores.push(score);
+    this.siftUp(i);
+  }
+
+  pop(): number {
+    const top = this.nodes[0];
+    const lastNode = this.nodes.pop()!;
+    const lastScore = this.scores.pop()!;
+    if (this.nodes.length > 0) {
+      this.nodes[0] = lastNode;
+      this.scores[0] = lastScore;
+      this.siftDown(0);
+    }
+    return top;
+  }
+
+  private siftUp(i: number): void {
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.scores[p] <= this.scores[i]) break;
+      this.swap(i, p);
+      i = p;
+    }
+  }
+
+  private siftDown(i: number): void {
+    const len = this.nodes.length;
+    while (true) {
+      const l = i * 2 + 1;
+      const r = l + 1;
+      let s = i;
+      if (l < len && this.scores[l] < this.scores[s]) s = l;
+      if (r < len && this.scores[r] < this.scores[s]) s = r;
+      if (s === i) break;
+      this.swap(i, s);
+      i = s;
+    }
+  }
+
+  private swap(a: number, b: number): void {
+    const tn = this.nodes[a];
+    this.nodes[a] = this.nodes[b];
+    this.nodes[b] = tn;
+    const ts = this.scores[a];
+    this.scores[a] = this.scores[b];
+    this.scores[b] = ts;
+  }
+}
+
+const DIRS = [
+  [1, 0, 1.0],
+  [-1, 0, 1.0],
+  [0, 1, 1.0],
+  [0, -1, 1.0],
+  [1, 1, 1.4142],
+  [-1, 1, 1.4142],
+  [1, -1, 1.4142],
+  [-1, -1, 1.4142],
+] as const;
+
+export function findPathWorld(
+  map: MapData,
+  startWx: number,
+  startWz: number,
+  goalWx: number,
+  goalWz: number,
+  options: FindPathOptions = {}
+): PathResult {
+  const size = map.size;
+  const half = size / 2;
+  const rawSx = Math.max(0, Math.min(size - 1, Math.floor(startWx + half)));
+  const rawSz = Math.max(0, Math.min(size - 1, Math.floor(startWz + half)));
+  const rawGx = Math.max(0, Math.min(size - 1, Math.floor(goalWx + half)));
+  const rawGz = Math.max(0, Math.min(size - 1, Math.floor(goalWz + half)));
+
+  const startTile = findNearestPassableTile(map, rawSx, rawSz, options.allowBuildingIds, 4);
+  if (!startTile) {
+    return { reachable: false, path: [], reason: '出発地点が通行不能です。' };
+  }
+  const goalTile = findNearestPassableTile(map, rawGx, rawGz, options.allowBuildingIds, 4);
+  if (!goalTile) {
+    return { reachable: false, path: [], reason: '目的地が水域または建物に塞がれています。' };
+  }
+
+  const startIdx = startTile.z * size + startTile.x;
+  const goalIdx = goalTile.z * size + goalTile.x;
+  if (startIdx === goalIdx) {
+    return {
+      reachable: true,
+      path: [{ tx: goalTile.x, tz: goalTile.z, wx: goalWx, wz: goalWz }],
+    };
+  }
+
+  const total = size * size;
+  ensureBuffers(total);
+  const stamp = _curStamp;
+  const open = new MinHeap();
+  const roadCostMul = GAME_CONFIG.path.roadCostMultiplier;
+  const bridgeCostMul = GAME_CONFIG.path.bridgeCostMultiplier;
+  const maxExpanded = options.maxExpanded ?? GAME_CONFIG.path.maxExpandedNodes;
+
+  _stamp[startIdx] = stamp;
+  _gScore[startIdx] = 0;
+  _parent[startIdx] = -1;
+  const h0 = Math.hypot(goalTile.x - startTile.x, goalTile.z - startTile.z) * roadCostMul;
+  _fScore[startIdx] = h0;
+  open.push(startIdx, h0);
+
+  let expanded = 0;
+  let found = false;
+
+  while (open.size > 0 && expanded < maxExpanded) {
+    const cur = open.pop();
+    if (_closed[cur] === stamp) continue;
+    _closed[cur] = stamp;
+    expanded++;
+
+    if (cur === goalIdx) {
+      found = true;
+      break;
+    }
+
+    const cx = cur % size;
+    const cz = (cur / size) | 0;
+    const curTile = map.tiles[cur];
+    const curG = _gScore[cur];
+
+    for (let d = 0; d < 8; d++) {
+      const dx = DIRS[d][0];
+      const dz = DIRS[d][1];
+      const baseStep = DIRS[d][2];
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+      const nIdx = nz * size + nx;
+      if (_closed[nIdx] === stamp) continue;
+      const nt = map.tiles[nIdx];
+      if (!isTilePassable(nt, options.allowBuildingIds)) continue;
+      if (!canStepBetween(curTile, nt)) continue;
+
+      // 斜め移動の角抜け防止（両脇の少なくとも両方通行可）
+      if (dx !== 0 && dz !== 0) {
+        const s1 = map.tiles[cz * size + nx];
+        const s2 = map.tiles[nz * size + cx];
+        if (!isTilePassable(s1, options.allowBuildingIds) || !isTilePassable(s2, options.allowBuildingIds)) {
+          continue;
+        }
+      }
+
+      const costMul =
+        nt.road === 'road' ? roadCostMul : nt.road === 'bridge' ? bridgeCostMul : 1.0;
+      const slopePenalty = Math.abs(nt.height - curTile.height) * 0.25;
+      const tentativeG = curG + baseStep * costMul + slopePenalty;
+
+      if (_stamp[nIdx] !== stamp || tentativeG < _gScore[nIdx]) {
+        _stamp[nIdx] = stamp;
+        _parent[nIdx] = cur;
+        _gScore[nIdx] = tentativeG;
+        const h = Math.hypot(goalTile.x - nx, goalTile.z - nz) * roadCostMul;
+        const f = tentativeG + h;
+        _fScore[nIdx] = f;
+        open.push(nIdx, f);
+      }
+    }
+  }
+
+  if (!found) {
+    return {
+      reachable: false,
+      path: [],
+      reason: '川や障害物に遮られており、橋がないため到達できません。',
+    };
+  }
+
+  const rev: PathNode[] = [];
+  let p = goalIdx;
+  while (p !== -1 && p !== startIdx) {
+    const px = p % size;
+    const pz = (p / size) | 0;
+    rev.push({
+      tx: px,
+      tz: pz,
+      wx: px - half + 0.5,
+      wz: pz - half + 0.5,
+    });
+    p = _parent[p];
+  }
+  rev.reverse();
+  if (rev.length > 0) {
+    const last = rev[rev.length - 1];
+    // 目的地タイル中心に近い実座標へ寄せる
+    if (last.tx === rawGx && last.tz === rawGz) {
+      last.wx = goalWx;
+      last.wz = goalWz;
+    }
+  }
+  return { reachable: true, path: rev };
+}

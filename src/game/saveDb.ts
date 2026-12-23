@@ -1,0 +1,258 @@
+import { GAME_CONFIG, type BiomeType, type BuildingType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WeaponType, type CitizenStatus } from './config';
+import type { NationState, TrainingItem } from './types';
+
+/**
+ * 仕様書5：IndexedDB セーブ／ロード基盤（手動3枠）
+ * - シード値だけでなく、地形変化・道・橋・建物・回転・木・人・兵士・敵国・資源・日時・速度・視点を丸ごと保存
+ */
+
+export const SAVE_DB_NAME = 'tatakai_saves_db';
+export const SAVE_STORE_NAME = 'slots';
+export const SAVE_SLOT_COUNT = 3;
+
+export interface SavedTileDelta {
+  idx: number;
+  height: number;
+  waterHeight: number;
+  biome: BiomeType;
+  surface: SurfaceType;
+  isRiver: boolean;
+  slope: number;
+  buildable: boolean;
+  buildingId: string | null;
+  nationId: number;
+  road: 'none' | 'road' | 'bridge';
+  roadNationId: number;
+}
+
+export interface SavedDecorState {
+  id: number;
+  tx: number;
+  tz: number;
+  kind: 'pine' | 'bamboo' | 'rock' | 'reed';
+  ox: number;
+  oz: number;
+  scale: number;
+  rot: number;
+  tint: number;
+  removed: boolean;
+  removedAtHours: number | null;
+  removedByLumberId: string | null;
+}
+
+export interface SavedBuilding {
+  id: string;
+  type: BuildingType;
+  nationId: number;
+  originX: number;
+  originZ: number;
+  size: number;
+  rotation: number; // 0, 1, 2, 3 (×90°)
+  baseHeight: number;
+  hp: number;
+  maxHp: number;
+  progressHours: number;
+  totalBuildHours: number;
+  completed: boolean;
+  productionTimerHours: number;
+  storedResource: ResourceKey | null;
+  storedAmount: number;
+  activeTreeId: number | null;
+  activeTreeProgressHours: number;
+  regrowthTimerHours: number;
+}
+
+export interface SavedCitizen {
+  id: string;
+  name: string;
+  nationId: number;
+  job: HumanJob;
+  weaponType: WeaponType;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  weapon: string;
+  armor: string;
+  status: CitizenStatus;
+  destination: string;
+  homeBuildingId: string | null;
+  workBuildingId: string | null;
+  slotIndex: number;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  baseX: number;
+  baseZ: number;
+  targetX: number;
+  targetZ: number;
+  waitTimer: number;
+  phase: number;
+  headYaw: number;
+  headYawTarget: number;
+  isSleepingInside: boolean;
+  isSleepingOutside: boolean;
+  morale: number;
+  skillLv: number;
+  carryingResource: ResourceKey | null;
+  carryingAmount: number;
+  carrySourceId: string | null;
+  carryDestId: string | null;
+  isDeployed: boolean;
+  attackCooldownSec: number;
+  workProgressHours: number;
+  workPhase: 'idle' | 'to_site' | 'working' | 'returning';
+  workTargetId: number | null;
+  workTargetX: number;
+  workTargetZ: number;
+  workCarryResource: ResourceKey | null;
+  workCarryAmount: number;
+  rallyTimerHours: number;
+  rallyBarrackId: string | null;
+  rallySpotX: number;
+  rallySpotZ: number;
+}
+
+export interface SavedGameData {
+  version: string;
+  seed: string;
+  savedAtMs: number;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  totalGameHours: number;
+  realSecondsPerGameHour: number;
+  speedIndex: number;
+  lastNonZeroSpeedIndex: number;
+  resources: ResourceAmount;
+  population: number;
+  popGrowthTimer: number;
+  trainingQueue: TrainingItem[];
+  buildingSeq: number;
+  trainingSeq: number;
+  citizenSeq: number;
+  nations: NationState[];
+  buildings: SavedBuilding[];
+  citizens: SavedCitizen[];
+  tileStates: SavedTileDelta[]; // 地形変化・道・橋・所有・建物参照
+  decorItems: SavedDecorState[]; // 木・岩の完全状態（除去＋再生時刻含む）
+  invasionActive: boolean;
+  invasionTargetIds: string[];
+  invasionDeployCount: number;
+  victory: boolean;
+  camera: {
+    targetX: number;
+    targetY: number;
+    targetZ: number;
+    azimuth: number;
+    frustumSize: number;
+  };
+}
+
+export interface SaveSlotSummary {
+  slotId: number; // 1..3
+  empty: boolean;
+  savedAtMs?: number;
+  seed?: string;
+  version?: string;
+  inGameDate?: string;
+  population?: number;
+  soldiers?: number;
+}
+
+function openSaveDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SAVE_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SAVE_STORE_NAME)) {
+        db.createObjectStore(SAVE_STORE_NAME, { keyPath: 'slotId' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('IndexedDBを開けませんでした。'));
+  });
+}
+
+export async function saveGameToSlot(slotId: number, data: SavedGameData): Promise<void> {
+  const db = await openSaveDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SAVE_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(SAVE_STORE_NAME);
+    const req = store.put({ slotId, data });
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error('保存に失敗しました。'));
+    tx.oncomplete = () => db.close();
+  });
+}
+
+export async function loadGameFromSlot(slotId: number): Promise<SavedGameData | null> {
+  const db = await openSaveDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SAVE_STORE_NAME, 'readonly');
+    const store = tx.objectStore(SAVE_STORE_NAME);
+    const req = store.get(slotId);
+    req.onsuccess = () => {
+      const row = req.result as { slotId: number; data: SavedGameData } | undefined;
+      resolve(row?.data ?? null);
+    };
+    req.onerror = () => reject(req.error ?? new Error('読み込みに失敗しました。'));
+    tx.oncomplete = () => db.close();
+  });
+}
+
+export async function listSaveSlotSummaries(): Promise<SaveSlotSummary[]> {
+  try {
+    const db = await openSaveDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(SAVE_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SAVE_STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as Array<{ slotId: number; data: SavedGameData }>) ?? [];
+        const byId = new Map(rows.map((r) => [r.slotId, r.data]));
+        const list: SaveSlotSummary[] = [];
+        for (let slotId = 1; slotId <= SAVE_SLOT_COUNT; slotId++) {
+          const d = byId.get(slotId);
+          if (!d) {
+            list.push({ slotId, empty: true });
+          } else {
+            list.push({
+              slotId,
+              empty: false,
+              savedAtMs: d.savedAtMs,
+              seed: d.seed,
+              version: d.version ?? GAME_CONFIG.version,
+              inGameDate: `${d.year}年${d.month}月${d.day}日 ${String(d.hour).padStart(2, '0')}:${String(d.minute).padStart(2, '0')}`,
+              population: d.population,
+              soldiers: d.citizens.filter((c) => c.nationId === 0 && c.job === 'soldier').length,
+            });
+          }
+        }
+        resolve(list);
+      };
+      req.onerror = () => reject(req.error ?? new Error('一覧の取得に失敗しました。'));
+      tx.oncomplete = () => db.close();
+    });
+  } catch {
+    return Array.from({ length: SAVE_SLOT_COUNT }, (_, i) => ({
+      slotId: i + 1,
+      empty: true,
+    }));
+  }
+}
+
+export async function deleteSaveSlot(slotId: number): Promise<void> {
+  const db = await openSaveDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SAVE_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(SAVE_STORE_NAME);
+    const req = store.delete(slotId);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error('削除に失敗しました。'));
+    tx.oncomplete = () => db.close();
+  });
+}

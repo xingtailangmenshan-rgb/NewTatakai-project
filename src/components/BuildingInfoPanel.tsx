@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import { Megaphone, X } from 'lucide-react';
 import { GAME_CONFIG, type ResourceKey, type WeaponType } from '../game/config';
 import type { SelectedBuildingSnapshot, TrainingItem } from '../game/types';
 import { SoldierIcon } from './Icons';
@@ -9,9 +9,10 @@ interface BuildingInfoPanelProps {
   soldiers: number;
   maxSoldiers: number;
   food: number;
-  population: number;
+  unemployedCount: number;
   trainingQueue: TrainingItem[];
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
+  onRallyBarracks: (buildingId: string) => void;
   onClose: () => void;
 }
 
@@ -34,9 +35,10 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
   soldiers,
   maxSoldiers,
   food,
-  population,
+  unemployedCount,
   trainingQueue,
   onTrainSoldier,
+  onRallyBarracks,
   onClose,
 }) => {
   const [selectedWeapon, setSelectedWeapon] = useState<WeaponType>('sword');
@@ -46,7 +48,7 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
     building.canTrainSoldiers &&
     soldiers + trainingQueue.length < maxSoldiers &&
     food >= GAME_CONFIG.military.foodCost &&
-    population >= GAME_CONFIG.military.populationCost;
+    unemployedCount >= GAME_CONFIG.military.populationCost;
 
   const wCfg = GAME_CONFIG.weapons[selectedWeapon];
 
@@ -92,24 +94,44 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
           </div>
         </div>
 
-        {/* 貯蔵量（生産建物のみ） */}
+        {/* 貯蔵量・働き手人数（生産建物のみ） */}
         {building.storedCap > 0 && (
           <div className="border border-[#332e25] bg-[#24211c] px-2.5 py-2">
             <div className="flex items-center justify-between">
               <span className="text-[#a89f8e]">貯蔵量</span>
-              <span className="font-bold text-[#f7f1e3] tabular-nums">
+              <span
+                className={`font-bold tabular-nums ${
+                  building.storedAmount >= building.storedCap ? 'text-[#f07c70]' : 'text-[#f7f1e3]'
+                }`}
+              >
                 {building.storedResource ? `${RESOURCE_LABEL[building.storedResource]} ` : ''}
                 {building.storedAmount} / {building.storedCap}
               </span>
             </div>
             <div className="mt-1 h-1.5 w-full bg-[#13110e]">
               <div
-                className="h-full bg-[#d4af6a]"
+                className={`h-full ${
+                  building.storedAmount >= building.storedCap ? 'bg-[#ef4444]' : 'bg-[#d4af6a]'
+                }`}
                 style={{
                   width: `${Math.min(100, (building.storedAmount / building.storedCap) * 100)}%`,
                 }}
               />
             </div>
+
+            {building.maxWorkers > 0 && (
+              <div className="mt-1.5 flex items-center justify-between text-[10px]">
+                <span className="text-[#9e9585]">所属する働き手</span>
+                <span
+                  className={
+                    building.workerCount > 0 ? 'font-bold text-[#f7f1e3]' : 'font-bold text-[#f07c70]'
+                  }
+                >
+                  {building.workerCount} / {building.maxWorkers} 人
+                </span>
+              </div>
+            )}
+
             {building.type === 'lumber' && (
               <div className="mt-1 flex items-center justify-between text-[10px]">
                 <span className="text-[#9e9585]">周囲の木（半径10マス）</span>
@@ -119,6 +141,19 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                   }
                 >
                   {building.nearbyTreesCount}本
+                </span>
+              </div>
+            )}
+
+            {building.type === 'quarry' && (
+              <div className="mt-1 flex items-center justify-between text-[10px]">
+                <span className="text-[#9e9585]">周囲の岩（半径10マス）</span>
+                <span
+                  className={
+                    building.nearbyRocksCount > 0 ? 'font-bold text-[#7fd17c]' : 'font-bold text-[#f07c70]'
+                  }
+                >
+                  {building.nearbyRocksCount}個
                 </span>
               </div>
             )}
@@ -147,12 +182,28 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
           </ul>
         </div>
 
-        {/* 兵舎：武器を選んで兵士を訓練 */}
+        {/* 兵舎：武器を選んで兵士を訓練 ＋ 召集 */}
         {building.canTrainSoldiers && (
           <div className="border-t border-[#342f26] pt-2">
-            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-[#f5cb5c]">
-              <SoldierIcon className="h-4 w-4" />
-              <span>兵の訓練</span>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#f5cb5c]">
+                <SoldierIcon className="h-4 w-4" />
+                <span>兵の訓練</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRallyBarracks(building.id)}
+                disabled={soldiers <= 0}
+                className={`flex cursor-pointer items-center gap-1 border px-2 py-1 text-[10px] font-bold transition-colors ${
+                  building.isRallying
+                    ? 'border-[#eab308] bg-[#4a3b18] text-[#fffaf0]'
+                    : 'border-[#5a4e3d] bg-[#2a2722] text-[#f5cb5c] hover:border-[#d4af6a]'
+                } disabled:cursor-not-allowed disabled:opacity-40`}
+                title="出陣中を除く全兵士を30分間整列させます"
+              >
+                <Megaphone className="h-3 w-3" />
+                <span>{building.isRallying ? '整列中' : '召集'}</span>
+              </button>
             </div>
 
             <div className="grid grid-cols-3 gap-1">
@@ -196,9 +247,9 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
             </dl>
 
             <div className="mt-1.5 text-[10px] text-[#c7beae] tabular-nums">
-              費用：食糧{GAME_CONFIG.military.foodCost} · 人口{GAME_CONFIG.military.populationCost} · HP{GAME_CONFIG.military.soldierHp}
+              費用：食糧{GAME_CONFIG.military.foodCost} · 無職住民{GAME_CONFIG.military.populationCost}人 · HP{GAME_CONFIG.military.soldierHp}
               <br />
-              兵力：{soldiers}/{maxSoldiers}（訓練中：{trainingQueue.length}）
+              兵力：{soldiers}/{maxSoldiers}（無職：{unemployedCount}人 · 訓練中：{trainingQueue.length}）
             </div>
 
             <button

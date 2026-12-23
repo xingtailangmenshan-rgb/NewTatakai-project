@@ -96,9 +96,8 @@ export function isValidCapitalOrigin(
   return maxH - minH <= GAME_CONFIG.map.maxSlopeForCapital + 1e-6;
 }
 
-/** 隣との高低差0.5以内で陸路移動可能か判定（河川は浅瀬で渡れる） */
+/** 隣との高低差0.5以内で陸または橋で到達可能か判定（川は橋で渡れるためマップ生成時は連結扱い） */
 export function isTileWalkableForRoute(t: TileData): boolean {
-  if (t.isFord) return true;
   if (t.isRiver) return true;
   return t.biome !== 'water';
 }
@@ -423,7 +422,6 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   }
 
   const isRiverMask = new Uint8Array(total);
-  const isFordMask = new Uint8Array(total);
   const rivers: Array<Array<{ x: number; z: number }>> = [];
   const rng = createRng(seed ^ 0x51a7c3);
 
@@ -443,8 +441,10 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     let curH = height[cz * MAP_SIZE + cx];
     let lastDx = 0;
     let lastDz = 0;
+    const meanderPhase = rng() * Math.PI * 2;
+    const meanderFreq = 0.22 + rng() * 0.14;
 
-    for (let step = 0; step < 150; step++) {
+    for (let step = 0; step < 160; step++) {
       const cIdx = cz * MAP_SIZE + cx;
       path.push({ x: cx, z: cz });
       visited[cIdx] = 1;
@@ -455,6 +455,10 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       let bestX = -1;
       let bestZ = -1;
       let bestScore = Infinity;
+
+      const meanderBias = Math.sin(step * meanderFreq + meanderPhase);
+      const perpX = -lastDz;
+      const perpZ = lastDx;
 
       const dirs = [
         [1, 0],
@@ -469,10 +473,12 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         const nIdx = nz * MAP_SIZE + nx;
         if (visited[nIdx]) continue;
         const nh = height[nIdx];
-        const ridgeBonus = sampleRiverRidge(nx, nz) * 0.45;
-        const momentum = dx === lastDx && dz === lastDz ? -0.2 : 0;
-        const jitter = (rng() - 0.5) * 0.28;
-        const score = nh - ridgeBonus + momentum + jitter;
+        const ridgeBonus = sampleRiverRidge(nx, nz) * 0.42;
+        const momentum = dx === lastDx && dz === lastDz ? -0.08 : 0;
+        // 蛇行バイアス：周期的に左右へ揺らして自然な曲流にする
+        const swing = (dx * perpX + dz * perpZ) * meanderBias * -0.58;
+        const jitter = (rng() - 0.5) * 0.34;
+        const score = nh - ridgeBonus + momentum + swing + jitter;
         if (score < bestScore) {
           bestScore = score;
           bestX = nx;
@@ -491,18 +497,42 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
 
     if (path.length >= cfg.riverMinLength) {
       rivers.push(path);
+      const startH = Math.max(SEA_LEVEL + 0.5, height[path[0].z * MAP_SIZE + path[0].x]);
       let prevLevel = height[path[0].z * MAP_SIZE + path[0].x];
       for (let i = 0; i < path.length; i++) {
         const pt = path[i];
         const pIdx = pt.z * MAP_SIZE + pt.x;
         const level = Math.min(prevLevel, Math.max(SEA_LEVEL, height[pIdx]));
-        const strength = 0.4 + (i / path.length) * 0.6;
+        const progress = i / Math.max(1, path.length - 1);
+        // 標高が低いほど川幅を広く（上流1マス、中流2マス、下流最大3マス）
+        const elevFactor = 1 - Math.min(1, Math.max(0, (level - SEA_LEVEL) / Math.max(0.5, startH - SEA_LEVEL)));
+        const widthScore = progress * 0.55 + elevFactor * 0.55;
+        const width = widthScore >= 0.72 ? 3 : widthScore >= 0.38 ? 2 : 1;
+        const strength = 0.4 + progress * 0.6;
         carveChannel(pt.x, pt.z, strength, level);
-        prevLevel = level;
-        // 陸路が渡れる浅瀬（フォード）を一定間隔に設ける
-        if (i > 3 && i < path.length - 2 && i % 6 === 0) {
-          isFordMask[pIdx] = 1;
+
+        if (width >= 2) {
+          const prevPt = path[Math.max(0, i - 1)];
+          const nextPt = path[Math.min(path.length - 1, i + 1)];
+          const tx = nextPt.x - prevPt.x;
+          const tz = nextPt.z - prevPt.z;
+          // 進行方向に直交する軸で拡幅
+          const ox = Math.abs(tx) >= Math.abs(tz) ? 0 : 1;
+          const oz = Math.abs(tx) >= Math.abs(tz) ? 1 : 0;
+          const side1x = pt.x + ox;
+          const side1z = pt.z + oz;
+          if (inBounds(side1x, side1z, MAP_SIZE)) {
+            carveChannel(side1x, side1z, strength * 0.9, level);
+          }
+          if (width >= 3) {
+            const side2x = pt.x - ox;
+            const side2z = pt.z - oz;
+            if (inBounds(side2x, side2z, MAP_SIZE)) {
+              carveChannel(side2x, side2z, strength * 0.85, level);
+            }
+          }
         }
+        prevLevel = level;
       }
     }
   }
@@ -640,7 +670,6 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       const m = moistField[idx];
       const p = plainsField[idx];
       const isRiver = isRiverMask[idx] === 1;
-      const isFord = isFordMask[idx] === 1;
 
       let biome: BiomeType;
       let surface: SurfaceType;
@@ -684,11 +713,13 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         biome,
         surface,
         isRiver,
-        isFord,
+        isFord: false, // 仕様書5：浅瀬の徒歩渡河を廃止
         moisture: m,
         buildingId: null,
         nationId: -1,
         hasDecor: false,
+        road: 'none',
+        roadNationId: -1,
       };
     }
   }
@@ -864,24 +895,33 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
         buildingId: null,
         nationId: -1,
         hasDecor: false,
+        road: 'none',
+        roadNationId: -1,
       };
     }
   }
 
-  // 斜めの河川を掘削
+  // 蛇行し、下流に向かって幅が広がる河川（1〜3マス）を掘削
   const river: Array<{ x: number; z: number }> = [];
   for (let i = 24; i <= 84; i++) {
+    const progress = (i - 24) / 60;
     const rx = i;
-    const rz = Math.round(i + Math.sin(i * 0.14) * 4);
+    const rz = Math.round(i + Math.sin(i * 0.2) * 6.5);
+    const width = progress > 0.68 ? 3 : progress > 0.34 ? 2 : 1;
+    for (let w = 0; w < width; w++) {
+      const wz = rz + (w === 0 ? 0 : w === 1 ? 1 : -1);
+      if (inBounds(rx, wz, MAP_SIZE)) {
+        const t = tiles[wz * MAP_SIZE + rx];
+        t.isRiver = true;
+        t.isFord = false;
+        t.biome = 'water';
+        t.surface = 'water';
+        t.buildable = false;
+        t.height = Math.max(cfg.seaLevel, Math.min(t.height, 1.5));
+        t.waterHeight = t.height + 0.12;
+      }
+    }
     if (inBounds(rx, rz, MAP_SIZE)) {
-      const t = tiles[rz * MAP_SIZE + rx];
-      t.isRiver = true;
-      t.isFord = i % 6 === 0;
-      t.biome = 'water';
-      t.surface = 'water';
-      t.buildable = false;
-      t.height = Math.max(cfg.seaLevel, Math.min(t.height, 1.5));
-      t.waterHeight = t.height + 0.12;
       river.push({ x: rx, z: rz });
     }
   }

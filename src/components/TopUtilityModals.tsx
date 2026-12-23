@@ -1,9 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { Compass, Home, Menu, RotateCcw, Settings, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Check,
+  Compass,
+  Copy,
+  FolderOpen,
+  HelpCircle,
+  Home,
+  Menu,
+  RotateCcw,
+  Save,
+  Settings,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type { SavedGameData } from '../game/saveDb';
+import { HelpModal } from './HelpModal';
+import { SaveLoadModal } from './SaveLoadModal';
 
-export type UtilityModalKind = 'settings' | 'menu' | null;
+export type UtilityModalKind = 'settings' | 'menu' | 'save' | 'load' | 'help' | null;
 
 interface TopUtilityControlsProps {
+  seed?: string;
   muted: boolean;
   realSecondsPerGameHour: number;
   isPlaying: boolean;
@@ -13,6 +31,8 @@ interface TopUtilityControlsProps {
   onResetCamera: () => void;
   onFocusCapital?: () => void;
   onReturnTitle?: () => void;
+  onExportSave?: () => SavedGameData | null;
+  onImportSave?: (data: SavedGameData) => void;
 }
 
 const SPEED_OPTIONS = [
@@ -22,6 +42,7 @@ const SPEED_OPTIONS = [
 ];
 
 export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
+  seed = '',
   muted,
   realSecondsPerGameHour,
   isPlaying,
@@ -31,11 +52,14 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
   onResetCamera,
   onFocusCapital,
   onReturnTitle,
+  onExportSave,
+  onImportSave,
 }) => {
   const [openModal, setOpenModal] = useState<UtilityModalKind>(null);
+  const [copiedSeed, setCopiedSeed] = useState(false);
 
   useEffect(() => {
-    if (!openModal) return;
+    if (!openModal || openModal === 'save' || openModal === 'load' || openModal === 'help') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenModal(null);
@@ -44,6 +68,17 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [openModal]);
+
+  const handleCopySeed = async () => {
+    if (!seed) return;
+    try {
+      await navigator.clipboard.writeText(seed);
+      setCopiedSeed(true);
+      window.setTimeout(() => setCopiedSeed(false), 1600);
+    } catch {
+      // クリップボードが使えない環境では無視
+    }
+  };
 
   return (
     <>
@@ -57,6 +92,22 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
             className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a342b] bg-[#26231e] text-[#e5dcc9] transition-colors hover:border-[#d4af6a] hover:text-white"
           >
             <Home className="h-4 w-4" />
+          </button>
+        )}
+        {/* 歯車アイコンのすぐ左：セーブ画面を直接開くアイコン */}
+        {isPlaying && onExportSave && (
+          <button
+            type="button"
+            onClick={() => setOpenModal((prev) => (prev === 'save' ? null : 'save'))}
+            title="セーブ"
+            aria-label="セーブ"
+            className={`flex h-8 w-8 cursor-pointer items-center justify-center border transition-colors ${
+              openModal === 'save'
+                ? 'border-[#d4af6a] bg-[#362f1f] text-[#fffaf0]'
+                : 'border-[#3a342b] bg-[#26231e]/95 text-[#e5dcc9] hover:border-[#d4af6a] hover:text-white'
+            }`}
+          >
+            <Save className="h-4 w-4" />
           </button>
         )}
         <button
@@ -87,7 +138,28 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
         </button>
       </div>
 
-      {openModal !== null && (
+      {openModal === 'save' && onExportSave && onImportSave && (
+        <SaveLoadModal
+          mode="save"
+          onClose={() => setOpenModal(null)}
+          onExportSave={onExportSave}
+          onImportSave={onImportSave}
+        />
+      )}
+
+      {openModal === 'load' && onImportSave && (
+        <SaveLoadModal
+          mode="load"
+          onClose={() => setOpenModal(null)}
+          onImportSave={onImportSave}
+        />
+      )}
+
+      {openModal === 'help' && (
+        <HelpModal onClose={() => setOpenModal(null)} />
+      )}
+
+      {(openModal === 'settings' || openModal === 'menu') && (
         <div
           className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4"
           onClick={() => setOpenModal(null)}
@@ -189,28 +261,67 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 p-4">
-                <div className="border border-[#353027] bg-[#24211c] p-3">
-                  <div className="text-xs font-bold text-[#d4af6a]">操作ガイド</div>
-                  <dl className="mt-2 flex flex-col gap-1.5 text-[11px]">
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#a89f8e]">選択・建築指定</dt>
-                      <dd className="text-right font-medium text-[#f3efe6]">左クリック / 1本指タップ</dd>
+              <div className="flex flex-col gap-2.5 p-4">
+                {/* 現在のシード値確認 */}
+                {isPlaying && seed && (
+                  <div className="flex items-center justify-between gap-2 border border-[#353027] bg-[#24211c] px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold text-[#a89f8e]">現在のシード値</div>
+                      <div className="truncate font-mono text-xs font-bold tracking-wider text-[#f5cb5c]">
+                        {seed}
+                      </div>
                     </div>
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#a89f8e]">画面移動</dt>
-                      <dd className="text-right font-medium text-[#f3efe6]">WASD・右ドラッグ / 1〜2本指移動</dd>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#a89f8e]">拡大・縮小</dt>
-                      <dd className="text-right font-medium text-[#f3efe6]">ホイール / 2本指ピンチ</dd>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#a89f8e]">視点回転</dt>
-                      <dd className="text-right font-medium text-[#f3efe6]">Q・Eキー / 2本指ひねり</dd>
-                    </div>
-                  </dl>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySeed()}
+                      title="シード値をコピー"
+                      className="flex h-8 shrink-0 cursor-pointer items-center gap-1 border border-[#4a4134] bg-[#1a1815] px-2 text-[10px] font-bold text-[#e5dcc9] hover:border-[#d4af6a]"
+                    >
+                      {copiedSeed ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-[#7fd17c]" />
+                          <span>済</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>コピー</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {isPlaying && onExportSave && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenModal('save')}
+                    className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
+                  >
+                    <Save className="h-4 w-4 text-[#d4af6a]" />
+                    <span>セーブ</span>
+                  </button>
+                )}
+
+                {isPlaying && onImportSave && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenModal('load')}
+                    className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
+                  >
+                    <FolderOpen className="h-4 w-4 text-[#d4af6a]" />
+                    <span>ロード</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setOpenModal('help')}
+                  className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
+                >
+                  <HelpCircle className="h-4 w-4 text-[#d4af6a]" />
+                  <span>ヘルプ</span>
+                </button>
 
                 {isPlaying && hasCapital && onFocusCapital && (
                   <button

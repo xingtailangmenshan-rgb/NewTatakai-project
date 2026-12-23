@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCw,
   Swords,
   Trash2,
   Users,
@@ -23,6 +24,7 @@ import {
   type ResourceKey,
   type WeaponType,
 } from '../game/config';
+import type { SavedGameData } from '../game/saveDb';
 import type { CitizenSnapshot, GameSnapshot } from '../game/types';
 import { BuildingInfoPanel } from './BuildingInfoPanel';
 import {
@@ -43,10 +45,12 @@ interface GameHUDProps {
   onSetSpeed: (idx: number) => void;
   onTogglePause: () => void;
   onSelectBuild: (type: BuildingType | null) => void;
+  onRotateBuild: () => void;
   onConfirmPlacement: () => void;
   onNudgePlacement: (dir: 'up' | 'down' | 'left' | 'right') => void;
   onAdjustJob: (job: AssignableJob, delta: number) => void;
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
+  onRallyBarracks: (buildingId: string) => void;
   onSetInvasionPlanning: (enabled: boolean) => void;
   onToggleInvasionTarget: (buildingId: string) => void;
   onReorderInvasionTargets: (fromIdx: number, toIdx: number) => void;
@@ -61,6 +65,8 @@ interface GameHUDProps {
   onCloseCitizen: () => void;
   onCloseBuilding: () => void;
   onReturnTitle: () => void;
+  onExportSave: () => SavedGameData | null;
+  onImportSave: (data: SavedGameData) => void;
 }
 
 function formatBuildTime(hours: number): string {
@@ -97,6 +103,8 @@ const RESOURCE_META: Array<{ key: ResourceKey; label: string; Icon: React.FC<{ c
   { key: 'stone', label: '石', Icon: StoneIcon },
 ];
 
+const ROTATION_LABELS = ['南向き', '東向き', '北向き', '西向き'];
+
 function getStatusTextClass(status: CitizenStatus): string {
   switch (status) {
     case '勤務中':
@@ -113,6 +121,8 @@ function getStatusTextClass(status: CitizenStatus): string {
       return 'text-[#67e8f9]';
     case '進軍中':
       return 'text-[#fb7185]';
+    case '召集整列':
+      return 'text-[#fcd34d]';
   }
 }
 
@@ -228,10 +238,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSetSpeed,
   onTogglePause,
   onSelectBuild,
+  onRotateBuild,
   onConfirmPlacement,
   onNudgePlacement,
   onAdjustJob,
   onTrainSoldier,
+  onRallyBarracks,
   onSetInvasionPlanning,
   onToggleInvasionTarget,
   onReorderInvasionTargets,
@@ -246,9 +258,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCloseCitizen,
   onCloseBuilding,
   onReturnTitle,
+  onExportSave,
+  onImportSave,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+
+  // 建築アイコン 0.5秒長押し説明ポップアップ
+  const [inspectedBuildType, setInspectedBuildType] = useState<BuildingType | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearLongPress();
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'build') {
+      clearLongPress();
+      setInspectedBuildType(null);
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -264,71 +301,50 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     setActiveTab((prev) => (prev === tab ? null : tab));
   };
 
+  const handleBuildPointerDown = (bType: BuildingType) => {
+    clearLongPress();
+    longPressTriggeredRef.current = false;
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      setInspectedBuildType(bType);
+    }, 500);
+  };
+
+  const handleBuildPointerUpOrLeave = () => {
+    clearLongPress();
+  };
+
+  const handleBuildClick = (bType: BuildingType, locked: boolean) => {
+    if (locked) return;
+    if (longPressTriggeredRef.current) {
+      // 長押し直後のクリックで一覧が閉じてしまわないようにする
+      longPressTriggeredRef.current = false;
+      return;
+    }
+    const next = snap.activeBuildType === bType ? null : bType;
+    onSelectBuild(next);
+    // 仕様書5：建物を選ぶと建築一覧は自動で閉じる
+    if (next !== null) {
+      setInspectedBuildType(null);
+      setActiveTab(null);
+    }
+  };
+
   const activePlacement = snap.lockedPlacement ?? snap.hoverPlacement;
   const speedText = snap.isPaused ? '停止' : `${snap.speedMultiplier}×`;
   const dayRatio = (snap.hour + snap.minute / 60) / 24;
   const clockDeg = dayRatio * 360;
 
+  const isRoadMode = snap.activeBuildType === 'road' || snap.activeBuildType === 'bridge';
+  const activeBuildCfg = snap.activeBuildType ? GAME_CONFIG.buildings[snap.activeBuildType] : null;
+  const canConfirmPlacement = isRoadMode
+    ? Boolean(snap.roadBatch && snap.roadBatch.validCount > 0 && snap.roadBatch.canAfford)
+    : Boolean(snap.lockedPlacement && snap.lockedPlacement.valid);
+
+  const inspectedCfg = inspectedBuildType ? GAME_CONFIG.buildings[inspectedBuildType] : null;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between">
-      {/* === 3D空間に追従するラベル（建設中・ダメージHP・侵略目標・国名） === */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        {snap.floatingLabels.map((lb) => {
-          if (lb.kind === 'building') {
-            return (
-              <div
-                key={lb.id}
-                className="absolute -translate-x-1/2 -translate-y-full border border-[#d4af6a]/70 bg-[#1a1815]/90 px-2 py-0.5 text-[11px] font-bold text-[#f7f1e3] shadow-md"
-                style={{ left: `${lb.x}px`, top: `${lb.y}px` }}
-              >
-                <div className="whitespace-nowrap tabular-nums">{lb.text}</div>
-                <div className="mt-0.5 h-1 w-full bg-[#38332c]">
-                  <div className="h-full bg-[#eab308]" style={{ width: `${Math.round(lb.progress * 100)}%` }} />
-                </div>
-              </div>
-            );
-          }
-          if (lb.kind === 'hp') {
-            return (
-              <div
-                key={lb.id}
-                className="absolute -translate-x-1/2 -translate-y-full bg-[#1a1815]/88 px-1.5 py-0.5"
-                style={{ left: `${lb.x}px`, top: `${lb.y}px` }}
-              >
-                <div className="h-1.5 w-14 bg-[#2e2922]">
-                  <div className="h-full bg-[#eab308]" style={{ width: `${Math.round(lb.progress * 100)}%` }} />
-                </div>
-              </div>
-            );
-          }
-          if (lb.kind === 'target') {
-            return (
-              <div
-                key={lb.id}
-                className="absolute -translate-x-1/2 -translate-y-full whitespace-nowrap border border-[#fca5a5] bg-[#991b1b]/95 px-2 py-0.5 text-[11px] font-bold text-white shadow-md"
-                style={{ left: `${lb.x}px`, top: `${lb.y}px` }}
-              >
-                {lb.text}
-              </div>
-            );
-          }
-          return (
-            <div
-              key={lb.id}
-              className="absolute -translate-x-1/2 -translate-y-full whitespace-nowrap px-2 py-0.5 text-xs font-bold tracking-wider text-white"
-              style={{
-                left: `${lb.x}px`,
-                top: `${lb.y}px`,
-                backgroundColor: 'rgba(20, 18, 16, 0.82)',
-                borderBottom: `2px solid ${lb.color ?? '#facc15'}`,
-              }}
-            >
-              {lb.text}
-            </div>
-          );
-        })}
-      </div>
-
       {/* === 上部バー === */}
       <header className="pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 px-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]">
         <div className="flex min-w-0 items-center gap-3 overflow-x-auto">
@@ -458,6 +474,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         <TopUtilityControls
+          seed={snap.seed}
           muted={snap.muted}
           realSecondsPerGameHour={snap.realSecondsPerGameHour}
           isPlaying
@@ -467,6 +484,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onResetCamera={onResetCamera}
           onFocusCapital={onFocusCapital}
           onReturnTitle={onReturnTitle}
+          onExportSave={onExportSave}
+          onImportSave={onImportSave}
         />
       </header>
 
@@ -480,9 +499,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           soldiers={snap.soldiers}
           maxSoldiers={snap.maxSoldiers}
           food={snap.resources.food}
-          population={snap.population}
+          unemployedCount={snap.unemployedCount}
           trainingQueue={snap.trainingQueue}
           onTrainSoldier={onTrainSoldier}
+          onRallyBarracks={onRallyBarracks}
           onClose={onCloseBuilding}
         />
       )}
@@ -495,26 +515,61 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
-        {snap.activeBuildType && (
-          <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 border border-[#594f40] bg-[#1b1916]/96 px-4 py-2 text-xs text-[#f3efe6] shadow-lg">
-            <span className="font-bold text-[#f5cb5c]">
-              {GAME_CONFIG.buildings[snap.activeBuildType].name}
-            </span>
-            {activePlacement && !activePlacement.valid && activePlacement.reason ? (
+        {snap.activeBuildType && activeBuildCfg && (
+          <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2 border border-[#594f40] bg-[#1b1916]/96 px-3.5 py-2 text-xs text-[#f3efe6] shadow-lg">
+            <span className="font-bold text-[#f5cb5c]">{activeBuildCfg.name}</span>
+
+            {isRoadMode ? (
+              snap.roadBatch && snap.roadBatch.count > 0 ? (
+                <span className="font-bold tabular-nums">
+                  <span className="text-[#88df84]">仮置き {snap.roadBatch.validCount}マス</span>
+                  <span className="mx-1.5 text-[#7a7162]">·</span>
+                  <span className={snap.roadBatch.canAfford ? 'text-[#f5cb5c]' : 'text-[#ff8b80]'}>
+                    木{snap.roadBatch.totalCostWood}
+                  </span>
+                  {snap.roadBatch.invalidReason && (
+                    <span className="ml-2 text-[#ff8b80]">（{snap.roadBatch.invalidReason}）</span>
+                  )}
+                </span>
+              ) : activePlacement && !activePlacement.valid && activePlacement.reason ? (
+                <span className="font-bold text-[#ff8b80]">
+                  不可：{activePlacement.reason}
+                </span>
+              ) : (
+                <span className="text-[#c5bcab]">
+                  {snap.activeBuildType === 'bridge'
+                    ? '水上をドラッグ／タップして連続仮置き'
+                    : '陸上をドラッグ／タップして連続仮置き'}
+                </span>
+              )
+            ) : activePlacement && !activePlacement.valid && activePlacement.reason ? (
               <span className="font-bold text-[#ff8b80]">
                 不可：{activePlacement.reason}
               </span>
             ) : activePlacement && activePlacement.valid ? (
               <span className="font-bold text-[#88df84]">
                 {snap.lockedPlacement
-                  ? '仮置き中（矢印キーで1マス移動・「決定」で建設）'
+                  ? '仮置き中（矢印で移動・Rで回転・「決定」で建設）'
                   : '建設可能（左クリックで仮置き）'}
               </span>
             ) : (
               <span className="text-[#c5bcab]">マスをクリックして仮置き</span>
             )}
 
-            {snap.lockedPlacement && (
+            {/* 回転ボタン（出入口90度回転対応建物） */}
+            {activeBuildCfg.rotatable && (
+              <button
+                type="button"
+                onClick={onRotateBuild}
+                title="Rキーで90度回転"
+                className="flex h-7 cursor-pointer items-center gap-1 border border-[#5a4e3d] bg-[#2a2722] px-2 text-xs font-bold text-[#f5cb5c] hover:border-[#d4af6a]"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>回転 ({ROTATION_LABELS[snap.buildRotation % 4]})</span>
+              </button>
+            )}
+
+            {!isRoadMode && snap.lockedPlacement && (
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
@@ -554,7 +609,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               onClick={onConfirmPlacement}
-              disabled={!snap.lockedPlacement || !snap.lockedPlacement.valid}
+              disabled={!canConfirmPlacement}
               className="cursor-pointer bg-[#2d7a46] px-3 py-1 text-xs font-bold text-white hover:bg-[#358f52] disabled:cursor-not-allowed disabled:opacity-40"
             >
               決定
@@ -600,20 +655,68 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* === 下部エリア（展開パネル＋5アイコンドック） === */}
       <div className="mt-auto flex flex-col items-center">
+        {/* 建築アイコン 0.5秒長押しで上側に表示される説明・効果カード */}
+        {activeTab === 'build' && inspectedCfg && (
+          <div className="ui-panel pointer-events-auto mb-1.5 w-[min(440px,92vw)] border border-[#d4af6a] bg-[#1a1713]/97 px-3.5 py-2.5 text-[#f3efe6] shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BuildingGlyph type={inspectedCfg.type} className="h-7 w-7 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold text-[#f5cb5c]">{inspectedCfg.name}</div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[#c7beae] tabular-nums">
+                    <span>{inspectedCfg.size}×{inspectedCfg.size}マス</span>
+                    <span>·</span>
+                    <span>木{inspectedCfg.cost.wood ?? 0}</span>
+                    <span>·</span>
+                    <span>{formatBuildTime(inspectedCfg.buildHours)}</span>
+                    {inspectedCfg.maxHp > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>HP{inspectedCfg.maxHp}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedBuildType(null)}
+                aria-label="説明を閉じる"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center text-[#b4aa98] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-[#e8e0cf]">
+              {inspectedCfg.description}
+            </p>
+            <p className="mt-1 text-[10px] font-bold text-[#88df84]">
+              効果：{inspectedCfg.effectText}
+            </p>
+          </div>
+        )}
+
         {activeTab !== null && (
           <section className="ui-panel pointer-events-auto mb-2 w-[min(920px,95vw)] border border-[#494135] bg-[#1d1b17]/95 text-[#f3efe6] shadow-[0_-8px_28px_rgba(0,0,0,0.45)]">
             <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2">
-              <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
-                {activeTab === 'build'
-                  ? '建築'
-                  : activeTab === 'jobs'
-                  ? '職業の割り振り'
-                  : activeTab === 'military'
-                  ? '軍事行動（侵略）'
-                  : activeTab === 'research'
-                  ? '研究'
-                  : 'レポート'}
-              </h2>
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
+                  {activeTab === 'build'
+                    ? '建築'
+                    : activeTab === 'jobs'
+                    ? '職業の割り振り'
+                    : activeTab === 'military'
+                    ? '軍事行動（侵略）'
+                    : activeTab === 'research'
+                    ? '研究'
+                    : 'レポート'}
+                </h2>
+                {activeTab === 'build' && (
+                  <span className="text-[10px] text-[#a9a08f]">
+                    アイコンを0.5秒長押しで説明・効果を表示
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveTab(null)}
@@ -624,9 +727,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
 
-            {/* 1. 建築パネル */}
+            {/* 1. 建築パネル（横スクロール・上アイコン／下名前・0.5秒長押し説明） */}
             {activeTab === 'build' && (
-              <div className="game-scroll grid max-h-[260px] grid-cols-1 gap-2 overflow-y-auto p-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="game-scroll flex flex-nowrap items-stretch gap-2 overflow-x-auto px-3 py-2.5">
                 {GAME_CONFIG.buildingOrder.map((bType) => {
                   const cfg = GAME_CONFIG.buildings[bType];
                   if (cfg.unique && snap.hasCapital) return null;
@@ -635,43 +738,42 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   const woodCost = cfg.cost.wood ?? 0;
                   const canAfford = snap.resources.wood >= woodCost;
                   const selected = snap.activeBuildType === bType;
+                  const inspected = inspectedBuildType === bType;
 
                   return (
                     <button
                       key={bType}
                       type="button"
                       disabled={locked}
-                      onClick={() => onSelectBuild(selected ? null : bType)}
-                      className={`flex cursor-pointer items-start gap-3 border p-2.5 text-left transition-colors ${
-                        selected
+                      onPointerDown={() => handleBuildPointerDown(bType)}
+                      onPointerUp={handleBuildPointerUpOrLeave}
+                      onPointerLeave={handleBuildPointerUpOrLeave}
+                      onPointerCancel={handleBuildPointerUpOrLeave}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setInspectedBuildType(bType);
+                      }}
+                      onClick={() => handleBuildClick(bType, locked)}
+                      className={`flex w-[86px] shrink-0 cursor-pointer select-none flex-col items-center justify-between gap-1.5 border px-2 py-2.5 text-center transition-colors ${
+                        selected || inspected
                           ? 'border-[#eab308] bg-[#362f1f]'
                           : 'border-[#383228] bg-[#26231e] hover:border-[#8f7a53] hover:bg-[#2f2b24]'
                       } disabled:cursor-not-allowed disabled:opacity-40`}
                     >
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center border border-[#3d372c] bg-[#191714]">
+                      <div className="flex h-11 w-11 items-center justify-center border border-[#3d372c] bg-[#191714]">
                         <BuildingGlyph type={bType} className="h-8 w-8" />
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="truncate text-xs font-bold text-[#f7f1e3]">
-                            {cfg.name}
-                          </span>
-                          <span className="shrink-0 text-[10px] text-[#b4aa98] tabular-nums">
-                            {cfg.size}×{cfg.size}
-                          </span>
+                      <div className="w-full">
+                        <div className="truncate text-[11px] font-bold text-[#f7f1e3]">
+                          {cfg.shortName}
                         </div>
-                        <div className="mt-1 flex items-center gap-2 text-[11px] tabular-nums">
-                          <span className={canAfford ? 'text-[#e3c898]' : 'text-[#f07c70]'}>
-                            {woodCost > 0 ? `木${woodCost}` : '無料'}
-                          </span>
-                          <span className="text-[#696052]">·</span>
-                          <span className="text-[#c7beae]">{formatBuildTime(cfg.buildHours)}</span>
-                          <span className="text-[#696052]">·</span>
-                          <span className="text-[#d4af6a]">HP{cfg.maxHp}</span>
+                        <div
+                          className={`mt-0.5 text-[10px] tabular-nums ${
+                            canAfford ? 'text-[#d8be90]' : 'text-[#f07c70]'
+                          }`}
+                        >
+                          木{woodCost}
                         </div>
-                        <p className="mt-1 text-[10px] leading-snug text-[#a9a08f]">
-                          {cfg.effectText}
-                        </p>
                       </div>
                     </button>
                   );
@@ -731,12 +833,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   })}
                 </div>
                 <p className="mt-2.5 text-[11px] text-[#a9a08f]">
-                  ※ 農場・伐採所・石切屋の生産物は建物に貯まります（上限60）。荷運びが宮廷か倉庫へ運ぶと資源量に反映されます。
+                  ※ 農場・伐採所・石切場は働き手が現地で30分作業して持ち帰った分が建物に貯まります（上限60）。荷運びが宮廷か倉庫へ運ぶと資源量に反映されます。
                 </p>
               </div>
             )}
 
-            {/* 3. 軍事行動パネル（侵略専用・訓練は兵舎パネルへ移動） */}
+            {/* 3. 軍事行動パネル */}
             {activeTab === 'military' && (
               <div className="game-scroll max-h-[290px] overflow-y-auto p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#342f26] pb-3">
@@ -745,7 +847,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       敵の宮廷 残り {snap.enemyCapitalsRemaining} / 4
                     </div>
                     <div className="mt-0.5 text-[11px] text-[#b4aa98]">
-                      待機兵：{snap.invasion.availableSoldiers}人 · 出陣中：{snap.invasion.deployedSoldiers}人（兵の訓練は「兵舎」をクリック）
+                      待機兵：{snap.invasion.availableSoldiers}人 · 出陣中：{snap.invasion.deployedSoldiers}人（訓練・召集は「兵舎」をクリック）
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -772,7 +874,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </div>
                 </div>
 
-                {/* ターゲット一覧（ドラッグ&ドロップ＋上下ボタンで順番並べ替え） */}
                 <div className="mt-3">
                   <div className="mb-1.5 text-xs font-bold text-[#d4af6a]">
                     破壊する順番（ドラッグして並べ替え可能）
@@ -847,7 +948,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   )}
                 </div>
 
-                {/* 兵数・出陣・撤退 */}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[#342f26] pt-3">
                   <div className="flex items-center gap-2 text-xs">
                     <span className="font-bold text-[#e5dcc9]">出す兵の数</span>
@@ -1021,7 +1121,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </footer>
 
         <div className="pointer-events-none fixed right-3 bottom-3 hidden text-[10px] font-medium text-[#f3efe6]/80 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] lg:block">
-          移動 WASD・右ドラッグ ／ 回転 Q・E ／ 拡縮 ホイール ／ 速度 Space・1-5
+          移動 WASD・右ドラッグ ／ 回転 Q・E ／ 建物回転 R ／ 拡縮 ホイール ／ 速度 Space・1-5
         </div>
       </div>
 
