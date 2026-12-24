@@ -517,6 +517,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onReturnTitle={onReturnTitle}
           onExportSave={onExportSave}
           onImportSave={onImportSave}
+          aiCallHistory={snap.aiCallHistory}
+          lastAiCallStatus={snap.lastAiCallStatus}
+          aiCallInFlight={snap.aiCallInFlight}
+          nationColorMap={Object.fromEntries(snap.nationReports.map((nr) => [nr.id, nr.borderColor]))}
         />
       </header>
 
@@ -1209,8 +1213,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                           <th className="px-2.5 py-1.5 text-right font-bold">兵力</th>
                           {showNationDebug && (
                             <>
+                              <th className="px-2.5 py-1.5 font-bold">個性</th>
                               <th className="px-2.5 py-1.5 text-right font-bold">資源（金/食/木/石）</th>
                               <th className="px-2.5 py-1.5 font-bold">直近の行動</th>
+                              <th className="px-2.5 py-1.5 font-bold">AI理由</th>
                             </>
                           )}
                         </tr>
@@ -1247,12 +1253,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                             </td>
                             {showNationDebug && (
                               <>
+                                <td className="whitespace-nowrap px-2.5 py-1.5 text-[#d4af6a]">
+                                  {nr.isPlayer ? '—' : nr.personality ?? '—'}
+                                </td>
                                 <td className="whitespace-nowrap px-2.5 py-1.5 text-right tabular-nums text-[#cfc7b8]">
                                   {nr.resources.gold}/{nr.resources.food}/{nr.resources.wood}/
                                   {nr.resources.stone}
                                 </td>
-                                <td className="max-w-[180px] truncate px-2.5 py-1.5 text-[#a9c7e8]">
+                                <td className="max-w-[140px] truncate px-2.5 py-1.5 text-[#a9c7e8]">
                                   {nr.lastActionText || '—'}
+                                </td>
+                                <td
+                                  className="max-w-[200px] truncate px-2.5 py-1.5 text-[#d6cebf]"
+                                  title={nr.aiReason ?? ''}
+                                >
+                                  {nr.isPlayer ? '—' : nr.aiReason || '—'}
                                 </td>
                               </>
                             )}

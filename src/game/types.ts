@@ -86,6 +86,13 @@ export interface NationState {
   invasionTargetIds?: string[];
   attackFormation?: FormationType;
   defenseFormation?: FormationType;
+  // 敵国AI（Gemini 3.5 Flash Lite 計画＆個性）
+  personality?: AiPersonality;
+  aiStrategySummary?: string;
+  aiPlannedAction?: AiPlannedAction;
+  aiPlannedTargetNationId?: number | null;
+  aiReason?: string;
+  lastRallyDay?: number;
 }
 
 export interface ImmigrantQueueItem {
@@ -298,6 +305,10 @@ export interface GameSnapshot {
     soldiers: number;
     resources: ResourceAmount;
     lastActionText: string;
+    personality?: AiPersonality;
+    aiStrategySummary?: string;
+    aiPlannedActionLabel?: string;
+    aiReason?: string;
   }>;
   nations: NationState[];
   floatingLabels: FloatingLabel[];
@@ -305,6 +316,70 @@ export interface GameSnapshot {
   muted: boolean;
   inspectionOverlayVisible: boolean;
   rescueLogs: RescueLogEntry[];
+  aiCallHistory: AiCallHistoryEntry[];
+  lastAiCallStatus: LastAiCallStatus | null;
+  aiCallInFlight: boolean;
+}
+
+export type AiPersonality = '内政重視' | '好戦的' | '防備寄り' | '機会主義';
+
+export type AiPlannedAction =
+  | 'build_farm'
+  | 'build_lumber'
+  | 'build_quarry'
+  | 'build_warehouse'
+  | 'build_barracks'
+  | 'build_house'
+  | 'build_bridge'
+  | 'train_soldier'
+  | 'rally'
+  | 'launch_invasion'
+  | 'idle';
+
+export type AiCallReason =
+  | '定期更新'
+  | '開戦・侵攻'
+  | '国滅亡'
+  | '兵力急増'
+  | '重要建物破壊';
+
+export type AiCallResultStatus = 'success' | 'partial' | 'failed';
+
+export interface AiNationPlan {
+  nationId: number;
+  nationName: string;
+  personality: AiPersonality;
+  strategySummary: string;
+  plannedAction: AiPlannedAction;
+  plannedActionLabel: string;
+  invasionTargetNationId: number | null;
+  reason: string;
+  validationNote?: string;
+}
+
+export interface AiCallHistoryEntry {
+  id: number;
+  realTimestampMs: number;
+  inGameDateText: string;
+  dayIndex: number;
+  reason: AiCallReason;
+  detailText?: string;
+  status: AiCallResultStatus;
+  usedFallback: boolean;
+  modelName: string;
+  errorMessage?: string;
+  invalidCount: number;
+  plans: AiNationPlan[];
+}
+
+export interface LastAiCallStatus {
+  realTimestampMs: number;
+  inGameDateText: string;
+  reason: AiCallReason;
+  status: AiCallResultStatus;
+  usedFallback: boolean;
+  modelName: string;
+  errorMessage?: string;
 }
 
 export interface RescueLogEntry {

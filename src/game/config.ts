@@ -374,6 +374,12 @@ export const GAME_CONFIG = {
   },
 
   ai: {
+    model: 'gemini-3.5-flash-lite',
+    planIntervalDays: 3, // ゲーム内3日ごとに全敵国まとめて計画更新
+    eventCooldownMs: 60_000, // 臨時呼び出しは現実1分以上あける
+    historyMaxEntries: 50, // 直近50件の呼び出し履歴を保持・保存
+    playerSoldierSpikeDelta: 5, // プレイヤー兵力が前回比+5以上で急増イベント
+    rallyCooldownHours: 24, // AI召集の最短間隔（ゲーム内1日）
     actionIntervalHours: 1.0, // ゲーム内1時間ごとに1つ判断・実行
     initialSoldierTarget: 5, // 兵の目標数は5人から
     soldierTargetPerDay: 1, // ゲーム内1日ごとに+1人
@@ -384,6 +390,29 @@ export const GAME_CONFIG = {
     invasionCooldownDays: 2, // 出陣後、次の出陣まで2日あける
     bridgeMaxSpan: 6, // 道がつながらない場合に架ける橋の最大幅
     battleAdvantageRatio: 0.9, // 決戦時にAIが自軍有利とみなす比率
+    personalities: ['内政重視', '好戦的', '防備寄り', '機会主義'] as const,
+    personalityModifiers: {
+      内政重視: { soldierBonus: -1, garrisonKeep: 4, attackChance: 0.18, peaceBonusDays: 1 },
+      好戦的: { soldierBonus: 2, garrisonKeep: 2, attackChance: 0.45, peaceBonusDays: 0 },
+      防備寄り: { soldierBonus: 0, garrisonKeep: 4, attackChance: 0.15, peaceBonusDays: 1 },
+      機会主義: { soldierBonus: 1, garrisonKeep: 3, attackChance: 0.35, peaceBonusDays: 0 },
+    } as Record<
+      '内政重視' | '好戦的' | '防備寄り' | '機会主義',
+      { soldierBonus: number; garrisonKeep: number; attackChance: number; peaceBonusDays: number }
+    >,
+    actionLabels: {
+      build_farm: '農場を建設',
+      build_lumber: '伐採所を建設',
+      build_quarry: '石切場を建設',
+      build_warehouse: '倉庫を建設',
+      build_barracks: '兵舎を建設',
+      build_house: '民家を建設',
+      build_bridge: '橋を架設',
+      train_soldier: '兵士を訓練',
+      rally: '兵を召集整列',
+      launch_invasion: '侵攻を準備・出陣',
+      idle: '資源を貯蓄・様子見',
+    } as Record<string, string>,
   },
 
   // === 国カラー ===

@@ -1,5 +1,5 @@
 import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WeaponType, type CitizenStatus } from './config';
-import type { ImmigrantQueueItem, NationState, TrainingItem } from './types';
+import type { AiCallHistoryEntry, ImmigrantQueueItem, NationState, TrainingItem } from './types';
 
 /**
  * 仕様書5：IndexedDB セーブ／ロード基盤（手動3枠）
@@ -151,6 +151,10 @@ export interface SavedGameData {
   invasionDeployCount: number;
   victory: boolean;
   defeat?: boolean;
+  aiCallHistory?: AiCallHistoryEntry[];
+  aiCallSeq?: number;
+  lastAiPlanDay?: number;
+  lastAiPlayerSoldiersSnapshot?: number;
   camera: {
     targetX: number;
     targetY: number;

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bot,
   Check,
   Compass,
   Copy,
@@ -16,10 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import type { SavedGameData } from '../game/saveDb';
+import type { AiCallHistoryEntry, LastAiCallStatus } from '../game/types';
+import { AiHistoryModal } from './AiHistoryModal';
 import { HelpModal } from './HelpModal';
 import { SaveLoadModal } from './SaveLoadModal';
 
-export type UtilityModalKind = 'settings' | 'menu' | 'save' | 'load' | 'help' | null;
+export type UtilityModalKind = 'settings' | 'menu' | 'save' | 'load' | 'help' | 'aiHistory' | null;
 
 interface TopUtilityControlsProps {
   seed?: string;
@@ -36,6 +39,10 @@ interface TopUtilityControlsProps {
   onReturnTitle?: () => void;
   onExportSave?: () => SavedGameData | null;
   onImportSave?: (data: SavedGameData) => void;
+  aiCallHistory?: AiCallHistoryEntry[];
+  lastAiCallStatus?: LastAiCallStatus | null;
+  aiCallInFlight?: boolean;
+  nationColorMap?: Record<number, string>;
 }
 
 const SPEED_OPTIONS = [
@@ -59,12 +66,16 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
   onReturnTitle,
   onExportSave,
   onImportSave,
+  aiCallHistory = [],
+  lastAiCallStatus = null,
+  aiCallInFlight = false,
+  nationColorMap = {},
 }) => {
   const [openModal, setOpenModal] = useState<UtilityModalKind>(null);
   const [copiedSeed, setCopiedSeed] = useState(false);
 
   useEffect(() => {
-    if (!openModal || openModal === 'save' || openModal === 'load' || openModal === 'help') return;
+    if (!openModal || openModal === 'save' || openModal === 'load' || openModal === 'help' || openModal === 'aiHistory') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenModal(null);
@@ -178,6 +189,16 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
 
       {openModal === 'help' && (
         <HelpModal onClose={() => setOpenModal(null)} />
+      )}
+
+      {openModal === 'aiHistory' && (
+        <AiHistoryModal
+          history={aiCallHistory}
+          lastStatus={lastAiCallStatus}
+          inFlight={aiCallInFlight}
+          nationColorMap={nationColorMap}
+          onClose={() => setOpenModal(null)}
+        />
       )}
 
       {(openModal === 'settings' || openModal === 'menu') && (
@@ -332,6 +353,42 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                   >
                     <FolderOpen className="h-4 w-4 text-[#d4af6a]" />
                     <span>ロード</span>
+                  </button>
+                )}
+
+                {isPlaying && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenModal('aiHistory')}
+                    className="mc-btn flex h-10 w-full cursor-pointer items-center justify-between gap-2 px-3 text-xs font-bold text-[#f3efe6]"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Bot className="h-4 w-4 text-[#d4af6a]" />
+                      <span>呼び出し履歴</span>
+                    </span>
+                    <span
+                      className={`text-[10px] ${
+                        aiCallInFlight
+                          ? 'text-[#f5cb5c]'
+                          : lastAiCallStatus?.status === 'success'
+                            ? 'text-[#8be388]'
+                            : lastAiCallStatus?.status === 'partial'
+                              ? 'text-[#f7cc6f]'
+                              : lastAiCallStatus?.status === 'failed'
+                                ? 'text-[#f5978e]'
+                                : 'text-[#a89f8e]'
+                      }`}
+                    >
+                      {aiCallInFlight
+                        ? '更新中…'
+                        : lastAiCallStatus?.status === 'success'
+                          ? `成功 (${aiCallHistory.length})`
+                          : lastAiCallStatus?.status === 'partial'
+                            ? `一部無効 (${aiCallHistory.length})`
+                            : lastAiCallStatus?.status === 'failed'
+                              ? `失敗 (${aiCallHistory.length})`
+                              : `${aiCallHistory.length}件`}
+                    </span>
                   </button>
                 )}
 
