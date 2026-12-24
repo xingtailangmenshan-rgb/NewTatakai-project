@@ -3247,6 +3247,14 @@ export class GameEngine {
     };
   }
 
+  private getBuildingApproachTarget(b: BuildingInstance): { wx: number; wz: number } {
+    if (this.map) {
+      const ent = getBuildingEntranceWorld(b, this.map.size);
+      return { wx: ent.outsideWx, wz: ent.outsideWz };
+    }
+    return this.getBuildingWorldCenter(b);
+  }
+
   /** 建物の回転（0..3 × 90°）に応じた明示的な出入口のワールド座標（仕様書9） */
   private getBuildingDoorWorld(b: BuildingInstance): { wx: number; wz: number; dirX: number; dirZ: number } {
     if (this.map) {
@@ -6079,7 +6087,7 @@ export class GameEngine {
                   (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry' || b.type === 'warehouse')
               ) ?? tCap
             : tCap;
-        const pc = this.getBuildingWorldCenter(preferred);
+        const pc = this.getBuildingApproachTarget(preferred);
         targetType = 'building';
         targetId = preferred.id;
         targetLabel = `${tNat.name}の${GAME_CONFIG.buildings[preferred.type].name}`;
@@ -6149,7 +6157,7 @@ export class GameEngine {
                   (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry' || b.type === 'warehouse')
               ) ?? tCap
             : tCap;
-        const pc = this.getBuildingWorldCenter(preferred);
+        const pc = this.getBuildingApproachTarget(preferred);
         sq.targetType = 'building';
         sq.targetId = preferred.id;
         sq.targetLabel = `${tNat.name}の${GAME_CONFIG.buildings[preferred.type].name}`;
@@ -7125,7 +7133,7 @@ export class GameEngine {
                 : defaultEnemyId;
             const targetBld = this.pickTargetBuildingForOrder(tgtEnemyId, sr.order, typeof sr.target === 'string' ? sr.target : undefined);
             const targetPos = targetBld
-              ? this.getBuildingWorldCenter(targetBld)
+              ? this.getBuildingApproachTarget(targetBld)
               : { wx: 0, wz: 0 };
             const formation =
               typeof sr.formation === 'string' && FORMATION_JP_TO_TYPE[sr.formation]
@@ -8682,7 +8690,7 @@ export class GameEngine {
         if (c.plunderAmount > 0 && c.plunderResource) {
           const ownCap = this.scratchCapByNation.get(c.nationId) ?? null;
           if (ownCap) {
-            const cc = this.getBuildingWorldCenter(ownCap);
+            const cc = this.getBuildingApproachTarget(ownCap);
             const mv = this.moveActorAlongRoute(
               c,
               cc.wx,
@@ -8837,7 +8845,7 @@ export class GameEngine {
           if (sqOrder === 'feint' && mySquad && nearestEnemy && nearestEnemyDist <= GAME_CONFIG.ai.feintDisengageRadius) {
             const ownCap = this.scratchCapByNation.get(c.nationId);
             if (ownCap) {
-              const cc = this.getBuildingWorldCenter(ownCap);
+              const cc = this.getBuildingApproachTarget(ownCap);
               mySquad.order = 'retreat';
               mySquad.targetType = 'point';
               mySquad.targetWx = cc.wx;
