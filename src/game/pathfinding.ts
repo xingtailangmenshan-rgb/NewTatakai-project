@@ -19,6 +19,7 @@ export interface PathNode {
 export interface FindPathOptions {
   allowBuildingIds?: Set<string>;
   canEnterBuildingTile?: (buildingId: string, tx: number, tz: number) => boolean;
+  canCrossTileEdge?: (fromTx: number, fromTz: number, toTx: number, toTz: number) => boolean;
   isTileBlocked?: (tx: number, tz: number) => boolean;
   /** 迂回不能時の突破探索用：通って壊す敵国建物に高いコストを返す */
   getBreachCost?: (buildingId: string, tx: number, tz: number) => number | null;
@@ -316,8 +317,13 @@ export function findPathWorld(
       )
         continue;
       if (!canStepBetween(curTile, nt)) continue;
+      if (dx === 0 || dz === 0) {
+        if (options.canCrossTileEdge && !options.canCrossTileEdge(cx, cz, nx, nz)) {
+          continue;
+        }
+      }
 
-      // 斜め移動の角抜け防止（両隣とも通行可能かつ段差条件を満たす時だけ斜め移動可）
+      // 斜め移動の角抜け防止（両隣とも通行可能かつ段差条件・辺通過条件を満たす時だけ斜め移動可）
       if (dx !== 0 && dz !== 0) {
         const s1 = map.tiles[cz * size + nx];
         const s2 = map.tiles[nz * size + cx];
@@ -326,6 +332,15 @@ export function findPathWorld(
           !isTilePassable(s2, options.allowBuildingIds, options.canEnterBuildingTile, options.isTileBlocked, options.getBreachCost) ||
           !canStepBetween(curTile, s1) ||
           !canStepBetween(curTile, s2)
+        ) {
+          continue;
+        }
+        if (
+          options.canCrossTileEdge &&
+          (!options.canCrossTileEdge(cx, cz, nx, cz) ||
+            !options.canCrossTileEdge(nx, cz, nx, nz) ||
+            !options.canCrossTileEdge(cx, cz, cx, nz) ||
+            !options.canCrossTileEdge(cx, nz, nx, nz))
         ) {
           continue;
         }

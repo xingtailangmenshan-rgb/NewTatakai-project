@@ -17,6 +17,7 @@ import {
 } from './config';
 import {
   buildingLocalToWorld,
+  canCrossBuildingTileEdge,
   castVisionRayDistance,
   computeExteriorReachableMask,
   findNearestExteriorTile,
@@ -25,6 +26,8 @@ import {
   getBuildingCargoPointsLocal,
   getBuildingEntrancePointLocal,
   getBuildingEntranceWorld,
+  getBuildingPointFloorHeight,
+  getBuildingQueueCandidatesWorld,
   getBuildingStaffPointsLocal,
   getBuildingSubcellSamples,
   getBuildingWorldSpan,
@@ -237,6 +240,7 @@ interface CitizenActor {
   stuckAnchorX: number;
   stuckAnchorZ: number;
   stuckElapsedHours: number;
+  stuckRetryCount: number;
   avoidSign: number;
   // 決戦・個別AI用（仕様書7）
   battleRole: 'none' | 'attacker' | 'defender';
@@ -333,6 +337,7 @@ export class GameEngine {
   private citizens: CitizenActor[] = [];
   private rescueLogs: RescueLogEntry[] = [];
   private rescueLogSeq = 1;
+  private stuckRelocateCount = 0;
   private periodicRescueTimerHours = 0;
   private aiCallHistory: AiCallHistoryEntry[] = [];
   private aiCallSeq = 1;
@@ -1943,6 +1948,7 @@ export class GameEngine {
         stuckAnchorX: sc.x,
         stuckAnchorZ: sc.z,
         stuckElapsedHours: 0,
+        stuckRetryCount: 0,
         avoidSign: sc.slotIndex % 2 === 0 ? 1 : -1,
         battleRole: 'none',
         combatTargetId: null,
@@ -1969,8 +1975,9 @@ export class GameEngine {
       this.citizens.push(actor);
     }
 
-    // ロード直後にも入れない場所・閉じ込められた人を外へ自動転送
+    // ロード直後にも入れない場所・閉じ込められた人を外へ自動転送し、全建物の点の到達検証を実施
     this.rescueTrappedCitizens();
+    this.validateAllBuildingsPointsReachable('ロード時');
 
     // 視点（角度・拡大率・位置）を完全復元
     this.camTarget.set(data.camera.targetX, data.camera.targetY, data.camera.targetZ);
@@ -2118,6 +2125,9 @@ export class GameEngine {
     if (this.visionConeMesh) this.visionConeMesh.visible = false;
     this.popAnimations.clear();
     this.rescueLogs = [];
+    this.stuckRelocateCount = 0;
+    this.pointOccupancy.clear();
+    this.pointQueueLists.clear();
     this.periodicRescueTimerHours = 0;
     this.aiCallHistory = [];
     this.aiCallSeq = 1;
@@ -2791,6 +2801,9 @@ export class GameEngine {
     this.buildingByIdMap.set(instance.id, instance);
 
     this.rescueTrappedCitizens();
+    if (instance.completed) {
+      this.validateBuildingPointsReachable(instance, '完成時');
+    }
     for (const c of this.citizens) {
       this.clearCitizenRoute(c);
     }
@@ -2926,6 +2939,7 @@ export class GameEngine {
       this.recomputeOfficeTerritories();
     }
     this.syncCitizenHomesAndJobs();
+    this.releasePointsForBuilding(b.id);
     for (const c of this.citizens) {
       this.clearCitizenRoute(c);
     }
@@ -3376,14 +3390,16 @@ export class GameEngine {
     }
   }
 
-  /** 仕様書12：1点同時1人ルールの占有取得・待機列座標計算 */
+  /** 仕様書12：1点同時1人ルールの占有取得・待機列座標計算（出入り口や通路をふさがない待機候補を優先） */
   private tryAcquirePointOrQueue(
     pointKey: string,
     actorId: string,
     pointWx: number,
     pointWz: number,
     queueDirX = 0,
-    queueDirZ = 1
+    queueDirZ = 1,
+    queueCandidates?: Array<{ wx: number; wz: number }>,
+    allowBuildingIds?: Set<string>
   ): { granted: boolean; targetWx: number; targetWz: number; queueIndex: number } {
     const cur = this.pointOccupancy.get(pointKey);
     const stale = cur && this.simClockSec - cur.lastSeenSec > 2.5;
@@ -3406,14 +3422,42 @@ export class GameEngine {
       q.push(actorId);
       idx = q.length - 1;
     }
+    if (queueCandidates && queueCandidates.length > 0) {
+      const valid = queueCandidates.filter((cand) =>
+        this.isWalkableWorldPos(cand.wx, cand.wz, allowBuildingIds, true)
+      );
+      const pool = valid.length > 0 ? valid : queueCandidates;
+      const base = pool[idx % pool.length];
+      const ring = Math.floor(idx / pool.length);
+      const qLen = Math.hypot(queueDirX, queueDirZ) || 1;
+      const tx = base.wx + (ring > 0 ? (queueDirX / qLen) * 0.55 * ring : 0);
+      const tz = base.wz + (ring > 0 ? (queueDirZ / qLen) * 0.55 * ring : 0);
+      if (this.isWalkableWorldPos(tx, tz, allowBuildingIds, true)) {
+        return { granted: false, targetWx: tx, targetWz: tz, queueIndex: idx + 1 };
+      }
+      return { granted: false, targetWx: base.wx, targetWz: base.wz, queueIndex: idx + 1 };
+    }
     const spacing = 0.65 * (idx + 1);
     const qLen = Math.hypot(queueDirX, queueDirZ) || 1;
+    const rawWx = pointWx + (queueDirX / qLen) * spacing;
+    const rawWz = pointWz + (queueDirZ / qLen) * spacing;
+    if (this.isWalkableWorldPos(rawWx, rawWz, allowBuildingIds, true)) {
+      return { granted: false, targetWx: rawWx, targetWz: rawWz, queueIndex: idx + 1 };
+    }
+    const adj = this.findWalkableAdjacentSpot(pointWx, pointWz, true);
     return {
       granted: false,
-      targetWx: pointWx + (queueDirX / qLen) * spacing,
-      targetWz: pointWz + (queueDirZ / qLen) * spacing,
+      targetWx: adj.wx,
+      targetWz: adj.wz,
       queueIndex: idx + 1,
     };
+  }
+
+  private refreshPointOccupancy(pointKey: string, actorId: string): void {
+    const cur = this.pointOccupancy.get(pointKey);
+    if (!cur || cur.actorId === actorId) {
+      this.pointOccupancy.set(pointKey, { actorId, lastSeenSec: this.simClockSec });
+    }
   }
 
   private releaseActorPoints(actorId: string): void {
@@ -3423,6 +3467,20 @@ export class GameEngine {
     this.pointQueueLists.forEach((q) => {
       const idx = q.indexOf(actorId);
       if (idx >= 0) q.splice(idx, 1);
+    });
+  }
+
+  private releasePointsForBuilding(buildingId: string): void {
+    const matchKey = (k: string) =>
+      k === `cargo_${buildingId}` ||
+      k === `ent_${buildingId}` ||
+      k.startsWith(`staff_${buildingId}_`) ||
+      k.startsWith(`stall_buy_${buildingId}_`);
+    this.pointOccupancy.forEach((_v, k) => {
+      if (matchKey(k)) this.pointOccupancy.delete(k);
+    });
+    this.pointQueueLists.forEach((_q, k) => {
+      if (matchKey(k)) this.pointQueueLists.delete(k);
     });
   }
 
@@ -3461,6 +3519,8 @@ export class GameEngine {
     }
 
     // 2. 建物の3×3サブセル通行不可(#)・青色（職員/整列）・緑色（出入り口/荷物/作業）
+    const greenBoxH = 0.12;
+    const staffBoxH = 0.14;
     for (const b of this.buildings) {
       const samples = getBuildingSubcellSamples(b, size);
       for (const s of samples) {
@@ -3470,34 +3530,55 @@ export class GameEngine {
       }
       if (!b.completed) continue;
 
-      // 緑色：出入り口（建物内部）
+      // 緑色：出入り口（建物内部：床上面の高さに合わせる）
       const entLocal = getBuildingEntrancePointLocal(b);
       if (entLocal) {
         const entWp = buildingLocalToWorld(b, entLocal.mx, entLocal.mz, size);
-        const h = this.getGroundHeightAtWorld(entWp.wx, entWp.wz, b.baseHeight);
-        greenSpotCoords.push({ wx: entWp.wx, wy: h + 0.16, wz: entWp.wz });
+        const floorH = getBuildingPointFloorHeight(b.type, entLocal.mx, entLocal.mz);
+        const groundY = Math.max(b.baseHeight, this.getGroundHeightAtWorld(entWp.wx, entWp.wz, b.baseHeight));
+        greenSpotCoords.push({
+          wx: entWp.wx,
+          wy: groundY + floorH + greenBoxH * 0.5 + 0.02,
+          wz: entWp.wz,
+        });
       }
 
-      // 緑色：荷物位置（全資源取扱建物）
+      // 緑色：荷物位置（全資源取扱建物：床上面の高さに合わせる）
       for (const cp of getBuildingCargoPointsLocal(b)) {
         const wp = buildingLocalToWorld(b, cp.mx, cp.mz, size);
-        const h = this.getGroundHeightAtWorld(wp.wx, wp.wz, b.baseHeight);
-        greenSpotCoords.push({ wx: wp.wx, wy: h + 0.18, wz: wp.wz });
+        const floorH = getBuildingPointFloorHeight(b.type, cp.mx, cp.mz);
+        const groundY = Math.max(b.baseHeight, this.getGroundHeightAtWorld(wp.wx, wp.wz, b.baseHeight));
+        greenSpotCoords.push({
+          wx: wp.wx,
+          wy: groundY + floorH + greenBoxH * 0.5 + 0.02,
+          wz: wp.wz,
+        });
       }
 
       // 緑色：農場の作業地点
       if (b.type === 'farm') {
         for (const sp of getFarmFieldLocalSpots()) {
           const wp = buildingLocalToWorld(b, sp.mx, sp.mz, size);
-          greenSpotCoords.push({ wx: wp.wx, wy: b.baseHeight + 0.14, wz: wp.wz });
+          const floorH = getBuildingPointFloorHeight('farm', sp.mx, sp.mz);
+          const groundY = Math.max(b.baseHeight, this.getGroundHeightAtWorld(wp.wx, wp.wz, b.baseHeight));
+          greenSpotCoords.push({
+            wx: wp.wx,
+            wy: groundY + floorH + greenBoxH * 0.5 + 0.02,
+            wz: wp.wz,
+          });
         }
       }
 
-      // 青色：職員位置・整列位置（兵舎の整列位置・市場の商人の位置）
+      // 青色：職員位置・整列位置（兵舎の整列位置・市場の商人の位置：床上面の高さに合わせる）
       for (const sp of getBuildingStaffPointsLocal(b)) {
         const wp = buildingLocalToWorld(b, sp.mx, sp.mz, size);
-        const h = this.getGroundHeightAtWorld(wp.wx, wp.wz, b.baseHeight);
-        staffSpotCoords.push({ wx: wp.wx, wy: h + 0.2, wz: wp.wz });
+        const floorH = getBuildingPointFloorHeight(b.type, sp.mx, sp.mz);
+        const groundY = Math.max(b.baseHeight, this.getGroundHeightAtWorld(wp.wx, wp.wz, b.baseHeight));
+        staffSpotCoords.push({
+          wx: wp.wx,
+          wy: groundY + floorH + staffBoxH * 0.5 + 0.02,
+          wz: wp.wz,
+        });
       }
     }
 
@@ -3514,7 +3595,9 @@ export class GameEngine {
       boxW: number,
       boxH: number,
       colorHex: number,
-      opacity: number
+      opacity: number,
+      alwaysOnTop = false,
+      order = 6
     ) => {
       if (pts.length === 0) return;
       const geo = new THREE.BoxGeometry(boxW, boxH, boxW);
@@ -3523,6 +3606,7 @@ export class GameEngine {
         transparent: true,
         opacity,
         depthWrite: false,
+        depthTest: !alwaysOnTop,
       });
       const im = new THREE.InstancedMesh(geo, mat, pts.length);
       const dummy = new THREE.Object3D();
@@ -3532,14 +3616,14 @@ export class GameEngine {
         im.setMatrixAt(idx, dummy.matrix);
       });
       im.instanceMatrix.needsUpdate = true;
-      im.renderOrder = 6;
+      im.renderOrder = order;
       this.inspectionGroup.add(im);
     };
 
-    addInstancedBoxes(blockedTileCoords, 0.86, 0.04, 0xef4444, 0.42);
-    addInstancedBoxes(subBlockedCoords, 0.27, 0.06, 0xdc2626, 0.56);
-    addInstancedBoxes(staffSpotCoords, 0.26, 0.14, 0x3b82f6, 0.9);
-    addInstancedBoxes(greenSpotCoords, 0.24, 0.12, 0x10b981, 0.85);
+    addInstancedBoxes(blockedTileCoords, 0.86, 0.04, 0xef4444, 0.42, false, 5);
+    addInstancedBoxes(subBlockedCoords, 0.27, 0.06, 0xdc2626, 0.56, false, 6);
+    addInstancedBoxes(staffSpotCoords, 0.26, staffBoxH, 0x3b82f6, 0.94, true, 10);
+    addInstancedBoxes(greenSpotCoords, 0.24, greenBoxH, 0x10b981, 0.92, true, 11);
 
     // 3. 住民のA*進行ルート線
     const routeVerts: number[] = [];
@@ -3564,9 +3648,11 @@ export class GameEngine {
         color: 0xfacc15,
         transparent: true,
         opacity: 0.9,
+        depthWrite: false,
+        depthTest: false,
       });
       const lines = new THREE.LineSegments(lineGeo, lineMat);
-      lines.renderOrder = 7;
+      lines.renderOrder = 12;
       this.inspectionGroup.add(lines);
     }
   }
@@ -3619,6 +3705,30 @@ export class GameEngine {
     return true;
   }
 
+  private isOutsideBuildingWalkablePos(
+    wx: number,
+    wz: number,
+    allowCarrierRoad = false,
+    actorNationId?: number
+  ): boolean {
+    if (!this.map) return false;
+    if (!this.isWalkableWorldPos(wx, wz, undefined, allowCarrierRoad, actorNationId)) return false;
+    const half = this.map.size / 2;
+    const tx = Math.floor(wx + half);
+    const tz = Math.floor(wz + half);
+    if (tx < 0 || tz < 0 || tx >= this.map.size || tz >= this.map.size) return false;
+    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+    if (!t.buildingId) return true;
+    const b = this.buildingByIdMap.get(t.buildingId);
+    if (!b) return false;
+    return (
+      b.type === 'road' ||
+      b.type === 'bridge' ||
+      b.type === 'gate_small' ||
+      b.type === 'gate_large'
+    );
+  }
+
   private findWalkableAdjacentSpot(
     wx: number,
     wz: number,
@@ -3635,6 +3745,134 @@ export class GameEngine {
       }
     }
     return { wx, wz: wz + 0.64 };
+  }
+
+  private canCrossCitizenTileEdge(
+    tx0: number,
+    tz0: number,
+    tx1: number,
+    tz1: number,
+    actorNationId: number | undefined,
+    allowBuildingIds?: Set<string>
+  ): boolean {
+    if (!this.map) return true;
+    const size = this.map.size;
+    const t0 = this.map.tiles[getTileIndex(tx0, tz0, size)];
+    const t1 = this.map.tiles[getTileIndex(tx1, tz1, size)];
+    const b0 = t0.buildingId ? this.buildingByIdMap.get(t0.buildingId) ?? null : null;
+    const b1 = t1.buildingId ? this.buildingByIdMap.get(t1.buildingId) ?? null : null;
+    if (!b0 && !b1) return true;
+    const isPassThrough = (b: BuildingInstance | null) =>
+      !b ||
+      b.type === 'road' ||
+      b.type === 'bridge' ||
+      b.type === 'gate_small' ||
+      b.type === 'gate_large';
+    if (b0 && !isPassThrough(b0) && !(allowBuildingIds && allowBuildingIds.has(b0.id))) return false;
+    if (b1 && !isPassThrough(b1) && !(allowBuildingIds && allowBuildingIds.has(b1.id))) return false;
+    return canCrossBuildingTileEdge(b0, b1, tx0, tz0, tx1, tz1, size, {
+      actorNationId,
+      isOwnerAtWar: this.isOwnerAtWar,
+    });
+  }
+
+  private validateBuildingPointsReachable(b: BuildingInstance, phaseLabel: string): boolean {
+    if (!this.map || !b.completed) return true;
+    if (
+      b.type === 'road' ||
+      b.type === 'bridge' ||
+      b.type === 'wall' ||
+      b.type === 'gate_small' ||
+      b.type === 'gate_large'
+    ) {
+      return true;
+    }
+    const size = this.map.size;
+    const entLocal = getBuildingEntrancePointLocal(b);
+    const entW = getBuildingEntranceWorld(b, size);
+    const pointsToCheck: Array<{ label: string; mx: number; mz: number }> = [];
+    if (entLocal) pointsToCheck.push({ label: '出入り口', mx: entLocal.mx, mz: entLocal.mz });
+    for (const cp of getBuildingCargoPointsLocal(b)) {
+      pointsToCheck.push({ label: '荷物位置', mx: cp.mx, mz: cp.mz });
+    }
+    if (b.type === 'farm') {
+      getFarmFieldLocalSpots().forEach((sp, i) =>
+        pointsToCheck.push({ label: `農作業${i + 1}`, mx: sp.mx, mz: sp.mz })
+      );
+    }
+    getBuildingStaffPointsLocal(b).forEach((sp, i) =>
+      pointsToCheck.push({ label: `職員位置${i + 1}`, mx: sp.mx, mz: sp.mz })
+    );
+    if (b.type === 'market') {
+      getMarketBuyerPointsLocal().forEach((bp, i) =>
+        pointsToCheck.push({ label: `買物位置${i + 1}`, mx: bp.mx, mz: bp.mz })
+      );
+    }
+
+    const allowIds = new Set([b.id]);
+    const ctx = { actorNationId: b.nationId, isOwnerAtWar: this.isOwnerAtWar };
+    const failedLabels: string[] = [];
+
+    for (const pt of pointsToCheck) {
+      const wp = buildingLocalToWorld(b, pt.mx, pt.mz, size);
+      if (!isBuildingWorldPosWalkable(b, wp.wx, wp.wz, size, ctx)) {
+        failedLabels.push(`${pt.label}(通行不可)`);
+        continue;
+      }
+      const res = findPathWorld(this.map, entW.outsideWx, entW.outsideWz, wp.wx, wp.wz, {
+        allowBuildingIds: allowIds,
+        canEnterBuildingTile: (bid, tx, tz) => {
+          const targetB = this.buildingByIdMap.get(bid);
+          if (!targetB) return false;
+          const isPassThrough =
+            targetB.type === 'road' ||
+            targetB.type === 'bridge' ||
+            targetB.type === 'gate_small' ||
+            targetB.type === 'gate_large';
+          if (!isPassThrough && !allowIds.has(bid)) return false;
+          return this.canEnterBuildingTile(bid, tx, tz, b.nationId);
+        },
+        canCrossTileEdge: (tx0, tz0, tx1, tz1) =>
+          this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, b.nationId, allowIds),
+      });
+      if (!res.reachable) {
+        failedLabels.push(`${pt.label}(経路不通)`);
+      }
+    }
+
+    if (failedLabels.length > 0) {
+      const bName = GAME_CONFIG.buildings[b.type].name;
+      const nat = this.nations.find((n) => n.id === b.nationId);
+      const cal = this.getCalendar();
+      const timeText = `${cal.year}年${cal.month}月${cal.day}日 ${String(cal.hour).padStart(2, '0')}:${String(cal.minute).padStart(2, '0')}`;
+      this.rescueLogs.unshift({
+        id: this.rescueLogSeq++,
+        timeText,
+        citizenName: bName,
+        nationName: nat?.name ?? '無所属',
+        reason: `${phaseLabel}に到達不能な点(${failedLabels.slice(0, 3).join('・')})`,
+        fromX: Math.round(entW.outsideWx * 10) / 10,
+        fromZ: Math.round(entW.outsideWz * 10) / 10,
+        toX: Math.round(entW.wx * 10) / 10,
+        toZ: Math.round(entW.wz * 10) / 10,
+      });
+      if (this.rescueLogs.length > 30) this.rescueLogs.length = 30;
+      this.showToast(`警告(${phaseLabel}): ${bName}に届かない点があります（${failedLabels[0]}）`, 'error');
+      this.snapshotDirty = true;
+      return false;
+    }
+    return true;
+  }
+
+  private validateAllBuildingsPointsReachable(phaseLabel: string): string[] {
+    const failedNames: string[] = [];
+    for (const b of this.buildings) {
+      if (!b.completed) continue;
+      if (!this.validateBuildingPointsReachable(b, phaseLabel)) {
+        failedNames.push(GAME_CONFIG.buildings[b.type].name);
+      }
+    }
+    return failedNames;
   }
 
   /** 入れないはずの場所・閉じ込められた人を、外につながる最寄りの通行可能な場所へ自動転送し記録 */
@@ -3662,7 +3900,7 @@ export class GameEngine {
           rescueReason = '水域に入ったため';
         } else if (c.job !== 'carrier' && this.isBlockedFromCapitalCarrierRoad(tx, tz)) {
           rescueReason = '宮廷の荷運び専用道に入ったため';
-        } else if (t.buildingId !== null && !this.isWalkableWorldPos(wx, wz, undefined, c.job === 'carrier')) {
+        } else if (t.buildingId !== null && !this.isWalkableWorldPos(wx, wz, undefined, c.job === 'carrier', c.nationId)) {
           rescueReason = '建物の壁・塀の中に入ったため';
         } else if (!extMask[idx]) {
           rescueReason = '外へ出られない閉鎖区画にいたため';
@@ -3671,7 +3909,7 @@ export class GameEngine {
 
       if (rescueReason) {
         const isForbidden = c.job === 'carrier' ? undefined : this.isBlockedFromCapitalCarrierRoad;
-        const safe = findNearestExteriorTile(this.map, this.buildingByIdMap, extMask, wx, wz, 14, isForbidden);
+        const safe = findNearestExteriorTile(this.map, this.buildingByIdMap, extMask, wx, wz, 16, isForbidden, true);
         if (safe) {
           const gy = this.getGroundHeightAtWorld(safe.wx, safe.wz, c.rig.root.position.y);
           c.rig.root.position.set(safe.wx, gy, safe.wz);
@@ -3682,6 +3920,8 @@ export class GameEngine {
           c.stuckAnchorX = safe.wx;
           c.stuckAnchorZ = safe.wz;
           c.stuckElapsedHours = 0;
+          c.stuckRetryCount = 0;
+          this.releaseActorPoints(c.id);
           this.clearCitizenRoute(c);
 
           const nat = this.nations.find((n) => n.id === c.nationId);
@@ -3765,7 +4005,6 @@ export class GameEngine {
     c.routeUnreachable = false;
     c.routeUnreachableReason = null;
     c.routeAllowIdsKey = '';
-    c.stuckElapsedHours = 0;
   }
 
   /**
@@ -3828,7 +4067,21 @@ export class GameEngine {
         goalZ,
         {
           allowBuildingIds,
-          canEnterBuildingTile: (bid, tx, tz) => this.canEnterBuildingTile(bid, tx, tz, c.nationId),
+          canEnterBuildingTile: (bid, tx, tz) => {
+            const b = this.buildingByIdMap.get(bid);
+            if (!b) return false;
+            const isPassThrough =
+              b.type === 'road' ||
+              b.type === 'bridge' ||
+              b.type === 'gate_small' ||
+              b.type === 'gate_large';
+            if (!isPassThrough && !(allowBuildingIds && allowBuildingIds.has(bid))) {
+              return false;
+            }
+            return this.canEnterBuildingTile(bid, tx, tz, c.nationId);
+          },
+          canCrossTileEdge: (tx0, tz0, tx1, tz1) =>
+            this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, c.nationId, allowBuildingIds),
           isTileBlocked: allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad,
         }
       );
@@ -3870,7 +4123,7 @@ export class GameEngine {
     const tx1 = Math.floor(toX + half);
     const tz1 = Math.floor(toZ + half);
     if (tx0 !== tx1 && tz0 !== tz1) {
-      // 斜め方向へタイル境界を越える時、両隣の角タイルが通行不可なら角抜け禁止
+      // 斜め方向へタイル境界を越える時、両隣の角タイルが通行不可または壁越え不可なら角抜け禁止
       const c1x = tx1 - half + 0.5;
       const c1z = tz0 - half + 0.5;
       const c2x = tx0 - half + 0.5;
@@ -3881,6 +4134,17 @@ export class GameEngine {
       ) {
         return false;
       }
+      const pathA =
+        this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz0, actorNationId, allowBuildingIds) &&
+        this.canCrossCitizenTileEdge(tx1, tz0, tx1, tz1, actorNationId, allowBuildingIds);
+      const pathB =
+        this.canCrossCitizenTileEdge(tx0, tz0, tx0, tz1, actorNationId, allowBuildingIds) &&
+        this.canCrossCitizenTileEdge(tx0, tz1, tx1, tz1, actorNationId, allowBuildingIds);
+      if (!pathA && !pathB) return false;
+    } else if (tx0 !== tx1 || tz0 !== tz1) {
+      if (!this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, actorNationId, allowBuildingIds)) {
+        return false;
+      }
     }
     return true;
   }
@@ -3888,8 +4152,8 @@ export class GameEngine {
   /**
    * 経路に沿った移動処理
    * - 道・橋の上では1.3倍速
-   * - 進行方向の前方に人がいる場合は自動的に少し迂回する
-   * - 水域・建物・木・岩・角抜けを防ぎ、10分停滞時は経路を作り直す
+   * - 進行方向の前方に人がいる場合は自動的に少し迂回する（出入り口は通り抜け専用ですれ違える）
+   * - 10分間進まない時は予約解除＋経路再構築、それでも動けなければ建物の外の通れる場所へ移して記録
    */
   private moveActorAlongRoute(
     c: CitizenActor,
@@ -3901,30 +4165,89 @@ export class GameEngine {
     allowBuildingIds?: Set<string>,
     allowCarrierRoad = c.job === 'carrier'
   ): { distToGoal: number; reachable: boolean } {
-    const x = c.rig.root.position.x;
-    const z = c.rig.root.position.z;
+    let x = c.rig.root.position.x;
+    let z = c.rig.root.position.z;
     const distToGoal = Math.hypot(goalX - x, goalZ - z);
     if (distToGoal < 0.12) {
       c.stuckElapsedHours = 0;
+      c.stuckRetryCount = 0;
       c.stuckAnchorX = x;
       c.stuckAnchorZ = z;
       return { distToGoal, reachable: true };
     }
 
-    // 10分間進まない時は経路を強制再生成
-    if (dtHours > 0) {
+    // 10分間進まない時は予約を解除して経路を作り直し、それでも動けなければ建物外へ移動して記録
+    if (dtHours > 0 && distToGoal >= 0.22) {
       const progress = Math.hypot(x - c.stuckAnchorX, z - c.stuckAnchorZ);
       if (progress >= 0.28) {
         c.stuckAnchorX = x;
         c.stuckAnchorZ = z;
         c.stuckElapsedHours = 0;
+        c.stuckRetryCount = 0;
       } else {
         c.stuckElapsedHours += dtHours;
         if (c.stuckElapsedHours >= GAME_CONFIG.path.stuckRepathHours) {
-          c.stuckAnchorX = x;
-          c.stuckAnchorZ = z;
-          c.stuckElapsedHours = 0;
+          this.releaseActorPoints(c.id);
           this.clearCitizenRoute(c);
+          if (c.stuckRetryCount === 0) {
+            c.stuckRetryCount = 1;
+            c.stuckAnchorX = x;
+            c.stuckAnchorZ = z;
+            c.stuckElapsedHours = 0;
+          } else if (this.map) {
+            const extMask = computeExteriorReachableMask(this.map, this.buildingByIdMap);
+            const isForbidden = allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad;
+            const safe = findNearestExteriorTile(
+              this.map,
+              this.buildingByIdMap,
+              extMask,
+              x,
+              z,
+              20,
+              isForbidden,
+              true
+            );
+            c.stuckRetryCount = 0;
+            c.stuckElapsedHours = 0;
+            if (safe) {
+              const gy = this.getGroundHeightAtWorld(safe.wx, safe.wz, c.rig.root.position.y);
+              c.rig.root.position.set(safe.wx, gy, safe.wz);
+              c.stuckAnchorX = safe.wx;
+              c.stuckAnchorZ = safe.wz;
+              if (c.job === 'carrier' && c.carryingAmount === 0) {
+                c.carrySourceId = null;
+                c.carrierPhase = 'idle';
+              }
+              if (c.buyMarketId !== null) {
+                c.buyMarketId = null;
+                c.buyStallIndex = -1;
+              }
+              this.stuckRelocateCount += 1;
+              const cal = this.getCalendar();
+              const timeText = `${cal.year}年${cal.month}月${cal.day}日 ${String(cal.hour).padStart(2, '0')}:${String(cal.minute).padStart(2, '0')}`;
+              const nat = this.nations.find((n) => n.id === c.nationId);
+              this.rescueLogs.unshift({
+                id: this.rescueLogSeq++,
+                timeText,
+                citizenName: c.name,
+                nationName: nat?.name ?? '無所属',
+                reason: `10分停滞により建物外へ移動（累計${this.stuckRelocateCount}回）`,
+                fromX: Math.round(x * 10) / 10,
+                fromZ: Math.round(z * 10) / 10,
+                toX: Math.round(safe.wx * 10) / 10,
+                toZ: Math.round(safe.wz * 10) / 10,
+              });
+              if (this.rescueLogs.length > 30) {
+                this.rescueLogs.length = 30;
+              }
+              this.snapshotDirty = true;
+              x = safe.wx;
+              z = safe.wz;
+            } else {
+              c.stuckAnchorX = x;
+              c.stuckAnchorZ = z;
+            }
+          }
         }
       }
     }
@@ -3932,8 +4255,9 @@ export class GameEngine {
     let effectiveGoalX = goalX;
     let effectiveGoalZ = goalZ;
     let effectiveAllowIds = allowBuildingIds;
+    let inBuildingDoorway = false;
 
-    // 仕様書12：建物の外↔中の移動は必ず出入り口を経由する（1点1人待機列対応）
+    // 建物の外↔中の移動は必ず出入り口を経由する（出入り口は通り抜け専用：立ち止まらずすれ違い可）
     if (this.map) {
       const mapSize = this.map.size;
       const half = mapSize / 2;
@@ -3949,52 +4273,44 @@ export class GameEngine {
       const curBld = curBId ? this.buildingByIdMap.get(curBId) ?? null : null;
       const goalBld = goalBId ? this.buildingByIdMap.get(goalBId) ?? null : null;
 
+      if (curBld && !isPassThrough(curBld.type)) {
+        inBuildingDoorway = true;
+      }
+
       if (curBld && !isPassThrough(curBld.type) && curBld.id !== goalBId) {
-        // 建物の中にいて外へ出る：まず出入り口を通る
+        // 建物の中にいて外へ出る：自分の建物の出入り口を通って外へ出る（立ち止まらない）
         const entLocal = getBuildingEntrancePointLocal(curBld);
         if (entLocal) {
           const entW = getBuildingEntranceWorld(curBld, mapSize);
-          const distEnt = Math.hypot(entW.wx - x, entW.wz - z);
-          if (distEnt > 0.65) {
-            effectiveAllowIds = new Set([...(allowBuildingIds ?? []), curBld.id]);
-            const q = this.tryAcquirePointOrQueue(
-              `ent_${curBld.id}`,
-              c.id,
-              entW.wx,
-              entW.wz,
-              -entW.dirX,
-              -entW.dirZ
-            );
-            effectiveGoalX = q.targetWx;
-            effectiveGoalZ = q.targetWz;
+          effectiveAllowIds = new Set([...(allowBuildingIds ?? []), curBld.id]);
+          const outOk = this.isWalkableWorldPos(entW.outsideWx, entW.outsideWz, undefined, allowCarrierRoad, c.nationId);
+          if (outOk) {
+            effectiveGoalX = entW.outsideWx;
+            effectiveGoalZ = entW.outsideWz;
+          } else {
+            effectiveGoalX = entW.wx;
+            effectiveGoalZ = entW.wz;
           }
         }
       } else if (goalBld && !isPassThrough(goalBld.type) && curBId !== goalBld.id) {
-        // 外にいて建物の中へ入る：まず出入り口を経由する
+        // 外にいて建物の中へ入る：まず正門の外側へ寄り、そこから建物内（出入り口経由）へ入る
         const entLocal = getBuildingEntrancePointLocal(goalBld);
         if (entLocal) {
           const entW = getBuildingEntranceWorld(goalBld, mapSize);
-          const distEnt = Math.hypot(entW.wx - x, entW.wz - z);
-          if (distEnt > 0.65) {
+          const distOut = Math.hypot(entW.outsideWx - x, entW.outsideWz - z);
+          if (distOut > 0.78) {
+            // 外回りで門の前まで移動
+            effectiveGoalX = entW.outsideWx;
+            effectiveGoalZ = entW.outsideWz;
+          } else {
+            inBuildingDoorway = true;
             effectiveAllowIds = new Set([...(allowBuildingIds ?? []), goalBld.id]);
-            const distOut = Math.hypot(entW.outsideWx - x, entW.outsideWz - z);
-            if (distOut < 1.35) {
-              const q = this.tryAcquirePointOrQueue(
-                `ent_${goalBld.id}`,
-                c.id,
-                entW.wx,
-                entW.wz,
-                entW.dirX,
-                entW.dirZ
-              );
-              effectiveGoalX = q.targetWx;
-              effectiveGoalZ = q.targetWz;
-            } else {
-              effectiveGoalX = entW.outsideWx;
-              effectiveGoalZ = entW.outsideWz;
-            }
+            effectiveGoalX = goalX;
+            effectiveGoalZ = goalZ;
           }
         }
+      } else if (goalBld && !isPassThrough(goalBld.type) && curBId === goalBld.id) {
+        effectiveAllowIds = new Set([...(allowBuildingIds ?? []), goalBld.id]);
       }
     }
 
@@ -4056,10 +4372,12 @@ export class GameEngine {
       }
     }
 
-    // 進行方向に人がいる場合は自動的に少し迂回する
+    // 進行方向に人がいる場合は自動的に少し迂回する（門・建物内では控えめにして壁衝突を防ぐ）
     const aheadDist = GAME_CONFIG.path.aheadAvoidDistance;
-    const aheadHalfW = GAME_CONFIG.path.aheadAvoidHalfWidth;
-    const steerStrength = GAME_CONFIG.path.aheadAvoidStrength;
+    const aheadHalfW = inBuildingDoorway ? 0.36 : GAME_CONFIG.path.aheadAvoidHalfWidth;
+    const steerStrength = inBuildingDoorway
+      ? GAME_CONFIG.path.aheadAvoidStrength * 0.25
+      : GAME_CONFIG.path.aheadAvoidStrength;
     const rightX = -dirZ;
     const rightZ = dirX;
     for (const other of this.citizens) {
@@ -4088,17 +4406,25 @@ export class GameEngine {
     let nx = x + vx * step;
     let nz = z + vz * step;
 
-    if (!this.canStepContinuous(x, z, nx, nz, allowBuildingIds, allowCarrierRoad, c.nationId)) {
-      const tryDirect = this.canStepContinuous(x, z, x + dirX * step, z + dirZ * step, allowBuildingIds, allowCarrierRoad, c.nationId);
-      const tryX = this.canStepContinuous(x, z, x + dirX * step, z, allowBuildingIds, allowCarrierRoad, c.nationId);
-      const tryZ = this.canStepContinuous(x, z, x, z + dirZ * step, allowBuildingIds, allowCarrierRoad, c.nationId);
+    if (!this.canStepContinuous(x, z, nx, nz, effectiveAllowIds, allowCarrierRoad, c.nationId)) {
+      const tryDirect = this.canStepContinuous(x, z, x + dirX * step, z + dirZ * step, effectiveAllowIds, allowCarrierRoad, c.nationId);
+      const tryX = this.canStepContinuous(x, z, x + dirX * step, z, effectiveAllowIds, allowCarrierRoad, c.nationId);
+      const tryZ = this.canStepContinuous(x, z, x, z + dirZ * step, effectiveAllowIds, allowCarrierRoad, c.nationId);
       if (tryDirect) {
         nx = x + dirX * step;
         nz = z + dirZ * step;
-      } else if (tryX && !tryZ) {
+      } else if (tryX && tryZ) {
+        if (Math.abs(dirX) >= Math.abs(dirZ)) {
+          nx = x + dirX * step;
+          nz = z;
+        } else {
+          nx = x;
+          nz = z + dirZ * step;
+        }
+      } else if (tryX) {
         nx = x + dirX * step;
         nz = z;
-      } else if (tryZ && !tryX) {
+      } else if (tryZ) {
         nx = x;
         nz = z + dirZ * step;
       } else {
@@ -4154,9 +4480,23 @@ export class GameEngine {
     }
 
     const pushMul = 0.5 * Math.min(1, dtSim * 6.5);
+    const mapSize = this.map?.size ?? 200;
+    const halfMap = mapSize / 2;
+    const isInsideBuilding = (c: CitizenActor): boolean => {
+      if (!this.map) return false;
+      const tx = Math.max(0, Math.min(mapSize - 1, Math.floor(c.rig.root.position.x + halfMap)));
+      const tz = Math.max(0, Math.min(mapSize - 1, Math.floor(c.rig.root.position.z + halfMap)));
+      const bid = this.map.tiles[getTileIndex(tx, tz, mapSize)].buildingId;
+      if (!bid) return false;
+      const b = this.buildingByIdMap.get(bid);
+      return Boolean(b && b.type !== 'road' && b.type !== 'bridge');
+    };
+
     for (let i = 0; i < n; i++) {
       const a = this.citizens[i];
       if (!a.rig.root.visible || a.isSleepingOutside) continue;
+      if (a.carrierPhase === 'loading' || a.carrierPhase === 'unloading') continue;
+      const aInside = isInsideBuilding(a);
       const cx = Math.floor(a.rig.root.position.x);
       const cz = Math.floor(a.rig.root.position.z);
       for (let dz = -1; dz <= 1; dz++) {
@@ -4167,23 +4507,25 @@ export class GameEngine {
             const j = bucket[k];
             if (j <= i) continue;
             const b = this.citizens[j];
+            if (b.carrierPhase === 'loading' || b.carrierPhase === 'unloading') continue;
             const dx = b.rig.root.position.x - a.rig.root.position.x;
             const dz = b.rig.root.position.z - a.rig.root.position.z;
             const dSq = dx * dx + dz * dz;
             if (dSq > 0.0001 && dSq < rSq) {
               const d = Math.sqrt(dSq);
-              const overlap = (r - d) * pushMul;
+              const indoorScale = aInside || isInsideBuilding(b) ? 0.25 : 1.0;
+              const overlap = (r - d) * pushMul * indoorScale;
               const ux = dx / d;
               const uz = dz / d;
               const ax = a.rig.root.position.x - ux * overlap;
               const az = a.rig.root.position.z - uz * overlap;
               const bx = b.rig.root.position.x + ux * overlap;
               const bz = b.rig.root.position.z + uz * overlap;
-              if (this.isWalkableWorldPos(ax, az, undefined, a.job === 'carrier')) {
+              if (this.isWalkableWorldPos(ax, az, undefined, a.job === 'carrier', a.nationId)) {
                 a.rig.root.position.x = ax;
                 a.rig.root.position.z = az;
               }
-              if (this.isWalkableWorldPos(bx, bz, undefined, b.job === 'carrier')) {
+              if (this.isWalkableWorldPos(bx, bz, undefined, b.job === 'carrier', b.nationId)) {
                 b.rig.root.position.x = bx;
                 b.rig.root.position.z = bz;
               }
@@ -4203,6 +4545,7 @@ export class GameEngine {
   }
 
   private applyJobProfile(c: CitizenActor, job: HumanJob, weaponType?: WeaponType): void {
+    this.releaseActorPoints(c.id);
     const profile = GAME_CONFIG.citizens.jobs[job];
     const wt = weaponType ?? c.weaponType;
     const hpRatio = c.maxHp > 0 ? c.hp / c.maxHp : 1;
@@ -4232,12 +4575,24 @@ export class GameEngine {
     const seq = this.citizenSeq++;
     const id = `cit_${seq}`;
     const angle = Math.random() * Math.PI * 2;
-    const dist = 3.0 + Math.random() * 2.2;
+    const dist = 3.2 + Math.random() * 2.0;
     let ox = cx + Math.cos(angle) * dist;
     let oz = cz + Math.sin(angle) * dist;
-    if (!this.isWalkableWorldPos(ox, oz)) {
-      ox = cx;
-      oz = cz + 3.2;
+    if (!this.isOutsideBuildingWalkablePos(ox, oz, false, nationId)) {
+      const cap = this.buildings.find((b) => b.nationId === nationId && b.type === 'capital');
+      const spots = cap && this.map ? getCapitalGateExteriorSpots(cap, this.map.size) : [];
+      const found = spots.find((s) => this.isOutsideBuildingWalkablePos(s.wx, s.wz, false, nationId));
+      if (found) {
+        ox = found.wx;
+        oz = found.wz;
+      } else if (this.map) {
+        const ext = computeExteriorReachableMask(this.map, this.buildingByIdMap);
+        const safe = findNearestExteriorTile(this.map, this.buildingByIdMap, ext, cx, cz, 8, undefined, true);
+        if (safe) {
+          ox = safe.wx;
+          oz = safe.wz;
+        }
+      }
     }
     const gy = this.getGroundHeightAtWorld(ox, oz, y);
     const palette = GAME_CONFIG.nations[nationId] ?? GAME_CONFIG.nations[0];
@@ -4314,6 +4669,7 @@ export class GameEngine {
       stuckAnchorX: ox,
       stuckAnchorZ: oz,
       stuckElapsedHours: 0,
+      stuckRetryCount: 0,
       avoidSign: seq % 2 === 0 ? 1 : -1,
       battleRole: 'none',
       combatTargetId: null,
@@ -4432,6 +4788,7 @@ export class GameEngine {
       stuckAnchorX: wx,
       stuckAnchorZ: wz,
       stuckElapsedHours: 0,
+      stuckRetryCount: 0,
       avoidSign: seq % 2 === 0 ? 1 : -1,
       battleRole: 'none',
       combatTargetId: null,
@@ -5043,6 +5400,7 @@ export class GameEngine {
     const idx = this.buildings.findIndex((x) => x.id === b.id);
     if (idx >= 0) this.buildings.splice(idx, 1);
     this.buildingByIdMap.delete(b.id);
+    this.releasePointsForBuilding(b.id);
     this.labelsDirty = true;
     this.invasionTargetIds = this.invasionTargetIds.filter((id) => id !== b.id);
     if (this.selectedBuildingId === b.id) {
@@ -5134,6 +5492,7 @@ export class GameEngine {
           }
           this.actorGroup.remove(cit.rig.root);
           cit.rig.dispose();
+          this.releaseActorPoints(cit.id);
           this.citizens.splice(i, 1);
           this.activeCitizenSet.delete(cit);
         } else {
@@ -5273,6 +5632,7 @@ export class GameEngine {
     }
     this.actorGroup.remove(c.rig.root);
     c.rig.dispose();
+    this.releaseActorPoints(c.id);
     const idx = this.citizens.findIndex((x) => x.id === c.id);
     if (idx >= 0) this.citizens.splice(idx, 1);
     this.activeCitizenSet.delete(c);
@@ -8619,6 +8979,7 @@ export class GameEngine {
               this.syncNationResourceAggregate(nation.id);
             }
             this.rescueTrappedCitizens();
+            this.validateBuildingPointsReachable(b, '完成時');
             for (const c of this.citizens) {
               this.clearCitizenRoute(c);
             }
@@ -9243,6 +9604,7 @@ export class GameEngine {
             this.syncNationResourceAggregate(0);
           }
           this.rescueTrappedCitizens();
+          this.validateBuildingPointsReachable(b, '完成時');
           for (const c of this.citizens) {
             this.clearCitizenRoute(c);
           }
@@ -9671,6 +10033,7 @@ export class GameEngine {
         const soldierCapBld = this.scratchCapByNation.get(c.nationId) ?? null;
         if (c.nationId === 0 && isSleepHours) {
           c.status = '就寝中';
+          this.releaseActorPoints(c.id);
           if (homeBld) {
             c.isSleepingOutside = false;
             c.destination = '兵舎（宿舎）';
@@ -9766,7 +10129,7 @@ export class GameEngine {
               const rad = 4 + Math.random() * 10;
               const px = cc.wx + Math.cos(ang) * rad;
               const pz = cc.wz + Math.sin(ang) * rad;
-              if (this.isWalkableWorldPos(px, pz, undefined, false)) {
+              if (this.isOutsideBuildingWalkablePos(px, pz, false, c.nationId)) {
                 c.targetX = px;
                 c.targetZ = pz;
                 c.destination = '領内巡回';
@@ -9835,6 +10198,14 @@ export class GameEngine {
       const ownCapBld = this.scratchCapByNation.get(c.nationId) ?? null;
 
       if (isSleepHours && !carrierBusyLoading) {
+        this.releaseActorPoints(c.id);
+        c.buyMarketId = null;
+        c.buyStallIndex = -1;
+        if (c.job === 'carrier') {
+          c.carrySourceId = null;
+          c.carryDestId = null;
+          c.carrierPhase = 'idle';
+        }
         if (homeBld) {
           c.isSleepingOutside = false;
           c.status = '就寝中';
@@ -9960,50 +10331,62 @@ export class GameEngine {
         this.map
       ) {
         const hCfg = GAME_CONFIG.economy.hunger;
+        const prevBuyMarketId = c.buyMarketId;
+        const prevBuyStallIndex = c.buyStallIndex;
         let market = c.buyMarketId ? buildingById.get(c.buyMarketId) ?? null : null;
         if (
           !market ||
           !market.completed ||
           market.type !== 'market' ||
           market.nationId !== c.nationId ||
-          market.storedAmount <= 0
+          market.storedAmount <= 0 ||
+          c.carriedFood >= hCfg.maxCarriedFood
         ) {
           market = null;
           c.buyMarketId = null;
           c.buyStallIndex = -1;
-          // 商人が配置されている自国の市場から最寄りを探す
-          let bestDist = Infinity;
-          for (const b of this.buildings) {
-            if (b.nationId !== c.nationId || !b.completed || b.type !== 'market' || b.storedAmount <= 0) {
-              continue;
+          if (c.carriedFood < hCfg.maxCarriedFood) {
+            // 商人が配置されている自国の市場から最寄りを探す
+            let bestDist = Infinity;
+            for (const b of this.buildings) {
+              if (b.nationId !== c.nationId || !b.completed || b.type !== 'market' || b.storedAmount <= 0) {
+                continue;
+              }
+              const staffed = this.citizens.filter(
+                (m) => m.nationId === c.nationId && m.job === 'merchant' && m.workBuildingId === b.id && m.merchantStallIndex >= 0
+              );
+              if (staffed.length === 0) continue;
+              const mc = this.getBuildingWorldCenter(b);
+              const d = Math.hypot(mc.wx - c.rig.root.position.x, mc.wz - c.rig.root.position.z);
+              if (d < bestDist) {
+                bestDist = d;
+                market = b;
+                const chosenMerchant = staffed[Math.floor(Math.random() * staffed.length)];
+                c.buyStallIndex = chosenMerchant.merchantStallIndex;
+              }
             }
-            const staffed = this.citizens.filter(
-              (m) => m.nationId === c.nationId && m.job === 'merchant' && m.workBuildingId === b.id && m.merchantStallIndex >= 0
-            );
-            if (staffed.length === 0) continue;
-            const mc = this.getBuildingWorldCenter(b);
-            const d = Math.hypot(mc.wx - c.rig.root.position.x, mc.wz - c.rig.root.position.z);
-            if (d < bestDist) {
-              bestDist = d;
-              market = b;
-              const chosenMerchant = staffed[Math.floor(Math.random() * staffed.length)];
-              c.buyStallIndex = chosenMerchant.merchantStallIndex;
-            }
+            c.buyMarketId = market?.id ?? null;
           }
-          c.buyMarketId = market?.id ?? null;
+        }
+        if (c.buyMarketId !== prevBuyMarketId || c.buyStallIndex !== prevBuyStallIndex) {
+          this.releaseActorPoints(c.id);
         }
 
         if (market && c.buyStallIndex >= 0 && c.carriedFood < hCfg.maxCarriedFood) {
           const buyerLocalPts = getMarketBuyerPointsLocal();
           const bp = buyerLocalPts[Math.min(c.buyStallIndex, buyerLocalPts.length - 1)];
           const bw = buildingLocalToWorld(market, bp.mx, bp.mz, this.map.size);
+          const buyerAllow = new Set([market.id]);
+          const buyerQueues = getBuildingQueueCandidatesWorld(market, 'buyer', this.map.size, c.buyStallIndex);
           const q = this.tryAcquirePointOrQueue(
             `stall_buy_${market.id}_${c.buyStallIndex}`,
             c.id,
             bw.wx,
             bw.wz,
             0,
-            1
+            1,
+            buyerQueues,
+            buyerAllow
           );
           const mv = this.moveActorAlongRoute(
             c,
@@ -10012,12 +10395,17 @@ export class GameEngine {
             GAME_CONFIG.citizens.walkSpeed,
             dtSim,
             dtHours,
-            new Set([market.id]),
+            buyerAllow,
             false
           );
           c.status = '自由時間';
           c.destination = q.granted ? '市場で食糧購入' : '市場の列で待機';
-          if (q.granted && mv.distToGoal < 0.68 && mv.reachable) {
+          if (!mv.reachable) {
+            c.buyMarketId = null;
+            c.buyStallIndex = -1;
+            this.releaseActorPoints(c.id);
+            this.clearCitizenRoute(c);
+          } else if (q.granted && mv.distToGoal < 0.68) {
             const want = Math.max(0, hCfg.maxCarriedFood - c.carriedFood);
             const qty = Math.min(want, Math.floor(market.storedAmount));
             if (qty > 0) {
@@ -10058,7 +10446,18 @@ export class GameEngine {
         const si = Math.max(0, Math.min(staffPts.length - 1, c.merchantStallIndex >= 0 ? c.merchantStallIndex : 0));
         const sp = staffPts[si];
         const sw = buildingLocalToWorld(workBld, sp.mx, sp.mz, this.map.size);
-        const q = this.tryAcquirePointOrQueue(`staff_${workBld.id}_${si}`, c.id, sw.wx, sw.wz, 0, -1);
+        const staffAllow = new Set([workBld.id]);
+        const staffQueues = getBuildingQueueCandidatesWorld(workBld, 'staff', this.map.size, si);
+        const q = this.tryAcquirePointOrQueue(
+          `staff_${workBld.id}_${si}`,
+          c.id,
+          sw.wx,
+          sw.wz,
+          0,
+          -1,
+          staffQueues,
+          staffAllow
+        );
         c.status = '勤務中';
         c.destination = workBld.storedAmount <= 0 ? '市場（品薄待機）' : `市場屋台${si + 1}（販売中）`;
         const mv = this.moveActorAlongRoute(
@@ -10068,18 +10467,24 @@ export class GameEngine {
           GAME_CONFIG.citizens.walkSpeed,
           dtSim,
           dtHours,
-          new Set([workBld.id]),
+          staffAllow,
           false
         );
-        if (q.granted && mv.distToGoal < 0.45) {
+        if (!mv.reachable) {
+          this.releaseActorPoints(c.id);
+          c.phase += dtSim * 2.0;
+          c.rig.updateMotion(dtSim, 'idle', c.phase);
+        } else if (q.granted && mv.distToGoal < 0.45) {
           c.phase += dtSim * 2.0;
           c.rig.updateMotion(dtSim, 'idle', c.phase);
           c.rig.setHeadYaw(Math.sin(this.elapsedSec * 0.8 + c.slotIndex) * HEAD_MAX_YAW_RAD * 0.3);
         } else {
           c.phase += dtSim * 8.5;
-          c.rig.updateMotion(dtSim, mv.reachable ? 'walk' : 'idle', c.phase);
+          c.rig.updateMotion(dtSim, 'walk', c.phase);
         }
         continue;
+      } else if (c.job === 'merchant') {
+        this.releaseActorPoints(c.id);
       }
 
       // === 荷運び（自国の建物間・荷物位置緑点で1人ずつ積荷/荷下・均等配分・最寄り空き倉庫） ===
@@ -10100,7 +10505,9 @@ export class GameEngine {
               c.carrierWorkTimerHours = 0;
               c.carrierWorkTotalHours = 0;
               c.carrierPendingAmount = 0;
+              this.releaseActorPoints(c.id);
             } else {
+              this.refreshPointOccupancy(`cargo_${src.id}`, c.id);
               c.status = '輸送中';
               c.destination = `積込中（${GAME_CONFIG.buildings[src.type].shortName}）`;
               c.carrierWorkTimerHours += dtHours;
@@ -10123,6 +10530,8 @@ export class GameEngine {
                 c.carrierWorkTimerHours = 0;
                 c.carrierWorkTotalHours = 0;
                 c.carrierPendingAmount = 0;
+                this.releaseActorPoints(c.id);
+                this.clearCitizenRoute(c);
                 this.snapshotDirty = true;
               }
               continue;
@@ -10137,7 +10546,9 @@ export class GameEngine {
               c.carryDestId = null;
               c.carrierWorkTimerHours = 0;
               c.carrierWorkTotalHours = 0;
+              this.releaseActorPoints(c.id);
             } else {
+              this.refreshPointOccupancy(`cargo_${dest.id}`, c.id);
               c.status = '輸送中';
               c.destination = `荷下ろし中（${GAME_CONFIG.buildings[dest.type].shortName}）`;
               c.carrierWorkTimerHours += dtHours;
@@ -10165,6 +10576,7 @@ export class GameEngine {
                 c.carrierWorkTotalHours = 0;
                 c.rig.setCarrying(false);
                 this.releaseActorPoints(c.id);
+                this.clearCitizenRoute(c);
                 this.snapshotDirty = true;
               }
               continue;
@@ -10175,6 +10587,7 @@ export class GameEngine {
           if (c.carryingAmount > 0 && c.carryingResource) {
             c.carrierPhase = 'to_dest';
             const res = c.carryingResource;
+            const prevDestId = c.carryDestId;
             let dest = c.carryDestId ? buildingById.get(c.carryDestId) ?? null : null;
             const isValidDest = (b: BuildingInstance | null): b is BuildingInstance => {
               if (!b || b.nationId !== c.nationId || !b.completed) return false;
@@ -10211,6 +10624,9 @@ export class GameEngine {
               }
               c.carryDestId = dest?.id ?? null;
             }
+            if (c.carryDestId !== prevDestId) {
+              this.releaseActorPoints(c.id);
+            }
             if (dest) {
               c.status = '輸送中';
               const cpLocal = getBuildingCargoPointsLocal(dest)[0];
@@ -10218,7 +10634,18 @@ export class GameEngine {
                 cpLocal && this.map
                   ? buildingLocalToWorld(dest, cpLocal.mx, cpLocal.mz, this.map.size)
                   : this.getBuildingDoorWorld(dest);
-              const q = this.tryAcquirePointOrQueue(`cargo_${dest.id}`, c.id, dc.wx, dc.wz, 0, 1);
+              const destAllow = new Set([dest.id]);
+              const destQueues = this.map ? getBuildingQueueCandidatesWorld(dest, 'cargo', this.map.size) : undefined;
+              const q = this.tryAcquirePointOrQueue(
+                `cargo_${dest.id}`,
+                c.id,
+                dc.wx,
+                dc.wz,
+                0,
+                1,
+                destQueues,
+                destAllow
+              );
               const mv = this.moveActorAlongRoute(
                 c,
                 q.targetWx,
@@ -10226,11 +10653,13 @@ export class GameEngine {
                 carrySpeed,
                 dtSim,
                 dtHours,
-                new Set([dest.id]),
+                destAllow,
                 true
               );
               if (!mv.reachable) {
                 c.destination = `移動不可：${c.routeUnreachableReason ?? '到達不能'}`;
+                c.carryDestId = null;
+                this.releaseActorPoints(c.id);
               } else {
                 c.destination = q.granted
                   ? `${GAME_CONFIG.buildings[dest.type].shortName}へ搬入`
@@ -10249,6 +10678,7 @@ export class GameEngine {
             }
           } else {
             // D. 自国の作業場から均等配分で集荷先を探す・向かう（市場補充が必要な場合は宮廷・倉庫からも集荷）
+            const prevSrcId = c.carrySourceId;
             let src = c.carrySourceId ? buildingById.get(c.carrySourceId) ?? null : null;
             const needMarketFood = this.buildings.some(
               (mb) => mb.nationId === c.nationId && mb.completed && mb.type === 'market' && mb.storedAmount < 60
@@ -10290,6 +10720,9 @@ export class GameEngine {
               }
               c.carrySourceId = src?.id ?? null;
             }
+            if (c.carrySourceId !== prevSrcId) {
+              this.releaseActorPoints(c.id);
+            }
             if (src) {
               const srcRes: ResourceKey | null =
                 src.type === 'capital' || src.type === 'warehouse' ? 'food' : src.storedResource;
@@ -10301,7 +10734,18 @@ export class GameEngine {
                   cpLocal && this.map
                     ? buildingLocalToWorld(src, cpLocal.mx, cpLocal.mz, this.map.size)
                     : this.getBuildingDoorWorld(src);
-                const q = this.tryAcquirePointOrQueue(`cargo_${src.id}`, c.id, sc.wx, sc.wz, 0, 1);
+                const srcAllow = new Set([src.id]);
+                const srcQueues = this.map ? getBuildingQueueCandidatesWorld(src, 'cargo', this.map.size) : undefined;
+                const q = this.tryAcquirePointOrQueue(
+                  `cargo_${src.id}`,
+                  c.id,
+                  sc.wx,
+                  sc.wz,
+                  0,
+                  1,
+                  srcQueues,
+                  srcAllow
+                );
                 const mv = this.moveActorAlongRoute(
                   c,
                   q.targetWx,
@@ -10309,7 +10753,7 @@ export class GameEngine {
                   carrySpeed,
                   dtSim,
                   dtHours,
-                  new Set([src.id]),
+                  srcAllow,
                   true
                 );
                 if (!mv.reachable) {
@@ -10340,7 +10784,12 @@ export class GameEngine {
                           c.carrySourceId = null;
                           c.carrierPhase = 'to_dest';
                           this.releaseActorPoints(c.id);
+                          this.clearCitizenRoute(c);
                           this.snapshotDirty = true;
+                        } else {
+                          c.carrySourceId = null;
+                          c.carrierPhase = 'idle';
+                          this.releaseActorPoints(c.id);
                         }
                       } else {
                         c.carrierPhase = 'loading';
@@ -10360,12 +10809,20 @@ export class GameEngine {
                 c.phase += dtSim * 9.0;
                 c.rig.updateMotion(dtSim, mv.reachable ? 'walk' : 'idle', c.phase);
                 continue;
+              } else {
+                this.releaseActorPoints(c.id);
               }
             } else {
               c.carrierPhase = 'idle';
+              this.releaseActorPoints(c.id);
             }
           }
         }
+      } else if (c.job === 'carrier') {
+        this.releaseActorPoints(c.id);
+        c.carrySourceId = null;
+        c.carryDestId = null;
+        c.carrierPhase = 'idle';
       }
 
       // === 農夫・木こり・石工の現地作業→持ち帰り納品（仕様書6：最大20個携行・17時帰還・満杯待機） ===
@@ -10630,13 +11087,13 @@ export class GameEngine {
       let anchorZ = c.baseZ;
       if (homeBld && homeBld.nationId === c.nationId) {
         c.destination = '自宅周辺・城下';
-        const hc = this.getBuildingDoorWorld(homeBld);
+        const hc = this.getBuildingApproachTarget(homeBld);
         anchorX = hc.wx;
-        anchorZ = hc.wz + 0.55;
+        anchorZ = hc.wz;
       } else if (ownCapBld && this.map) {
         c.destination = '宮廷の門外';
         const gateSpots = getCapitalGateExteriorSpots(ownCapBld, this.map.size).filter((sp) =>
-          this.isWalkableWorldPos(sp.wx, sp.wz, undefined, false)
+          this.isOutsideBuildingWalkablePos(sp.wx, sp.wz, false, c.nationId)
         );
         if (gateSpots.length > 0) {
           const sp = gateSpots[c.slotIndex % gateSpots.length];
@@ -10656,7 +11113,7 @@ export class GameEngine {
         if (c.waitTimer <= 0) {
           const rx = anchorX + (Math.random() - 0.5) * 4.2;
           const rz = anchorZ + (Math.random() - 0.5) * 3.4;
-          if (this.isWalkableWorldPos(rx, rz, undefined, c.job === 'carrier')) {
+          if (this.isOutsideBuildingWalkablePos(rx, rz, c.job === 'carrier', c.nationId)) {
             c.targetX = rx;
             c.targetZ = rz;
           } else {

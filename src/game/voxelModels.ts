@@ -536,10 +536,10 @@ export function buildVoxelBuilding(
     addCurvedRoof(c, 1.85, 1.65, 0.78, 2, m.roofTile, m.darkWood, undefined, cx, cy, cz);
 
     for (let i = 0; i < 3; i++) {
-      c.addBox(1.35, 0.24, 0.24, 0.58, 0.12, 0.4 + i * 0.26, m.timber);
+      c.addBox(1.35, 0.24, 0.24, 0.58, 0.12, 0.26 + i * 0.24, m.timber);
     }
     for (let i = 0; i < 2; i++) {
-      c.addBox(1.35, 0.24, 0.24, 0.58, 0.36, 0.53 + i * 0.26, m.darkWood);
+      c.addBox(1.35, 0.24, 0.24, 0.58, 0.36, 0.38 + i * 0.24, m.darkWood);
     }
     c.addBox(0.36, 0.28, 0.36, -0.82, 0.12, 0.72, m.darkWood);
     c.addBox(0.26, 0.2, 0.26, -0.25, 0.12, 0.85, m.timber);
