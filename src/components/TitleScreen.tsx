@@ -19,6 +19,8 @@ interface TitleScreenProps {
   onResetCamera: () => void;
 }
 
+const CHANGELOG_SEEN_KEY = 'tatakai_seen_changelog_version';
+
 const SPEED_OPTIONS = [
   { seconds: 15, label: '速い（15秒 / 時）' },
   { seconds: 30, label: '標準（30秒 / 時）' },
@@ -40,6 +42,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [openModal, setOpenModal] = useState<
     'load' | 'menu' | 'settings' | 'help' | 'changelog' | 'soundStudio' | null
   >(null);
+  const [hasUnreadChangelog, setHasUnreadChangelog] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(CHANGELOG_SEEN_KEY) !== GAME_CONFIG.version;
+    } catch {
+      return true;
+    }
+  });
+
+  const openChangelog = () => {
+    setOpenModal('changelog');
+    setHasUnreadChangelog(false);
+    try {
+      window.localStorage.setItem(CHANGELOG_SEEN_KEY, GAME_CONFIG.version);
+    } catch {
+      // 保存できない環境ではメモリ上の既読状態のみ更新
+    }
+  };
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
@@ -156,13 +175,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           onClick={() => {
             gameAudio.unlock();
             gameAudio.play('ui_confirm', 'TitleScreen(更新履歴)');
-            setOpenModal('changelog');
+            openChangelog();
           }}
-          title="更新履歴"
-          aria-label="更新履歴"
-          className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4134] bg-[#26231e]/95 text-[#f5cb5c] shadow-md transition-colors hover:border-[#d4af6a] hover:bg-[#362f1f] hover:text-[#fffaf0]"
+          title={hasUnreadChangelog ? '更新履歴（新しい更新あり）' : '更新履歴'}
+          aria-label={hasUnreadChangelog ? '更新履歴（新しい更新あり）' : '更新履歴'}
+          className="relative flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4134] bg-[#26231e]/95 text-[#f5cb5c] shadow-md transition-colors hover:border-[#d4af6a] hover:bg-[#362f1f] hover:text-[#fffaf0]"
         >
           <History className="h-4.5 w-4.5" />
+          {hasUnreadChangelog && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-[#22c55e] ring-2 ring-[#1c1a17]"
+            />
+          )}
         </button>
       </div>
 
@@ -355,12 +380,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 type="button"
                 onClick={() => {
                   gameAudio.play('ui_confirm', 'TitleScreen(更新履歴)');
-                  setOpenModal('changelog');
+                  openChangelog();
                 }}
-                className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
+                className="mc-btn relative flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
               >
                 <History className="h-4 w-4 text-[#d4af6a]" />
                 <span>更新履歴</span>
+                {hasUnreadChangelog && (
+                  <span
+                    aria-label="新しい更新あり"
+                    className="h-2.5 w-2.5 rounded-full bg-[#22c55e] ring-2 ring-[#1c1a17]"
+                  />
+                )}
               </button>
               <div className="border border-[#353027] bg-[#24211c] p-3">
                 <div className="text-xs font-bold text-[#d4af6a]">操作ガイド</div>

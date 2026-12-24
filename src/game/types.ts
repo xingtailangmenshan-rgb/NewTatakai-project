@@ -134,6 +134,74 @@ export interface NationState {
   lastBuildingDestroyedDay?: number;
   defendingActive?: boolean;
   seenEnemySoldiers?: Record<number, { count: number; day: number }>;
+  // 仕様書13：町づくり計画・1日食糧統計・移住上限
+  townPlan?: TownPlan;
+  foodProdEvents?: Array<{ hour: number; amount: number }>;
+  foodConsEvents?: Array<{ hour: number; amount: number }>;
+  immigrantInvitedDay?: number;
+  immigrantInvitedCount?: number;
+  wallPlanReadyStone?: number;
+  wallNoRockExpansionFailed?: boolean;
+  stoneTargetNationId?: number | null;
+}
+
+export type TownDistrictKind =
+  | 'central'
+  | 'residential'
+  | 'agriculture'
+  | 'resource'
+  | 'military';
+
+export interface TownPlanSlot {
+  kind: TownDistrictKind;
+  buildingType: BuildingType;
+  originX: number;
+  originZ: number;
+  sizeX: number;
+  sizeZ: number;
+  rotation: number;
+  builtBuildingId?: string | null;
+}
+
+export interface TownPlanRoadTile {
+  tx: number;
+  tz: number;
+  isMain: boolean;
+  isBridge?: boolean;
+}
+
+export interface TownPlanWallTile {
+  tx: number;
+  tz: number;
+  kind: 'wall' | 'gate_small' | 'gate_large';
+  rotation: number;
+  built?: boolean;
+  distToEnemy?: number;
+}
+
+export interface TownDistrictRect {
+  kind: TownDistrictKind;
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+}
+
+export interface TownPlan {
+  generatedAtHour: number;
+  capitalCenterX: number;
+  capitalCenterZ: number;
+  mainRoadDirX: number;
+  mainRoadDirZ: number;
+  roads: TownPlanRoadTile[];
+  districts: TownDistrictRect[];
+  slots: TownPlanSlot[];
+  walls: TownPlanWallTile[];
+  wallStoneRequired: number;
+  wallIncludeAgriculture: boolean;
+  wallActive: boolean;
+  expansionLevel: number;
+  lastWallEnemyId: number | null;
 }
 
 export interface EnemyActionLogEntry {
@@ -429,6 +497,7 @@ export interface GameSnapshot {
   lastAiCallStatus: LastAiCallStatus | null;
   aiCallInFlight: boolean;
   warUpdateInFlight: boolean;
+  showOpeningGuide?: boolean;
 }
 
 export type AiPersonality = '内政重視' | '好戦的' | '防備寄り' | '機会主義';

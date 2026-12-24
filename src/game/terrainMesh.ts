@@ -21,8 +21,8 @@ function createGroundPixelTexture(): THREE.CanvasTexture {
   };
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const edge = x === 0 || y === 0 ? -10 : 0;
-      const v = Math.min(255, Math.max(195, Math.round(240 + (rand() - 0.5) * 26 + edge)));
+      const edge = x === 0 || y === 0 ? -18 : 0;
+      const v = Math.min(255, Math.max(176, Math.round(234 + (rand() - 0.5) * 34 + edge)));
       ctx.fillStyle = `rgb(${v},${v},${v})`;
       ctx.fillRect(x, y, 1, 1);
     }
@@ -36,40 +36,40 @@ function createGroundPixelTexture(): THREE.CanvasTexture {
 
 const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
   春: {
-    water: new THREE.Color(0x3f849d),
-    swamp: new THREE.Color(0x62774f),
-    plains: new THREE.Color(0x90b35e),
-    sand: new THREE.Color(0xdcc994),
-    forest: new THREE.Color(0x5b8a48),
-    mountain: new THREE.Color(0x807f79),
-    snow: new THREE.Color(0xeaf0f5),
+    water: new THREE.Color(0x216b87),
+    swamp: new THREE.Color(0x465b36),
+    plains: new THREE.Color(0x6e9a3d),
+    sand: new THREE.Color(0xdcc07c),
+    forest: new THREE.Color(0x366527),
+    mountain: new THREE.Color(0x67655e),
+    snow: new THREE.Color(0xf2f6fa),
   },
   夏: {
-    water: new THREE.Color(0x337694),
-    swamp: new THREE.Color(0x556b43),
-    plains: new THREE.Color(0x7ca34b),
-    sand: new THREE.Color(0xe1cd93),
-    forest: new THREE.Color(0x4a7b3b),
-    mountain: new THREE.Color(0x7c7b75),
-    snow: new THREE.Color(0xdfe6ed),
+    water: new THREE.Color(0x185c7b),
+    swamp: new THREE.Color(0x394d2a),
+    plains: new THREE.Color(0x588a2e),
+    sand: new THREE.Color(0xe2c374),
+    forest: new THREE.Color(0x29561e),
+    mountain: new THREE.Color(0x616059),
+    snow: new THREE.Color(0xe8eff5),
   },
   秋: {
-    water: new THREE.Color(0x3b6e87),
-    swamp: new THREE.Color(0x6d6c45),
-    plains: new THREE.Color(0xafa056),
-    sand: new THREE.Color(0xd3bd8b),
-    forest: new THREE.Color(0x8b6a3a),
-    mountain: new THREE.Color(0x7f7972),
-    snow: new THREE.Color(0xe6eaee),
+    water: new THREE.Color(0x22556f),
+    swamp: new THREE.Color(0x52502c),
+    plains: new THREE.Color(0x9b8936),
+    sand: new THREE.Color(0xcfb173),
+    forest: new THREE.Color(0x7c4b1e),
+    mountain: new THREE.Color(0x665e56),
+    snow: new THREE.Color(0xedf1f5),
   },
   冬: {
-    water: new THREE.Color(0x3d677e),
-    swamp: new THREE.Color(0x5b6457),
-    plains: new THREE.Color(0x9da696),
-    sand: new THREE.Color(0xc8c0aa),
-    forest: new THREE.Color(0x4c6855),
-    mountain: new THREE.Color(0x8b9098),
-    snow: new THREE.Color(0xf2f6fa),
+    water: new THREE.Color(0x234e67),
+    swamp: new THREE.Color(0x424a3e),
+    plains: new THREE.Color(0x88937f),
+    sand: new THREE.Color(0xbda982),
+    forest: new THREE.Color(0x2e4c3a),
+    mountain: new THREE.Color(0x686f79),
+    snow: new THREE.Color(0xf6f9fc),
   },
 };
 
@@ -158,11 +158,11 @@ export function createTerrainVisuals(
   root.add(terrainMesh);
 
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x3a87a6,
-    roughness: 0.16,
-    metalness: 0.12,
+    color: 0x226888,
+    roughness: 0.14,
+    metalness: 0.18,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.78,
     depthWrite: false,
   });
   const waterMesh = new THREE.Mesh(new THREE.BufferGeometry(), waterMat);
@@ -173,9 +173,9 @@ export function createTerrainVisuals(
   const horizonWaterGeo = new THREE.PlaneGeometry(760, 760);
   horizonWaterGeo.rotateX(-Math.PI / 2);
   const horizonWaterMat = new THREE.MeshStandardMaterial({
-    color: 0x2f6880,
-    roughness: 0.35,
-    metalness: 0.08,
+    color: 0x1b4c63,
+    roughness: 0.3,
+    metalness: 0.12,
   });
   const horizonWater = new THREE.Mesh(horizonWaterGeo, horizonWaterMat);
   horizonWater.position.set(0, GAME_CONFIG.map.seaLevel - 0.12, 0);
@@ -351,11 +351,11 @@ export function createTerrainVisuals(
   const reedGeo = new THREE.BoxGeometry(0.08, 0.42, 0.08);
   reedGeo.translate(0, 0.21, 0);
 
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.9 });
-  const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
-  const bambooMat = new THREE.MeshStandardMaterial({ color: 0x629648, roughness: 0.65 });
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x807e78, roughness: 0.92 });
-  const reedMat = new THREE.MeshStandardMaterial({ color: 0x7e8a4a, roughness: 0.88 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x452b17, roughness: 0.9 });
+  const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
+  const bambooMat = new THREE.MeshStandardMaterial({ color: 0x447b2d, roughness: 0.6 });
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x6c6a63, roughness: 0.9 });
+  const reedMat = new THREE.MeshStandardMaterial({ color: 0x6c7a38, roughness: 0.86 });
 
   let lastSeason = initialSeason;
 
@@ -370,10 +370,10 @@ export function createTerrainVisuals(
 
     const leafBase =
       season === '秋'
-        ? new THREE.Color(0x9b5a34)
+        ? new THREE.Color(0x8e421d)
         : season === '冬'
-        ? new THREE.Color(0x3f614f)
-        : new THREE.Color(0x356436);
+        ? new THREE.Color(0x284a39)
+        : new THREE.Color(0x1f4f22);
 
     if (pines.length > 0) {
       const mTrunk = new THREE.InstancedMesh(pineTrunkGeo, trunkMat, pines.length);
@@ -398,14 +398,14 @@ export function createTerrainVisuals(
         // 仕様書11：木を切っても桜と緑が入れ替わらないよう、生成時に固定した種類（variant / id）を使う
         const isSakura = it.variant ? it.variant === 'sakura' : it.id % 13 === 0;
         if (season === '春' && isSakura) {
-          _color.setHex(0xeba6b8).multiplyScalar(it.tint);
+          _color.setHex(0xe88ea6).multiplyScalar(it.tint);
         } else if (season === '秋' && it.id % 4 === 0) {
-          _color.setHex(0xc44c2e).multiplyScalar(it.tint);
+          _color.setHex(0xb8351c).multiplyScalar(it.tint);
         } else {
           _color.copy(leafBase).multiplyScalar(it.tint);
         }
         mLeaf1.setColorAt(i, _color);
-        _color.multiplyScalar(1.08);
+        _color.multiplyScalar(1.14);
         mLeaf2.setColorAt(i, _color);
       }
       mTrunk.instanceMatrix.needsUpdate = true;
@@ -435,7 +435,7 @@ export function createTerrainVisuals(
         _dummy.updateMatrix();
         mStem.setMatrixAt(i, _dummy.matrix);
         mTop.setMatrixAt(i, _dummy.matrix);
-        _color.setHex(0x6fa14a).multiplyScalar(it.tint);
+        _color.setHex(0x528d30).multiplyScalar(it.tint);
         mTop.setColorAt(i, _color);
       }
       mStem.instanceMatrix.needsUpdate = true;
@@ -460,7 +460,7 @@ export function createTerrainVisuals(
         _dummy.scale.set(it.scale, it.scale * 0.85, it.scale);
         _dummy.updateMatrix();
         mRock.setMatrixAt(i, _dummy.matrix);
-        _color.setHex(0x88867f).multiplyScalar(it.tint);
+        _color.setHex(0x949087).multiplyScalar(it.tint);
         mRock.setColorAt(i, _color);
       }
       mRock.instanceMatrix.needsUpdate = true;
@@ -576,10 +576,10 @@ export function createTerrainVisuals(
           ? Math.max(GAME_CONFIG.map.seaLevel + 0.14, t.height + 0.12)
           : t.height + 0.025;
         const baseHex = isBridge
-          ? ((x + z) & 1) === 0 ? 0x9b7042 : 0x8f663b
-          : ((x + z) & 1) === 0 ? 0xa59a86 : 0x988e7c;
-        const edgeHex = isBridge ? 0x5c3e22 : 0x6f675b;
-        const railHex = 0x4b311a;
+          ? ((x + z) & 1) === 0 ? 0x7d532b : 0x6d4723
+          : ((x + z) & 1) === 0 ? 0x857b6c : 0x756c5f;
+        const edgeHex = isBridge ? 0x452b14 : 0x4a443b;
+        const railHex = 0x36200f;
 
         // 橋脚（水域・河川底まで伸びる支柱）& 陸地との段差を階段状に連結
         if (isBridge) {
@@ -808,11 +808,11 @@ export function createTerrainVisuals(
         const wz1 = wz0 + 1;
         const topY = t.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, t.height - 0.2) : t.height;
 
-        const checker = ((x + z) & 1) === 0 ? 1.0 : 0.955;
+        const checker = ((x + z) & 1) === 0 ? 1.0 : 0.91;
         if (t.isRiver) {
-          _color.setHex(0x4b7485).multiplyScalar(checker);
+          _color.setHex(0x2d586b).multiplyScalar(checker);
         } else if (t.surface === 'sand') {
-          _color.setHex(season === '冬' ? 0xc8c0aa : 0xd2be8d).multiplyScalar(checker);
+          _color.setHex(season === '冬' ? 0xb8ad92 : 0xdcc07c).multiplyScalar(checker);
         } else {
           _color.copy(palette[t.biome]).multiplyScalar(checker);
         }
@@ -845,7 +845,7 @@ export function createTerrainVisuals(
           wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
         }
 
-        const sideHex = t.surface === 'sand' ? 0xb49f73 : GAME_CONFIG.biomes[t.biome].sideHex;
+        const sideHex = t.surface === 'sand' ? 0x9a7e48 : GAME_CONFIG.biomes[t.biome].sideHex;
         _sideColor.setHex(sideHex);
 
         const getNeighborTop = (nx: number, nz: number): number => {
@@ -859,7 +859,7 @@ export function createTerrainVisuals(
           pushQuad(
             wx0, nhS, wz1, wx1, nhS, wz1, wx1, topY, wz1, wx0, topY, wz1,
             0, 0, 1,
-            _sideColor.r * 0.94, _sideColor.g * 0.94, _sideColor.b * 0.94
+            _sideColor.r * 0.92, _sideColor.g * 0.92, _sideColor.b * 0.92
           );
         }
         const nhN = getNeighborTop(x, z - 1);
@@ -867,7 +867,7 @@ export function createTerrainVisuals(
           pushQuad(
             wx1, nhN, wz0, wx0, nhN, wz0, wx0, topY, wz0, wx1, topY, wz0,
             0, 0, -1,
-            _sideColor.r * 0.82, _sideColor.g * 0.82, _sideColor.b * 0.82
+            _sideColor.r * 0.68, _sideColor.g * 0.68, _sideColor.b * 0.68
           );
         }
         const nhE = getNeighborTop(x + 1, z);
@@ -875,7 +875,7 @@ export function createTerrainVisuals(
           pushQuad(
             wx1, nhE, wz1, wx1, nhE, wz0, wx1, topY, wz0, wx1, topY, wz1,
             1, 0, 0,
-            _sideColor.r * 0.88, _sideColor.g * 0.88, _sideColor.b * 0.88
+            _sideColor.r * 0.80, _sideColor.g * 0.80, _sideColor.b * 0.80
           );
         }
         const nhW = getNeighborTop(x - 1, z);
@@ -883,7 +883,7 @@ export function createTerrainVisuals(
           pushQuad(
             wx0, nhW, wz0, wx0, nhW, wz1, wx0, topY, wz1, wx0, topY, wz0,
             -1, 0, 0,
-            _sideColor.r * 0.78, _sideColor.g * 0.78, _sideColor.b * 0.78
+            _sideColor.r * 0.62, _sideColor.g * 0.62, _sideColor.b * 0.62
           );
         }
       }
@@ -1279,31 +1279,31 @@ export function createTerrainVisuals(
 
   const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
     terrainMat.emissive.copy(skyColor);
-    terrainMat.emissiveIntensity = weight * 0.85;
+    terrainMat.emissiveIntensity = weight * 0.28;
     roadMat.emissive.copy(skyColor);
-    roadMat.emissiveIntensity = weight * 0.72;
+    roadMat.emissiveIntensity = weight * 0.22;
     waterMat.emissive.copy(skyColor);
-    waterMat.emissiveIntensity = weight * 1.15;
+    waterMat.emissiveIntensity = weight * 0.36;
     horizonWaterMat.emissive.copy(skyColor);
-    horizonWaterMat.emissiveIntensity = weight * 1.1;
+    horizonWaterMat.emissiveIntensity = weight * 0.34;
 
     trunkMat.emissive.copy(skyColor);
-    trunkMat.emissiveIntensity = weight * 0.85;
+    trunkMat.emissiveIntensity = weight * 0.28;
     pineLeafMat.emissive.copy(skyColor);
-    pineLeafMat.emissiveIntensity = weight * 0.85;
+    pineLeafMat.emissiveIntensity = weight * 0.28;
     bambooMat.emissive.copy(skyColor);
-    bambooMat.emissiveIntensity = weight * 0.85;
+    bambooMat.emissiveIntensity = weight * 0.28;
     rockMat.emissive.copy(skyColor);
-    rockMat.emissiveIntensity = weight * 0.85;
+    rockMat.emissiveIntensity = weight * 0.28;
     reedMat.emissive.copy(skyColor);
-    reedMat.emissiveIntensity = weight * 0.85;
+    reedMat.emissiveIntensity = weight * 0.28;
   };
 
   const animateWater = (timeSec: number) => {
     // 仕様書11：タイトル画面等で生きている水面に見えるよう微細な波の揺らぎを加える
     waterMesh.position.y = Math.sin(timeSec * 1.15) * 0.025;
     horizonWater.position.y = GAME_CONFIG.map.seaLevel - 0.12 + Math.sin(timeSec * 0.9 + 0.7) * 0.02;
-    waterMat.opacity = 0.7 + Math.sin(timeSec * 1.4) * 0.04;
+    waterMat.opacity = 0.76 + Math.sin(timeSec * 1.4) * 0.04;
   };
 
   rebuildTerrain(initialSeason);

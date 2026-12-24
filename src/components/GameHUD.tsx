@@ -54,6 +54,7 @@ import {
 } from './Icons';
 import { SaveLoadModal } from './SaveLoadModal';
 import { TopUtilityControls } from './TopUtilityModals';
+import { OpeningGuide } from './OpeningGuide';
 
 type DockTab = 'build' | 'jobs' | 'military' | 'research' | 'report' | null;
 
@@ -119,6 +120,7 @@ interface GameHUDProps {
   onReturnTitle: () => void;
   onExportSave: () => SavedGameData | null;
   onImportSave: (data: SavedGameData) => void;
+  onDismissOpeningGuide: () => void;
 }
 
 function formatBuildTime(hours: number): string {
@@ -150,7 +152,7 @@ function formatNet(n: number): string {
 
 const RESOURCE_META: Array<{ key: ResourceKey; label: string; Icon: React.FC<{ className?: string }> }> = [
   { key: 'gold', label: 'ゴールド', Icon: GoldIcon },
-  { key: 'food', label: '食糧', Icon: RiceBaleIcon },
+  { key: 'food', label: '食糧（パン）', Icon: RiceBaleIcon },
   { key: 'wood', label: '木', Icon: WoodIcon },
   { key: 'stone', label: '石', Icon: StoneIcon },
 ];
@@ -260,7 +262,7 @@ const CitizenStatusPanel: React.FC<{
               />
             </div>
             <div className="mt-1 flex items-center justify-between text-[10px]">
-              <span className="text-[#a89f8e]">携行食糧</span>
+              <span className="text-[#a89f8e]">携行パン</span>
               <span className="font-bold text-[#f5cb5c] tabular-nums">
                 {citizen.carriedFood ?? 0} / {GAME_CONFIG.economy.hunger.maxCarriedFood}
               </span>
@@ -547,16 +549,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onReturnTitle,
   onExportSave,
   onImportSave,
+  onDismissOpeningGuide,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
   const [buildCategory, setBuildCategory] = useState<BuildingCategory>('civil');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [showNationDebug, setShowNationDebug] = useState(false);
   const [defeatLoadOpen, setDefeatLoadOpen] = useState(false);
+  const [guideHidesBottom, setGuideHidesBottom] = useState(false);
+  const [guidePausesTime, setGuidePausesTime] = useState(false);
+  const [topModalPaused, setTopModalPaused] = useState(false);
 
   useEffect(() => {
-    onSetOverlayPaused(defeatLoadOpen);
-  }, [defeatLoadOpen, onSetOverlayPaused]);
+    onSetOverlayPaused(defeatLoadOpen || guidePausesTime || topModalPaused);
+  }, [defeatLoadOpen, guidePausesTime, topModalPaused, onSetOverlayPaused]);
 
   // 仕様書9：部隊編成・外交フォーム状態
   const [newSquadSize, setNewSquadSize] = useState(3);
@@ -688,7 +694,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* === 上部バー === */}
       <header className="pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 px-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]">
         <div className="flex min-w-0 items-center gap-3 overflow-x-auto">
-          <div className="flex shrink-0 flex-col leading-tight">
+          <div data-guide-id="guide-date" className="flex shrink-0 flex-col leading-tight">
             <span className="whitespace-nowrap text-xs font-bold tracking-wide text-[#f7f1e3] tabular-nums">
               {snap.year}年 {snap.month}月 {snap.day}日
             </span>
@@ -697,7 +703,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <div className="h-7 w-px shrink-0 bg-[#3a342b]" />
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div data-guide-id="guide-clock" className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={onTogglePause}
@@ -775,8 +781,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               return (
                 <div
                   key={key}
+                  data-guide-id={`guide-res-${key}`}
                   className="flex shrink-0 items-center gap-1.5"
-                  title={`${label}（宮廷・倉庫に搬入済の量のみ）`}
+                  title={
+                    key === 'food'
+                      ? `${label}（パン2個＝1銭・宮廷・倉庫に搬入済の量のみ）`
+                      : `${label}（宮廷・倉庫に搬入済の量のみ）`
+                  }
                 >
                   <Icon className="h-5 w-5 shrink-0" />
                   <div className="flex flex-col leading-none">
@@ -798,14 +809,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <div className="h-7 w-px shrink-0 bg-[#3a342b]" />
 
-          <div className="flex shrink-0 items-center gap-1.5" title="人口 / 居住可能人口">
+          <div data-guide-id="guide-pop" className="flex shrink-0 items-center gap-1.5" title="人口 / 居住可能人口">
             <PopulationIcon className="h-5 w-5 shrink-0" />
             <span className="whitespace-nowrap text-xs font-bold text-[#f7f1e3] tabular-nums">
               {snap.population}/{snap.housingCap}
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5" title="兵力（兵士＋雑兵） / 最大兵力">
+          <div data-guide-id="guide-soldiers" className="flex shrink-0 items-center gap-1.5" title="兵力（兵士＋雑兵） / 最大兵力">
             <SoldierIcon className="h-5 w-5 shrink-0" />
             <span className="whitespace-nowrap text-xs font-bold text-[#f7f1e3] tabular-nums">
               {snap.soldiers + snap.recruitCount}/{snap.maxSoldiers}
@@ -854,7 +865,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           lastAiCallStatus={snap.lastAiCallStatus}
           aiCallInFlight={snap.aiCallInFlight}
           nationColorMap={Object.fromEntries(snap.nationReports.map((nr) => [nr.id, nr.borderColor]))}
-          onOverlayOpenChange={onSetOverlayPaused}
+          onOverlayOpenChange={setTopModalPaused}
         />
       </header>
 
@@ -897,16 +908,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <span>進入不可（壁・塀・水）</span>
             </span>
             <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 bg-[#ec4899]" />
+              <span>出入口</span>
+            </span>
+            <span className="flex items-center gap-1.5">
               <span className="inline-block h-2.5 w-2.5 bg-[#3b82f6]" />
               <span>職員・整列位置（兵舎・市場）</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2.5 w-2.5 bg-[#10b981]" />
-              <span>出入口・荷物・作業位置</span>
+              <span>荷物・作業位置</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-0.5 w-3 bg-[#facc15]" />
               <span>移動経路</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 border border-[#facc15] bg-[#a855f7]/60" />
+              <span>計画（地区・道・城壁）</span>
             </span>
           </div>
         )}
@@ -1196,6 +1215,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       </div>
 
       {/* === 下部エリア（展開パネル＋5アイコンドック） === */}
+      {!guideHidesBottom && (
       <div className="mt-auto flex flex-col items-center">
         {/* 建築アイコン 0.5秒長押しで上側に表示される説明・効果カード */}
         {activeTab === 'build' && inspectedCfg && (
@@ -2369,6 +2389,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           移動 WASD・右ドラッグ ／ 回転 Q・E ／ 建物回転 R ／ 拡縮 ホイール ／ 速度 Space・1-5
         </div>
       </div>
+      )}
+
+      {/* === 新規ゲーム開始時の案内（市民の会話・UI強調・建設誘導） === */}
+      {snap.showOpeningGuide && !snap.defeat && !snap.victory && (
+        <OpeningGuide
+          snap={snap}
+          onDismiss={onDismissOpeningGuide}
+          onSetOverlayPaused={setGuidePausesTime}
+          onGuideHideBottomChange={setGuideHidesBottom}
+          onSetSpeed={onSetSpeed}
+        />
+      )}
 
       {/* === 勝利画面 === */}
       {snap.victory && (

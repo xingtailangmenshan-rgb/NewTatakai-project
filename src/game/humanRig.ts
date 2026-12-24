@@ -303,12 +303,12 @@ function buildOutfitTemplate(
   const cargo = new SlotPartCollector();
 
   if (job === 'farmer') {
-    const strawHat = 0xe6c86e;
-    const hatShade = 0xc49f47;
-    const indigo = 0x456b5e;
-    const trouser = 0x524b3f;
-    const wood = 0x7c5330;
-    const iron = 0x7e8790;
+    const strawHat = 0xf2d062;
+    const hatShade = 0xb88d2c;
+    const indigo = 0x26544d;
+    const trouser = 0x3b352c;
+    const wood = 0x6b411f;
+    const iron = 0x87929e;
 
     head.add(0.38, 0.03, 0.38, 0, 0.21, 0, strawHat);
     head.add(0.26, 0.04, 0.26, 0, 0.24, 0, strawHat);
@@ -330,12 +330,12 @@ function buildOutfitTemplate(
     rightWeapon.add(0.14, 0.04, 0.19, 0, 0.46, 0.09, iron, 'metal', 0.32);
     rightWeapon.add(0.14, 0.09, 0.032, 0, 0.42, 0.175, iron, 'metal', 0.32);
   } else if (job === 'lumberjack') {
-    const coat = 0x7c462b;
-    const vest = 0x3f4e3c;
-    const band = 0xe8e0d0;
-    const pant = 0x3a3630;
-    const wood = 0x9a6b3e;
-    const iron = 0x929ba6;
+    const coat = 0x8a381d;
+    const vest = 0x283825;
+    const band = 0xf5efe0;
+    const pant = 0x2a2722;
+    const wood = 0x8c592a;
+    const iron = 0xa0abb8;
 
     addHairAndKnot(head, BASE_HAIR, band);
     head.add(0.205, 0.036, 0.205, 0, 0.17, 0, band);
@@ -385,12 +385,12 @@ function buildOutfitTemplate(
     rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, 0.19, iron, 'metal', 0.26);
     rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, -0.19, iron, 'metal', 0.26);
   } else if (job === 'carrier') {
-    const hanten = 0x2d537a;
-    const sash = 0xd99638;
-    const headBand = 0xebe4d4;
-    const pant = 0x41444c;
-    const pole = 0x8e6234;
-    const basket = 0xc5a258;
+    const hanten = 0x1d4675;
+    const sash = 0xe89c28;
+    const headBand = 0xf5efe0;
+    const pant = 0x2e3138;
+    const pole = 0x7d5024;
+    const basket = 0xd6ae4e;
 
     addHairAndKnot(head, BASE_HAIR, headBand);
     head.add(0.205, 0.036, 0.205, 0, 0.172, 0, headBand);

@@ -124,7 +124,7 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
 
   return (
     <>
-      <div className="ui-panel flex shrink-0 items-center gap-1.5">
+      <div data-guide-id="guide-right-utils" className="ui-panel flex shrink-0 items-center gap-1.5">
         {isPlaying && hasCapital && onFocusCapital && (
           <button
             type="button"

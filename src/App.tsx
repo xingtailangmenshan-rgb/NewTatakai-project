@@ -114,6 +114,7 @@ export default function App() {
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onExportSave={() => engineRef.current?.exportSaveData() ?? null}
           onImportSave={(data) => engineRef.current?.importSaveData(data)}
+          onDismissOpeningGuide={() => engineRef.current?.dismissOpeningGuide()}
         />
       )}
     </main>

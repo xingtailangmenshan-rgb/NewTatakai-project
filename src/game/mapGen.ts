@@ -285,30 +285,38 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
 
       const u1 = warpX * c1 - warpZ * s1;
       const v1 = warpX * s1 + warpZ * c1;
-      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.56 + 120, v1 * 1.15 + 120, 96, seed + 201) * 2.0 - 1.0);
+      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.82 + 120, v1 * 1.45 + 120, 74, seed + 201) * 2.0 - 1.0);
 
       const u2 = warpX * c2 - warpZ * s2;
       const v2 = warpX * s2 + warpZ * c2;
-      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 0.72 + 40, v2 * 1.15 + 200, 52, seed + 257) * 2.0 - 1.0);
+      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 1.05 + 40, v2 * 1.45 + 200, 42, seed + 257) * 2.0 - 1.0);
 
       const detailRidge =
-        1.0 - Math.abs(perlin2D(warpX * 1.1 + 80, warpZ * 1.1 + 160, 28, seed + 293) * 2.0 - 1.0);
+        1.0 - Math.abs(perlin2D(warpX * 1.35 + 80, warpZ * 1.35 + 160, 26, seed + 293) * 2.0 - 1.0);
+
+      // 仕様書13：山の数と規模をおよそ2倍にするための追加峰ノイズ
+      const peakCluster = Math.max(
+        0,
+        perlin2D(tsx * 1.45 + 150, tsz * 1.45 + 80, 48, seed + 613) * 1.0 - 0.44
+      );
+      const peakBoost = Math.pow(peakCluster / 0.56, 1.45) * 0.24;
 
       const nx = (x - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
       const nz = (z - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
       const seaProj = nx * seaDx + nz * seaDz;
       const edgeDist = Math.hypot(nx, nz);
       const seaDrop = Math.max(0, seaProj - 0.22) * 0.36 + Math.max(0, edgeDist - 0.84) * 0.28;
-      const basinGuard = Math.max(0, 0.48 - Math.hypot(nx * 1.02, nz * 1.02)) * 0.14;
+      const basinGuard = Math.max(0, 0.48 - Math.hypot(nx * 1.02, nz * 1.02)) * 0.12;
 
       const passVal = perlin2D(tsx + 260, tsz + 170, 80, seed + 307);
       const passCut = Math.max(0, 0.40 - passVal) * 0.08;
 
       const rVal =
-        e * 0.68 +
-        Math.pow(ridge1, 2.2) * 0.20 +
-        Math.pow(ridge2, 2.4) * 0.08 +
-        Math.pow(detailRidge, 2.6) * 0.02 +
+        e * 0.56 +
+        Math.pow(ridge1, 1.9) * 0.28 +
+        Math.pow(ridge2, 2.1) * 0.14 +
+        Math.pow(detailRidge, 2.4) * 0.04 +
+        peakBoost +
         basinGuard -
         seaDrop -
         passCut;
@@ -348,7 +356,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   }
   const seaNorm = Math.max(0.12, Math.min(0.62, (seaBin + 0.5) / 256));
 
-  // 緩やかな段丘スケーリング（広い平地・穏やかな丘・山岳部のみ滑らかに隆起）
+  // 仕様書13：山を約2倍の規模・数にしつつ、中腹は緩やかで建築可能・頂上のみ急峻（雪山）
   for (let z = 0; z < MAP_SIZE; z++) {
     for (let x = 0; x < MAP_SIZE; x++) {
       const i = z * MAP_SIZE + x;
@@ -360,22 +368,23 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         waterHeight[i] = SEA_LEVEL;
       } else {
         const lt = (n - seaNorm) / Math.max(0.001, 1.0 - seaNorm);
-        if (lt < 0.30) {
+        if (lt < 0.24) {
           height[i] = 0.5;
-        } else if (lt < 0.47) {
+        } else if (lt < 0.39) {
           height[i] = 1.0;
-        } else if (lt < 0.61) {
+        } else if (lt < 0.50) {
           height[i] = 1.5;
-        } else if (lt < 0.72) {
+        } else if (lt < 0.58) {
           height[i] = 2.0;
         } else {
-          const mt = (lt - 0.72) / 0.28;
-          // 仕様書11：山はさらに緩やかに（中腹は広く緩やか、頂上のみ急峻）
-          let h = 2.0 + Math.pow(mt, 1.85) * (MAX_ELEVATION - 2.0);
-          if (h > 4.2) {
-            const altT = Math.min(1.0, (h - 4.2) / Math.max(1.0, MAX_ELEVATION - 4.2));
-            const gentleCrag = perlin2D(tsx, tsz, 28, seed + 701) * 2.0 - 1.0;
-            h = Math.max(3.5, Math.min(MAX_ELEVATION, h + gentleCrag * 0.48 * altT));
+          const mt = (lt - 0.58) / 0.42;
+          // 中腹（mt < 0.6）は緩やかに上がり、山頂（mt >= 0.6）で急峻に雪山へ到達
+          const curve = mt < 0.6 ? Math.pow(mt / 0.6, 1.25) * 0.52 : 0.52 + Math.pow((mt - 0.6) / 0.4, 1.75) * 0.48;
+          let h = 2.0 + curve * (MAX_ELEVATION - 2.0);
+          if (h > 4.5) {
+            const altT = Math.min(1.0, (h - 4.5) / Math.max(1.0, MAX_ELEVATION - 4.5));
+            const gentleCrag = perlin2D(tsx, tsz, 24, seed + 701) * 2.0 - 1.0;
+            h = Math.max(4.0, Math.min(MAX_ELEVATION, h + gentleCrag * 0.55 * altT));
           }
           height[i] = snapHalf(h);
         }

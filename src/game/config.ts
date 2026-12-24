@@ -145,7 +145,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.18',
+  version: '0.19',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -215,7 +215,7 @@ export const GAME_CONFIG = {
     initialResources: {
       gold: 0,
       food: 50,
-      wood: 60, // 道や橋もすぐ試せるよう余裕を確保
+      wood: 200, // 仕様書13：初期木材200
       stone: 0,
     } as ResourceAmount,
     baseStorage: {
@@ -235,16 +235,18 @@ export const GAME_CONFIG = {
     buildingStorageCap: 60,
     marketStorageCap: 100, // 仕様書12：市場専用の食糧貯蓄上限
     hunger: {
-      maxCarriedFood: 10, // 1人が携帯できる食糧の上限
-      restockThreshold: 3, // 食糧が3個以下になったら市場へ買いに行く
-      eatTriggerPct: 40, // 満腹度40%以下で食糧を食べ始める
+      maxCarriedFood: 10, // 1人が携帯できるパンの上限
+      restockThreshold: 3, // パンが3個以下になったら市場へ買いに行く
+      eatTriggerPct: 40, // 満腹度40%以下でパンを食べ始める
       eatTargetPct: 80, // 80%以上に達するまで消費
-      foodRestorePct: 30, // 食糧1個で30%回復
+      foodRestorePct: 30, // パン1個で30%回復
       hungrySpeedThresholdPct: 30, // 30%以下で空腹アイコン＋移動0.6倍
       hungrySpeedMult: 0.6,
       drainMinPctPerHour: 6, // 就寝外1時間につき6〜10%減少
       drainMaxPctPerHour: 10,
-      foodPriceGold: 2, // 食糧1つにつき2銭
+      foodPriceGold: 0.5, // パン1個あたり換算（必ず2個単位で購入）
+      foodBundleSize: 2, // 仕様書13：パンは2個で1銭（1個だけでは買えない）
+      foodBundlePriceGold: 1, // 2個で1銭
     },
     carrierMaxLoad: 30,
     carrierLoadHoursPerUnit: 1 / 60, // 荷の積み下ろし：1個につきゲーム内1分
@@ -699,8 +701,8 @@ export const GAME_CONFIG = {
       maxHp: 240,
       cost: { wood: 100 },
       buildHours: 2.0,
-      effectText: '商人5人まで・食糧販売（1個2銭）・貯蓄100',
-      description: '5つの屋台と荷積場を備えた市場。荷運びが食糧を運び込み、商人が住民へ食糧を1個2銭で販売して国の金銭が増えます。',
+      effectText: '商人5人まで・パン販売（2個1銭）・貯蓄100',
+      description: '5つの屋台と荷積場を備えた市場。荷運びが食糧（パン）を運び込み、商人が住民へパンを2個＝1銭で販売して国の金銭が増えます。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -913,14 +915,14 @@ export const GAME_CONFIG = {
     distance: 220,
   },
 
-  // === バイオーム配色 ===
+  // === バイオーム配色（ver. 0.19 コントラスト強化） ===
   biomes: {
-    water: { name: '水域', topHex: 0x3b7a94, sideHex: 0x355c6e },
-    swamp: { name: '沼地', topHex: 0x5c6e4b, sideHex: 0x4d4a3a },
-    plains: { name: '平原', topHex: 0x88ab59, sideHex: 0x7c6142 },
-    sand: { name: '砂浜', topHex: 0xd9c793, sideHex: 0xb9a26d },
-    forest: { name: '森林', topHex: 0x568443, sideHex: 0x675038 },
-    mountain: { name: '山岳', topHex: 0x7e7d78, sideHex: 0x64625e },
-    snow: { name: '雪山', topHex: 0xe7edf2, sideHex: 0x9aa3ad },
+    water: { name: '水域', topHex: 0x206582, sideHex: 0x1c4152 },
+    swamp: { name: '沼地', topHex: 0x435634, sideHex: 0x333125 },
+    plains: { name: '平原', topHex: 0x6b973b, sideHex: 0x61482c },
+    sand: { name: '砂浜', topHex: 0xdcc07c, sideHex: 0xa2864d },
+    forest: { name: '森林', topHex: 0x346226, sideHex: 0x4c3723 },
+    mountain: { name: '山岳', topHex: 0x66645d, sideHex: 0x484641 },
+    snow: { name: '雪山', topHex: 0xf1f5f9, sideHex: 0x7c8693 },
   } as Record<BiomeType, { name: string; topHex: number; sideHex: number }>,
 } as const;
