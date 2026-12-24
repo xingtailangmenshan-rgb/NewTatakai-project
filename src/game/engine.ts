@@ -10,6 +10,7 @@ import {
   type EnemyActionKind,
   type FormationType,
   type HumanJob,
+  type MarchStyle,
   type ResourceAmount,
   type ResourceKey,
   type RulePersonality,
@@ -36,6 +37,7 @@ import {
   getFarmFieldLocalSpots,
   getGateDoorwayTiles,
   getMarketBuyerPointsLocal,
+  getWalkableBuildingTilePointWorld,
   hasLineOfSightSubcell,
   isBuildingTileWalkable,
   isBuildingWorldPosWalkable,
@@ -268,6 +270,11 @@ interface CitizenActor {
   buyStallIndex: number;
   buyTimerHours: number;
   merchantStallIndex: number;
+  // Ver.0.20 個別兵士命令
+  manualOrder: 'move' | 'hold' | null;
+  manualTargetX: number;
+  manualTargetZ: number;
+  manualTargetId: string | null;
 }
 
 interface ActiveBattleState {
@@ -473,13 +480,22 @@ export class GameEngine {
   private hoverPlacement: PlacementValidation | null = null;
   private lockedPlacement: PlacementValidation | null = null;
 
-  // 侵略・決戦モード（仕様書7）
+  // 侵略・決戦モード（仕様書7 / Ver.0.20 行軍様式・個別命令）
   private invasionPlanningMode = false;
   private invasionActive = false;
   private invasionTargetIds: string[] = [];
   private invasionDeployCount = 1;
   private attackFormation: FormationType = 'line';
   private defenseFormation: FormationType = 'line';
+  private attackMarchStyle: MarchStyle = 'vanguard_screen';
+  private defenseMarchStyle: MarchStyle = 'defense_line';
+  private soldierMoveCommandMode = false;
+  private manualTargetRing: THREE.Mesh;
+  private unreachableWorkTargets = new Map<string, Map<number, number>>();
+  private dayStartResources: ResourceAmount = { ...GAME_CONFIG.economy.initialResources };
+  private lastCompletedDayIndex = 0;
+  private dailyResourceNetHistory: Array<{ gold: number; food: number; wood: number; stone: number }> = [];
+  private lastTacticalLogHours = new Map<number, number>();
   private activeBattle: ActiveBattleState | null = null;
 
   private lastSeason = '春';
@@ -623,6 +639,20 @@ export class GameEngine {
     this.selectionRing.visible = false;
     this.selectionRing.renderOrder = 4;
     this.worldGroup.add(this.selectionRing);
+
+    const manualGeo = new THREE.RingGeometry(0.26, 0.42, 20);
+    manualGeo.rotateX(-Math.PI / 2);
+    const manualMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.manualTargetRing = new THREE.Mesh(manualGeo, manualMat);
+    this.manualTargetRing.visible = false;
+    this.manualTargetRing.renderOrder = 4;
+    this.worldGroup.add(this.manualTargetRing);
 
     const bSelGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(-0.5, 0.16, -0.5),
@@ -781,6 +811,7 @@ export class GameEngine {
     this.inspectionOverlayVisible = false;
     this.inspectionGroup.visible = false;
     this.clearInspectionOverlay();
+    this.terrainVisuals?.setTreesVisible(true);
     this.terrainVisuals?.setGridVisible(false);
     this.screen = 'title';
     this.speedIndex = 0;
@@ -825,11 +856,58 @@ export class GameEngine {
     return this.wars.some((w) => w.nationA === nationId || w.nationB === nationId);
   };
 
+  private inferGoalAndSubGoal(
+    action: EnemyActionKind,
+    reason: string
+  ): { goal: string; subGoal: string } {
+    if (action === '侵攻') {
+      return { goal: '覇権拡大と敵戦力の撃破', subGoal: '兵力優勢の確認と進軍展開' };
+    }
+    if (action === '防衛') {
+      return { goal: '自国領土と中枢拠点の防衛', subGoal: reason.includes('行軍') || reason.includes('迎撃') ? '敵軍動向への即時陣形対応' : '領内接近敵への迎撃配備' };
+    }
+    if (action === '撤退') {
+      return { goal: '戦力温存と戦線立て直し', subGoal: reason.includes('食糧') ? '補給確保のため撤収' : '損耗抑止・防衛回帰' };
+    }
+    if (action === '講和') {
+      return { goal: '停戦による国力回復', subGoal: '戦後復興と領土安定化' };
+    }
+    if (reason.includes('農場') || reason.includes('農夫')) {
+      return { goal: '食糧自給の確立と安定供給', subGoal: '農地生産力の増強' };
+    }
+    if (reason.includes('市場') || reason.includes('商人')) {
+      return { goal: '住民満腹と税収循環の維持', subGoal: '市場流通網の拡充' };
+    }
+    if (reason.includes('荷運び')) {
+      return { goal: '物流停滞の解消', subGoal: '輸送人手の補充' };
+    }
+    if (reason.includes('伐採') || reason.includes('木')) {
+      return { goal: '建材（木材）の安定確保', subGoal: '林業拠点と木こりの確保' };
+    }
+    if (reason.includes('倉庫')) {
+      return { goal: '貯蔵容量の拡張', subGoal: '倉庫新設による溢れ防止' };
+    }
+    if (reason.includes('民家') || reason.includes('移住')) {
+      return { goal: '国力基盤（人口）の拡大', subGoal: '住居整備と新規移住の推進' };
+    }
+    if (reason.includes('石') || reason.includes('城壁') || reason.includes('役所')) {
+      return { goal: '防衛インフラと領土の強化', subGoal: reason.includes('城壁') ? '城壁防衛線の構築' : '役所による領土・資源圏拡張' };
+    }
+    if (reason.includes('兵') || reason.includes('訓練') || reason.includes('兵舎')) {
+      return { goal: '軍事力の増強と抑止力確保', subGoal: '兵舎整備と均衡ある兵種訓練' };
+    }
+    return { goal: '国力の安定発展', subGoal: '計画に沿った内政執行' };
+  }
+
   private pushEnemyActionLog(
     nation: NationState,
     action: EnemyActionKind,
-    reason: string
+    reason: string,
+    goal?: string,
+    subGoal?: string,
+    detail?: string
   ): void {
+    const inferred = this.inferGoalAndSubGoal(action, reason);
     const cal = this.getCalendar();
     const dateText = `${cal.year}年${cal.month}月${cal.day}日 ${String(cal.hour).padStart(2, '0')}:00`;
     const entry: EnemyActionLogEntry = {
@@ -841,6 +919,9 @@ export class GameEngine {
       nationColor: nation.borderColor,
       personality: nation.rulePersonality ?? '知将',
       action,
+      goal: goal ?? inferred.goal,
+      subGoal: subGoal ?? inferred.subGoal,
+      detail: detail ?? reason,
       reason,
     };
     this.enemyActionLogs.unshift(entry);
@@ -961,10 +1042,11 @@ export class GameEngine {
     if (this.screen !== 'playing') return;
     this.inspectionOverlayVisible = !this.inspectionOverlayVisible;
     this.inspectionGroup.visible = this.inspectionOverlayVisible;
+    this.terrainVisuals?.setTreesVisible(!this.inspectionOverlayVisible);
     if (this.inspectionOverlayVisible) {
       this.inspectionRebuildTimer = 0;
       this.rebuildInspectionOverlay();
-      this.showToast('調査表示をオンにしました（赤=進入不可 / 水=荷運び道 / 緑=作業地点 / 黄=経路）。', 'info');
+      this.showToast('調査表示をオンにしました（木を非表示化・赤=進入不可 / 水=荷運び道 / 緑=作業地点 / 黄=経路）。', 'info');
     } else {
       this.clearInspectionOverlay();
     }
@@ -1393,6 +1475,99 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
+  public setAttackMarchStyle(style: MarchStyle): void {
+    this.attackMarchStyle = style;
+    for (const s of this.squads) {
+      if (s.nationId === 0 && s.order !== 'defend' && s.order !== 'intercept') {
+        s.marchStyle = style;
+      }
+    }
+    gameAudio.play('ui_confirm', 'GameEngine.setAttackMarchStyle');
+    this.showToast(`侵攻行軍を「${GAME_CONFIG.marchStyles[style].name}」に変更しました。`, 'info');
+    this.emitSnapshot(true);
+  }
+
+  public setDefenseMarchStyle(style: MarchStyle): void {
+    this.defenseMarchStyle = style;
+    for (const s of this.squads) {
+      if (s.nationId === 0 && (s.order === 'defend' || s.order === 'intercept')) {
+        s.marchStyle = style;
+      }
+    }
+    gameAudio.play('ui_confirm', 'GameEngine.setDefenseMarchStyle');
+    this.showToast(`防衛行軍を「${GAME_CONFIG.marchStyles[style].name}」に変更しました。`, 'info');
+    this.emitSnapshot(true);
+  }
+
+  public setSoldierMoveCommandMode(enabled: boolean): void {
+    if (this.screen !== 'playing' || this.victory) return;
+    const sel = this.selectedCitizenId ? this.citizens.find((c) => c.id === this.selectedCitizenId) : null;
+    if (enabled && (!sel || sel.nationId !== 0 || sel.job !== 'soldier')) return;
+    this.soldierMoveCommandMode = enabled;
+    if (enabled) {
+      if (this.activeBuildType) this.selectBuildType(null, true);
+      this.invasionPlanningMode = false;
+      this.showToast(`${sel!.name}の移動先マップ地点をクリック／タップしてください。`, 'info');
+    }
+    gameAudio.play(enabled ? 'ui_confirm' : 'ui_cancel', 'GameEngine.setSoldierMoveCommandMode');
+    this.emitSnapshot(true);
+  }
+
+  public commandCitizenMove(citizenId: string, wx: number, wz: number): void {
+    const c = this.citizens.find((x) => x.id === citizenId);
+    if (!c || c.nationId !== 0 || c.job !== 'soldier') return;
+    const safe = this.snapWalkableWorld(wx, wz);
+    c.manualOrder = 'move';
+    c.manualTargetX = safe.wx;
+    c.manualTargetZ = safe.wz;
+    c.manualTargetId = null;
+    c.rallyTimerHours = 0;
+    c.rallyBarrackId = null;
+    c.isSleepingInside = false;
+    c.isSleepingOutside = false;
+    c.rig.root.visible = true;
+    c.status = '進軍中';
+    c.destination = `指定地点へ移動(${Math.round(safe.wx)}, ${Math.round(safe.wz)})`;
+    this.clearCitizenRoute(c);
+    this.soldierMoveCommandMode = false;
+    gameAudio.play('ui_confirm', 'GameEngine.commandCitizenMove');
+    this.showToast(`${c.name}に単独移動を命令しました。`, 'info');
+    this.emitSnapshot(true);
+  }
+
+  public commandCitizenHold(citizenId: string): void {
+    const c = this.citizens.find((x) => x.id === citizenId);
+    if (!c || c.nationId !== 0 || c.job !== 'soldier') return;
+    c.manualOrder = 'hold';
+    c.manualTargetX = c.rig.root.position.x;
+    c.manualTargetZ = c.rig.root.position.z;
+    c.manualTargetId = null;
+    c.rallyTimerHours = 0;
+    c.rallyBarrackId = null;
+    c.isSleepingInside = false;
+    c.isSleepingOutside = false;
+    c.rig.root.visible = true;
+    c.status = '警戒中';
+    c.destination = '現在地待機（個別命令）';
+    this.clearCitizenRoute(c);
+    this.soldierMoveCommandMode = false;
+    gameAudio.play('ui_confirm', 'GameEngine.commandCitizenHold');
+    this.showToast(`${c.name}に現在地での迎撃・待機を命令しました。`, 'info');
+    this.emitSnapshot(true);
+  }
+
+  public clearCitizenManualOrder(citizenId: string): void {
+    const c = this.citizens.find((x) => x.id === citizenId);
+    if (!c || c.nationId !== 0) return;
+    c.manualOrder = null;
+    c.manualTargetId = null;
+    this.soldierMoveCommandMode = false;
+    this.clearCitizenRoute(c);
+    gameAudio.play('ui_confirm', 'GameEngine.clearCitizenManualOrder');
+    this.showToast(`${c.name}を自動・部隊指揮に戻しました。`, 'info');
+    this.emitSnapshot(true);
+  }
+
   public chargeBattle(): void {
     if (!this.activeBattle || this.activeBattle.phase !== 'forming') return;
     if (this.activeBattle.attackerNationId !== 0 && this.activeBattle.defenderNationId !== 0) return;
@@ -1473,6 +1648,7 @@ export class GameEngine {
         targetWx: tc.wx,
         targetWz: tc.wz,
         formation: this.attackFormation,
+        marchStyle: this.attackMarchStyle,
       });
       this.showToast(`兵士${sendCount}名が出陣しました！（進軍中）`, 'success');
       this.notifyAiWorldEvent(
@@ -1513,9 +1689,11 @@ export class GameEngine {
   }
 
   public clearSelectedCitizen(): void {
+    this.soldierMoveCommandMode = false;
     if (this.selectedCitizenId !== null) {
       this.selectedCitizenId = null;
       this.selectionRing.visible = false;
+      this.manualTargetRing.visible = false;
       this.emitSnapshot(true);
     }
   }
@@ -1673,6 +1851,10 @@ export class GameEngine {
       carriedFood: c.carriedFood,
       buyMarketId: c.buyMarketId,
       buyStallIndex: c.buyStallIndex,
+      manualOrder: c.manualOrder,
+      manualTargetX: c.manualTargetX,
+      manualTargetZ: c.manualTargetZ,
+      manualTargetId: c.manualTargetId,
     }));
 
     return {
@@ -1694,6 +1876,11 @@ export class GameEngine {
       trainingQueue: this.trainingQueue.map((t) => ({ ...t })),
       attackFormation: this.attackFormation,
       defenseFormation: this.defenseFormation,
+      attackMarchStyle: this.attackMarchStyle,
+      defenseMarchStyle: this.defenseMarchStyle,
+      dailyResourceNetHistory: this.dailyResourceNetHistory.map((d) => ({ ...d })),
+      dayStartResources: { ...this.dayStartResources },
+      lastCompletedDayIndex: this.lastCompletedDayIndex,
       buildingSeq: this.buildingSeq,
       trainingSeq: this.trainingSeq,
       citizenSeq: this.citizenSeq,
@@ -1787,12 +1974,25 @@ export class GameEngine {
     this.immigrantQueue = (data.immigrantQueue ?? []).map((item) => ({ ...item }));
     this.attackFormation = data.attackFormation ?? 'line';
     this.defenseFormation = data.defenseFormation ?? 'line';
+    this.attackMarchStyle = data.attackMarchStyle ?? 'vanguard_screen';
+    this.defenseMarchStyle = data.defenseMarchStyle ?? 'defense_line';
+    this.soldierMoveCommandMode = false;
+    this.dailyResourceNetHistory = Array.isArray(data.dailyResourceNetHistory)
+      ? data.dailyResourceNetHistory.map((d) => ({ ...d }))
+      : [];
+    this.dayStartResources = data.dayStartResources
+      ? { ...data.dayStartResources }
+      : { ...this.resources };
+    this.lastCompletedDayIndex =
+      data.lastCompletedDayIndex ?? Math.floor(this.totalGameHours / 24);
     this.activeBattle = null;
     this.activeBuildType = null;
     this.buildRotation = 0;
     this.lockedPlacement = null;
     this.hoverPlacement = null;
     this.clearRoadBatch();
+    this.inspectionOverlayVisible = false;
+    this.inspectionGroup.visible = false;
     this.invasionPlanningMode = false;
     this.invasionActive = data.invasionActive;
     this.invasionTargetIds = data.invasionTargetIds.slice();
@@ -1830,6 +2030,7 @@ export class GameEngine {
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.terrainVisuals = createTerrainVisuals(map, maxAniso, this.lastSeason);
+    this.terrainVisuals.setTreesVisible(true);
     this.worldGroup.add(this.terrainVisuals.root);
     if (data.decorItems.length > 0) {
       this.terrainVisuals.restoreDecorState(data.decorItems);
@@ -1981,6 +2182,10 @@ export class GameEngine {
         buyStallIndex: sc.buyStallIndex ?? -1,
         buyTimerHours: 0,
         merchantStallIndex: -1,
+        manualOrder: sc.manualOrder === 'move' || sc.manualOrder === 'hold' ? sc.manualOrder : null,
+        manualTargetX: sc.manualTargetX ?? sc.x,
+        manualTargetZ: sc.manualTargetZ ?? sc.z,
+        manualTargetId: sc.manualTargetId ?? null,
       };
       this.citizens.push(actor);
     }
@@ -2040,6 +2245,14 @@ export class GameEngine {
     this.immigrantQueue = [];
     this.attackFormation = 'line';
     this.defenseFormation = 'line';
+    this.attackMarchStyle = 'vanguard_screen';
+    this.defenseMarchStyle = 'defense_line';
+    this.soldierMoveCommandMode = false;
+    this.dayStartResources = { ...this.resources };
+    this.lastCompletedDayIndex = Math.floor(this.totalGameHours / 24);
+    this.dailyResourceNetHistory = [];
+    this.inspectionOverlayVisible = false;
+    this.inspectionGroup.visible = false;
     this.activeBattle = null;
     this.activeBuildType = null;
     this.buildRotation = 0;
@@ -2061,6 +2274,7 @@ export class GameEngine {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.terrainVisuals = createTerrainVisuals(map, maxAniso, this.lastSeason);
     this.worldGroup.add(this.terrainVisuals.root);
+    this.terrainVisuals.setTreesVisible(true);
 
     const focus = map.capitalSpots[0] ?? { x: map.size / 2, z: map.size / 2 };
     const half = map.size / 2;
@@ -2132,7 +2346,9 @@ export class GameEngine {
     this.selectedCitizenId = null;
     this.selectedBuildingId = null;
     this.selectedGroundTile = null;
+    this.soldierMoveCommandMode = false;
     this.selectionRing.visible = false;
+    this.manualTargetRing.visible = false;
     this.buildingSelRing.visible = false;
     if (this.visionConeMesh) this.visionConeMesh.visible = false;
     this.popAnimations.clear();
@@ -2140,6 +2356,8 @@ export class GameEngine {
     this.stuckRelocateCount = 0;
     this.pointOccupancy.clear();
     this.pointQueueLists.clear();
+    this.unreachableWorkTargets.clear();
+    this.lastTacticalLogHours.clear();
     this.periodicRescueTimerHours = 0;
     this.aiCallHistory = [];
     this.aiCallSeq = 1;
@@ -4183,6 +4401,17 @@ export class GameEngine {
           canCrossTileEdge: (tx0, tz0, tx1, tz1) =>
             this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, c.nationId, allowBuildingIds),
           isTileBlocked: allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad,
+          getNodeWorldPos: (tx, tz) => {
+            if (!this.map || !inBounds(tx, tz, this.map.size)) return null;
+            const bid = this.map.tiles[getTileIndex(tx, tz, this.map.size)].buildingId;
+            if (!bid) return null;
+            const b = this.buildingByIdMap.get(bid);
+            if (!b) return null;
+            return getWalkableBuildingTilePointWorld(b, tx, tz, this.map.size, {
+              actorNationId: c.nationId,
+              isOwnerAtWar: this.isOwnerAtWar,
+            });
+          },
         }
       );
       c.routeGoalX = goalX;
@@ -4513,6 +4742,7 @@ export class GameEngine {
       if (tryDirect) {
         nx = x + dirX * step;
         nz = z + dirZ * step;
+        c.stuckTimer = 0;
       } else if (tryX && tryZ) {
         if (Math.abs(dirX) >= Math.abs(dirZ)) {
           nx = x + dirX * step;
@@ -4521,19 +4751,44 @@ export class GameEngine {
           nx = x;
           nz = z + dirZ * step;
         }
+        c.stuckTimer = 0;
       } else if (tryX) {
         nx = x + dirX * step;
         nz = z;
+        c.stuckTimer = 0;
       } else if (tryZ) {
         nx = x;
         nz = z + dirZ * step;
+        c.stuckTimer = 0;
       } else {
-        nx = x;
-        nz = z;
-        c.stuckTimer += dtSim;
-        if (c.stuckTimer > 0.55) {
-          c.stuckTimer = 0;
-          this.clearCitizenRoute(c);
+        // 侵入不可サブセルや建物角を滑らかに迂回するため角度を振って進路を探索
+        let detoured = false;
+        const detourAngles = [0.62, -0.62, 1.13, -1.13, 1.66, -1.66];
+        for (const baseAng of detourAngles) {
+          const ang = baseAng * c.avoidSign;
+          const cosA = Math.cos(ang);
+          const sinA = Math.sin(ang);
+          const rx = dirX * cosA - dirZ * sinA;
+          const rz = dirX * sinA + dirZ * cosA;
+          const tx = x + rx * step;
+          const tz = z + rz * step;
+          if (this.canStepContinuous(x, z, tx, tz, effectiveAllowIds, allowCarrierRoad, c.nationId)) {
+            nx = tx;
+            nz = tz;
+            detoured = true;
+            c.stuckTimer = Math.max(0, c.stuckTimer - dtSim * 0.5);
+            break;
+          }
+        }
+        if (!detoured) {
+          nx = x;
+          nz = z;
+          c.stuckTimer += dtSim;
+          if (c.stuckTimer > 0.38) {
+            c.stuckTimer = 0;
+            c.avoidSign = -c.avoidSign;
+            this.clearCitizenRoute(c);
+          }
         }
       }
     } else {
@@ -4667,6 +4922,10 @@ export class GameEngine {
       c.weapon = profile.weapon;
       c.armor = profile.armor;
     }
+    if (job !== 'soldier') {
+      c.manualOrder = null;
+      c.manualTargetId = null;
+    }
     const palette = GAME_CONFIG.nations[c.nationId] ?? GAME_CONFIG.nations[0];
     c.rig.setJob(job, palette.bannerHex, wt);
   }
@@ -4792,6 +5051,10 @@ export class GameEngine {
       buyStallIndex: -1,
       buyTimerHours: 0,
       merchantStallIndex: -1,
+      manualOrder: null,
+      manualTargetX: ox,
+      manualTargetZ: oz,
+      manualTargetId: null,
     };
     this.citizens.push(actor);
     return actor;
@@ -4911,6 +5174,10 @@ export class GameEngine {
       buyStallIndex: -1,
       buyTimerHours: 0,
       merchantStallIndex: -1,
+      manualOrder: null,
+      manualTargetX: wx,
+      manualTargetZ: wz,
+      manualTargetId: null,
     };
     this.citizens.push(actor);
     return actor;
@@ -5918,6 +6185,22 @@ export class GameEngine {
     return s;
   }
 
+  /** 他ワーカーの予約済み＋本人が到達不可だった木・岩ID集合 */
+  private getBlockedWorkTargetIds(actorId: string): Set<number> {
+    const s = this.getReservedWorkTargetIds(actorId);
+    const map = this.unreachableWorkTargets.get(actorId);
+    if (map) {
+      for (const [id, untilH] of map.entries()) {
+        if (untilH > this.totalGameHours) {
+          s.add(id);
+        } else {
+          map.delete(id);
+        }
+      }
+    }
+    return s;
+  }
+
   // === 仕様書6：他国の自動発展（1時間ごと）・他国同士／自国への侵略（3日目以降） ===
 
   private getNationStorageCaps(nationId: number): ResourceAmount {
@@ -6170,8 +6453,8 @@ export class GameEngine {
     if (!forceAttempt && Math.random() > GAME_CONFIG.ai.attackChancePerDay) return false;
 
     const myPop = this.citizens.filter((c) => c.nationId === nation.id).length;
-    const foodUsePerDay = myPop * 4.0;
-    if ((nation.resources?.food ?? 0) < foodUsePerDay * 3) return false;
+    const foodUsePerDay = Math.max(4, myPop * 3.5);
+    if ((nation.resources?.food ?? 0) < foodUsePerDay * rTable.foodReserveDays) return false;
 
     const myCap = this.buildings.find((b) => b.nationId === nation.id && b.type === 'capital');
     if (!myCap) return false;
@@ -6268,7 +6551,16 @@ export class GameEngine {
 
     const trait = (rPers as CommanderTrait) ?? '知将';
     const atkForm = TRAIT_MODIFIERS[trait]?.defaultFormation ?? 'line';
+    const atkMarchStyle: MarchStyle =
+      rPers === '猛将'
+        ? 'forced'
+        : rPers === '謀将'
+          ? 'flank_envelop'
+          : rPers === '守将'
+            ? 'cautious'
+            : 'vanguard_screen';
     nation.attackFormation = atkForm;
+    nation.attackMarchStyle = atkMarchStyle;
 
     this.declareWar(nation.id, chosen.targetNation.id);
     const activeW = findActiveWar(this.wars, nation.id, chosen.targetNation.id);
@@ -6285,13 +6577,22 @@ export class GameEngine {
       targetWx: fc.wx,
       targetWz: fc.wz,
       formation: atkForm,
+      marchStyle: atkMarchStyle,
       retreatAt: rTable.retreatRatio,
       until: 'なし',
       thenOrder: 'advance',
     });
 
-    const reasonText = `兵力${mySoldiers.length}名（余剰${sendCount}名）で距離と兵力を比較し、${chosen.targetNation.name}の生産施設から侵攻。`;
-    this.pushEnemyActionLog(nation, '侵攻', reasonText);
+    const styleName = GAME_CONFIG.marchStyles[atkMarchStyle].name;
+    const reasonText = `兵力${mySoldiers.length}名（余剰${sendCount}名）で「${styleName}」を編成し、${chosen.targetNation.name}の${GAME_CONFIG.buildings[firstBld.type].shortName}へ侵攻。`;
+    this.pushEnemyActionLog(
+      nation,
+      '侵攻',
+      reasonText,
+      `${chosen.targetNation.name}の攻略と戦力優位の確立`,
+      `${styleName}による侵攻部隊（${sendCount}名）の出陣`,
+      reasonText
+    );
 
     if (chosen.targetNation.id === 0) {
       gameAudio.play('mil_raid_horn', 'GameEngine.tryAiLaunchInvasion(敵襲来)');
@@ -7115,6 +7416,7 @@ export class GameEngine {
       targetWx?: number;
       targetWz?: number;
       formation?: FormationType;
+      marchStyle?: MarchStyle;
       retreatAt?: number;
       until?: SquadUntilCondition;
       thenOrder?: SquadOrderType;
@@ -7137,6 +7439,8 @@ export class GameEngine {
       }
       s.squadId = squadId;
     }
+    const defaultMarch: MarchStyle =
+      order === 'defend' || order === 'intercept' ? this.defenseMarchStyle : this.attackMarchStyle;
     const nextSquad: SquadState = {
       id: squadId,
       nationId: 0,
@@ -7147,6 +7451,7 @@ export class GameEngine {
       targetWx: opts?.targetWx ?? cc.wx,
       targetWz: opts?.targetWz ?? cc.wz,
       formation: opts?.formation ?? this.attackFormation,
+      marchStyle: opts?.marchStyle ?? defaultMarch,
       retreatAt: clampRetreatAt(opts?.retreatAt, 0.4),
       until: opts?.until ?? 'なし',
       thenOrder: opts?.thenOrder ?? 'defend',
@@ -8491,6 +8796,7 @@ export class GameEngine {
       targetWx: number;
       targetWz: number;
       formation: FormationType;
+      marchStyle?: MarchStyle;
       retreatAt: number;
       until: SquadUntilCondition;
       thenOrder: SquadOrderType;
@@ -8521,6 +8827,7 @@ export class GameEngine {
       targetWx: cfg.targetWx,
       targetWz: cfg.targetWz,
       formation: cfg.formation,
+      marchStyle: cfg.marchStyle ?? (cfg.order === 'defend' || cfg.order === 'intercept' ? 'defense_line' : 'vanguard_screen'),
       retreatAt: cfg.retreatAt,
       until: cfg.until,
       thenOrder: cfg.thenOrder,
@@ -8569,25 +8876,104 @@ export class GameEngine {
       const ownCap = capByNation.get(sq.nationId);
       const ownCapPos = ownCap ? this.getBuildingWorldCenter(ownCap) : null;
 
-      // 周囲の敵・味方を数える
+      // 周囲の敵・味方を数え、相手の動き（重心・弓比率・接近速度）をリアルタイム分析
       let nearbyEnemies = 0;
       let enemyInWeaponRange = false;
       let nearOwnCapEnemy = false;
+      let visibleEnemies = 0;
+      let bowEnemies = 0;
+      let enemySumX = 0;
+      let enemySumZ = 0;
+      let closestThreatDist = Infinity;
+      let closestThreatX = cx;
+      let closestThreatZ = cz;
       for (const other of this.citizens) {
         if (other.job !== 'soldier' || other.nationId === sq.nationId || other.hp <= 0) continue;
+        if (hasTrucePair(this.truces, sq.nationId, other.nationId, this.totalGameHours)) continue;
         const otherSq = other.squadId
           ? this.squads.find((s) => s.nationId === other.nationId && s.id === other.squadId)
           : undefined;
-        const d = Math.hypot(other.rig.root.position.x - cx, other.rig.root.position.z - cz);
+        const ox = other.rig.root.position.x;
+        const oz = other.rig.root.position.z;
+        const d = Math.hypot(ox - cx, oz - cz);
         // 伏兵中は5マス以内まで気づかない
         if (otherSq?.concealed && d > GAME_CONFIG.ai.ambushRevealRadius) continue;
+        if (d <= 22) {
+          visibleEnemies++;
+          if (other.weaponType === 'bow') bowEnemies++;
+          enemySumX += ox;
+          enemySumZ += oz;
+          if (d < closestThreatDist) {
+            closestThreatDist = d;
+            closestThreatX = ox;
+            closestThreatZ = oz;
+          }
+        }
         if (d <= 8.5) nearbyEnemies++;
         if (d <= 2.6) enemyInWeaponRange = true;
-        if (ownCapPos && Math.hypot(other.rig.root.position.x - ownCapPos.wx, other.rig.root.position.z - ownCapPos.wz) <= dangerR) {
+        if (ownCapPos && Math.hypot(ox - ownCapPos.wx, oz - ownCapPos.wz) <= dangerR) {
           nearOwnCapEnemy = true;
           const myNat = this.nations.find((n) => n.id === sq.nationId);
           if (myNat && this.wars.some((w) => w.nationA === sq.nationId || w.nationB === sq.nationId)) {
             this.queueWarUpdateEvent(`敵兵が${myNat.name}の宮廷から${dangerR}マス以内に接近`);
+          }
+        }
+      }
+
+      // リアルタイム指揮官判断（敵兵の動き・武器構成に応じて行軍様式と迎撃点を動的更新）
+      const sqNat = this.nations.find((n) => n.id === sq.nationId);
+      if (sqNat && !sqNat.isPlayer && visibleEnemies > 0 && sq.order !== 'retreat' && sq.order !== 'ambush') {
+        const enemyCx = enemySumX / visibleEnemies;
+        const enemyCz = enemySumZ / visibleEnemies;
+        const bowRatio = bowEnemies / visibleEnemies;
+        const prevStyle = sq.marchStyle ?? 'standard';
+        let nextStyle: MarchStyle = prevStyle;
+
+        if (nearOwnCapEnemy && ownCapPos) {
+          // 宮廷に迫る敵の進路手前に迎撃ラインを置く
+          const vx = enemyCx - ownCapPos.wx;
+          const vz = enemyCz - ownCapPos.wz;
+          const vLen = Math.hypot(vx, vz) || 1;
+          sq.targetType = 'point';
+          sq.targetWx = ownCapPos.wx + (vx / vLen) * Math.min(vLen * 0.55, 10);
+          sq.targetWz = ownCapPos.wz + (vz / vLen) * Math.min(vLen * 0.55, 10);
+          sq.targetLabel = '敵進路上での迎撃戦';
+          sq.order = 'intercept';
+          nextStyle = 'defense_line';
+        } else if (bowRatio >= 0.45 && closestThreatDist > 4.5 && members.length >= visibleEnemies * 0.85) {
+          // 敵に弓兵が多い時は側面迂回包囲へ切り替え
+          nextStyle = 'flank_envelop';
+        } else if (closestThreatDist <= 12 && sq.order === 'advance') {
+          // 前線接触圏では先鋒警戒で隊列を整える
+          nextStyle = members.length > visibleEnemies * 1.25 ? 'forced' : 'vanguard_screen';
+        } else if (sq.order === 'pursue') {
+          nextStyle = 'forced';
+          sq.targetType = 'point';
+          sq.targetWx = closestThreatX;
+          sq.targetWz = closestThreatZ;
+        }
+
+        if (nextStyle !== prevStyle) {
+          sq.marchStyle = nextStyle;
+          const lastLogH = this.lastTacticalLogHours.get(sq.nationId) ?? -99;
+          if (this.totalGameHours - lastLogH >= 2.0) {
+            this.lastTacticalLogHours.set(sq.nationId, this.totalGameHours);
+            const styleName = GAME_CONFIG.marchStyles[nextStyle].name;
+            const kind = nextStyle === 'defense_line' ? '防衛' : '侵攻';
+            const reason =
+              nextStyle === 'flank_envelop'
+                ? `敵軍（弓兵${bowEnemies}/${visibleEnemies}名）に対し側面迂回（${styleName}）へ移行。`
+                : nextStyle === 'defense_line'
+                  ? `敵軍${visibleEnemies}名の接近を察知し、進路先読みの${styleName}へ展開。`
+                  : `前線の敵情変化に応じ、行軍様式を「${styleName}」へリアルタイム切替。`;
+            this.pushEnemyActionLog(
+              sqNat,
+              kind,
+              reason,
+              kind === '防衛' ? '領土と宮廷の防衛' : '戦況に応じた機動優位の確保',
+              `敵部隊の動きに即応した陣形・行軍転換（${styleName}）`,
+              reason
+            );
           }
         }
       }
@@ -8648,11 +9034,12 @@ export class GameEngine {
 
       // 4. 自国宮廷が攻撃されて近くにいる → 戻る
       if (nearOwnCapEnemy && ownCapPos && Math.hypot(cx - ownCapPos.wx, cz - ownCapPos.wz) <= 28 && sq.order !== 'defend' && sq.order !== 'intercept') {
-        sq.order = 'defend';
+        sq.order = 'intercept';
+        sq.marchStyle = 'defense_line';
         sq.targetType = 'point';
         sq.targetWx = ownCapPos.wx;
         sq.targetWz = ownCapPos.wz;
-        sq.targetLabel = '宮廷防衛';
+        sq.targetLabel = '宮廷迎撃防衛';
         continue;
       }
 
@@ -9066,7 +9453,19 @@ export class GameEngine {
       nation.resources.food >= GAME_CONFIG.military.foodCost
     ) {
       this.deductFromNationStorage(nation.id, 'food', GAME_CONFIG.military.foodCost);
-      const wt = GAME_CONFIG.weaponOrder[soldiers % GAME_CONFIG.weaponOrder.length];
+      // 剣・槍・弓の兵種バランスを見て最も不足している兵種を選択
+      const counts: Record<WeaponType, number> = { sword: 0, spear: 0, bow: 0 };
+      for (const c of this.citizens) {
+        if (c.nationId === nation.id && c.job === 'soldier') {
+          counts[c.weaponType] = (counts[c.weaponType] ?? 0) + 1;
+        }
+      }
+      for (const q of nation.trainingQueue) {
+        counts[q.weapon] = (counts[q.weapon] ?? 0) + 1;
+      }
+      const wt = GAME_CONFIG.weaponOrder.reduce((best, cur) =>
+        counts[cur] < counts[best] ? cur : best
+      , 'sword' as WeaponType);
       nation.trainingQueue.push({
         id: `aitr_${this.trainingSeq++}`,
         weapon: wt,
@@ -9515,7 +9914,9 @@ export class GameEngine {
         }
       }
 
-      // === (5) 仕様書13：兵力目標（人口20%、近隣に軍拡中の敵がいれば40%、余剰なしでは訓練しない） ===
+      // === (5) Ver.0.20：積極的な軍拡（軍拡基準：buildupTargetRatio / barracksPerPop / foodReserveDays） ===
+      const rPers: RulePersonality = nation.rulePersonality ?? '知将';
+      const rTable = GAME_CONFIG.ai.rulePersonalityTable[rPers];
       const capBldPos = capBld ? this.getBuildingWorldCenter(capBld) : null;
       const nearbyEnemyRamping =
         capBldPos !== null &&
@@ -9524,19 +9925,46 @@ export class GameEngine {
           const oCap = this.buildings.find((b) => b.nationId === other.id && b.type === 'capital');
           if (!oCap) return false;
           const oc = this.getBuildingWorldCenter(oCap);
-          if (Math.hypot(oc.wx - capBldPos.wx, oc.wz - capBldPos.wz) > 90) return false;
+          if (Math.hypot(oc.wx - capBldPos.wx, oc.wz - capBldPos.wz) > 95) return false;
           const oSoldiers = this.citizens.filter((c) => c.nationId === other.id && c.job === 'soldier').length;
-          return oSoldiers >= Math.max(4, Math.ceil(pop * 0.25));
+          return oSoldiers >= Math.max(3, Math.ceil(pop * 0.2));
         });
       const needStoneWar = Boolean(nation.wallNoRockExpansionFailed);
-      const soldierRatio = nearbyEnemyRamping || needStoneWar ? 0.4 : 0.2;
-      const targetSoldiers = Math.min(maxSol, Math.max(hasFoodSurplus ? 2 : 0, Math.round(pop * soldierRatio)));
-      if (hasFoodSurplus && soldiers + nation.trainingQueue.length < targetSoldiers) {
+      const soldierRatio = nearbyEnemyRamping || needStoneWar
+        ? Math.min(0.6, rTable.buildupTargetRatio + 0.14)
+        : rTable.buildupTargetRatio;
+      const desiredSoldiersRaw = Math.max(rTable.minSoldiers, Math.round(pop * soldierRatio));
+      const barracksDesired = Math.max(1, Math.min(4, Math.ceil(Math.max(pop, desiredSoldiersRaw) / rTable.barracksPerPop)));
+      const hasMilitaryFoodReady =
+        totalFoodAvail >= Math.max(GAME_CONFIG.military.foodCost * 2, cons1d * rTable.foodReserveDays);
+      if (
+        hasMilitaryFoodReady &&
+        countOf('barracks') < barracksDesired &&
+        (countOf('barracks') === 0 || soldiers + recruits + nation.trainingQueue.length >= maxSol - 1) &&
+        !myBlds.some((b) => b.type === 'barracks' && !b.completed)
+      ) {
+        if (this.tryAiBuildStructure(nation, 'barracks')) {
+          this.pushEnemyActionLog(
+            nation,
+            '内政',
+            `軍拡目標（${desiredSoldiersRaw}名）のため兵舎（${countOf('barracks') + 1}軒目）を着工。`,
+            '軍事力の増強と抑止力確保',
+            `目標兵力${desiredSoldiersRaw}名に向けた兵舎拡張`,
+            `軍拡目標（人口の${Math.round(soldierRatio * 100)}%）達成のため兵舎を新設。`
+          );
+          continue;
+        }
+      }
+      const targetSoldiers = Math.min(maxSol, desiredSoldiersRaw);
+      if (hasMilitaryFoodReady && soldiers + nation.trainingQueue.length < targetSoldiers) {
         if (this.tryAiTrainOrRecruit(nation, recruits, soldiers, maxSol)) {
           this.pushEnemyActionLog(
             nation,
             '内政',
-            `兵力目標（人口の${Math.round(soldierRatio * 100)}%＝${targetSoldiers}名）に向けて訓練・整備。`
+            `軍拡基準（目標${targetSoldiers}名・食糧備蓄${rTable.foodReserveDays}日分以上）を満たし兵士を訓練・配属。`,
+            '軍事力の増強と抑止力確保',
+            `均衡兵種（剣/槍/弓）での軍拡推進（現在${soldiers}/${targetSoldiers}名）`,
+            `近隣脅威・性格基準に基づき目標兵力${targetSoldiers}名へ増強中。`
           );
           continue;
         }
@@ -9911,6 +10339,32 @@ export class GameEngine {
     this.stepScouts(dtSim, dtHours);
 
     const dayIndex = Math.floor(this.totalGameHours / 24);
+    if (dayIndex > this.lastCompletedDayIndex) {
+      const completedDays = dayIndex - this.lastCompletedDayIndex;
+      const dGold = Math.round(this.resources.gold - this.dayStartResources.gold);
+      const dFood = Math.round(this.resources.food - this.dayStartResources.food);
+      const dWood = Math.round(this.resources.wood - this.dayStartResources.wood);
+      const dStone = Math.round(this.resources.stone - this.dayStartResources.stone);
+      for (let d = 0; d < completedDays; d++) {
+        this.dailyResourceNetHistory.push({
+          gold: d === 0 ? dGold : 0,
+          food: d === 0 ? dFood : 0,
+          wood: d === 0 ? dWood : 0,
+          stone: d === 0 ? dStone : 0,
+        });
+      }
+      if (this.dailyResourceNetHistory.length > 30) {
+        this.dailyResourceNetHistory = this.dailyResourceNetHistory.slice(-30);
+      }
+      this.dayStartResources = {
+        gold: this.resources.gold,
+        food: this.resources.food,
+        wood: this.resources.wood,
+        stone: this.resources.stone,
+      };
+      this.lastCompletedDayIndex = dayIndex;
+      this.snapshotDirty = true;
+    }
     const playerSoldiersNow = this.getPlayerSoldiersCount();
     if (
       playerSoldiersNow - this.lastAiPlayerSoldiersSnapshot >=
@@ -10071,7 +10525,7 @@ export class GameEngine {
       if (c.attackCooldownSec > 0) c.attackCooldownSec = Math.max(0, c.attackCooldownSec - dtSim);
       if (c.attackAnimTimer > 0) c.attackAnimTimer = Math.max(0, c.attackAnimTimer - dtSim);
 
-      // === 兵士の行動（仕様書9：部隊・14行動様式・迂回優先攻撃・伏兵不可視・動的決戦） ===
+      // === 兵士の行動（仕様書9：部隊・14行動様式・迂回優先攻撃・伏兵不可視・動的決戦＋個別指示＆行軍様式） ===
       if (c.job === 'soldier') {
         if (c.isScouting) continue;
         if (this.activeBattle && c.battleRole !== 'none') {
@@ -10089,9 +10543,101 @@ export class GameEngine {
           c.rig.root.visible = true;
         }
 
+        // === 個別兵士への直接指示（プレイヤー：指定移動／現在地待機） ===
+        if (c.nationId === 0 && c.manualOrder) {
+          c.isSleepingInside = false;
+          c.isSleepingOutside = false;
+          c.rig.root.visible = true;
+          const wCfgManual = GAME_CONFIG.weapons[c.weaponType];
+          const manualAtkMotion: HumanMotion =
+            c.weaponType === 'sword'
+              ? 'attack_sword'
+              : c.weaponType === 'bow'
+                ? 'attack_bow'
+                : 'attack_spear';
+
+          let manualEnemy: CitizenActor | null = null;
+          let manualEnemyDist = Infinity;
+          for (const other of soldiersList) {
+            if (other.nationId === c.nationId || !this.activeCitizenSet.has(other)) continue;
+            if (hasTrucePair(this.truces, c.nationId, other.nationId, this.totalGameHours)) continue;
+            const otherSq = other.squadId
+              ? this.squads.find((s) => s.nationId === other.nationId && s.id === other.squadId)
+              : undefined;
+            const d = Math.hypot(
+              other.rig.root.position.x - c.rig.root.position.x,
+              other.rig.root.position.z - c.rig.root.position.z
+            );
+            if (otherSq?.concealed && d > GAME_CONFIG.ai.ambushRevealRadius) continue;
+            if (d <= wCfgManual.range * 0.96 && d < manualEnemyDist) {
+              manualEnemyDist = d;
+              manualEnemy = other;
+            }
+          }
+
+          if (manualEnemy) {
+            c.status = '戦闘中';
+            c.destination = `${manualEnemy.name}（迎撃）`;
+            const ex = manualEnemy.rig.root.position.x;
+            const ez = manualEnemy.rig.root.position.z;
+            const facing = Math.atan2(ex - c.rig.root.position.x, ez - c.rig.root.position.z);
+            c.rig.root.rotation.y += normalizeAngle(facing - c.rig.root.rotation.y) * Math.min(1, dtSim * 12);
+            if (this.isInsideAttackCone(c, ex, ez, 0.25) && c.attackCooldownSec <= 0) {
+              this.performSoldierAttack(c, manualEnemy, null);
+            }
+            c.phase += dtSim * (c.attackAnimTimer > 0 ? 5.2 : 2.2);
+            c.rig.updateMotion(dtSim, c.attackAnimTimer > 0 ? manualAtkMotion : 'attention', c.phase);
+            continue;
+          }
+
+          if (c.manualOrder === 'move') {
+            const mv = this.moveActorAlongRoute(
+              c,
+              c.manualTargetX,
+              c.manualTargetZ,
+              GAME_CONFIG.citizens.soldierMoveSpeed,
+              dtSim,
+              dtHours
+            );
+            if (!mv.reachable) {
+              c.status = '警戒中';
+              c.destination = '移動不可（経路なし）';
+              c.phase += dtSim * 1.8;
+              c.rig.updateMotion(dtSim, 'attention', c.phase);
+            } else if (mv.distToGoal < 0.45) {
+              c.manualOrder = 'hold';
+              c.manualTargetX = c.rig.root.position.x;
+              c.manualTargetZ = c.rig.root.position.z;
+              c.status = '警戒中';
+              c.destination = '現在地待機（到達）';
+              c.phase += dtSim * 1.8;
+              c.rig.updateMotion(dtSim, 'attention', c.phase);
+              this.snapshotDirty = true;
+            } else {
+              c.status = '進軍中';
+              c.destination = `指定地点へ移動(${Math.round(c.manualTargetX)}, ${Math.round(c.manualTargetZ)})`;
+              c.phase += dtSim * 9.5;
+              c.rig.updateMotion(dtSim, 'walk', c.phase);
+            }
+          } else {
+            c.status = '警戒中';
+            c.destination = '現在地待機（個別命令）';
+            c.phase += dtSim * 1.8;
+            c.rig.updateMotion(dtSim, 'attention', c.phase);
+          }
+          continue;
+        }
+
         const sqOrder: SquadOrderType | null = mySquad?.order ?? null;
-        const isDeployedForce = c.isDeployed || (sqOrder !== null && !['defend', 'wait', 'retreat'].includes(sqOrder));
+        const isDeployedForce = c.isDeployed || (sqOrder !== null && !['defend', 'wait', 'retreat', 'intercept'].includes(sqOrder));
         const isDefending = (c.nationId !== 0 && alertNationIds.has(c.nationId)) || sqOrder === 'defend' || sqOrder === 'intercept';
+        const activeStyle: MarchStyle =
+          mySquad?.marchStyle ??
+          (c.nationId === 0
+            ? (isDefending ? this.defenseMarchStyle : this.attackMarchStyle)
+            : (isDefending ? (myNat?.defenseMarchStyle ?? 'defense_line') : (myNat?.attackMarchStyle ?? 'vanguard_screen')));
+        const styleCfg = GAME_CONFIG.marchStyles[activeStyle] ?? GAME_CONFIG.marchStyles.standard;
+        const styleMoveSpeed = GAME_CONFIG.citizens.soldierMoveSpeed * styleCfg.speedMult;
         const nationTargetBld =
           mySquad?.targetId
             ? buildingById.get(mySquad.targetId) ?? null
@@ -10293,10 +10839,29 @@ export class GameEngine {
               c.phase += dtSim * (c.attackAnimTimer > 0 ? 5.2 : 2.2);
               c.rig.updateMotion(dtSim, c.attackAnimTimer > 0 ? atkMotion : 'attention', c.phase);
             } else {
-              this.moveActorAlongRoute(c, ex, ez, GAME_CONFIG.citizens.soldierMoveSpeed, dtSim, dtHours);
+              this.moveActorAlongRoute(c, ex, ez, styleMoveSpeed, dtSim, dtHours);
               c.phase += dtSim * 9.5;
               c.rig.updateMotion(dtSim, 'walk', c.phase);
             }
+            continue;
+          }
+
+          if (sqOrder === 'intercept' && mySquad) {
+            const dxI = mySquad.targetWx - c.rig.root.position.x;
+            const dzI = mySquad.targetWz - c.rig.root.position.z;
+            const dI = Math.hypot(dxI, dzI) || 1;
+            const rxI = -dzI / dI;
+            const rzI = dxI / dI;
+            const lane = ((c.slotIndex % 5) - 2) * 0.85;
+            const lead = (c.weaponType === 'bow' ? -1.4 : 0.8) * (styleCfg.vanguardLead / 2.2);
+            const wxI = mySquad.targetWx + rxI * lane + (dxI / dI) * (-lead);
+            const wzI = mySquad.targetWz + rzI * lane + (dzI / dI) * (-lead);
+            const safeI = this.snapWalkableWorld(wxI, wzI);
+            const mv = this.moveActorAlongRoute(c, safeI.wx, safeI.wz, styleMoveSpeed, dtSim, dtHours);
+            c.status = '警戒中';
+            c.destination = `${mySquad.targetLabel}（${styleCfg.name}）`;
+            c.phase += dtSim * (mv.distToGoal > 0.9 ? 9.2 : 2.0);
+            c.rig.updateMotion(dtSim, mv.distToGoal > 0.9 ? 'walk' : 'attention', c.phase);
             continue;
           }
 
@@ -10309,7 +10874,7 @@ export class GameEngine {
             // 包囲（siege）：出入り口付近を押さえて留まる
             if (sqOrder === 'siege') {
               const ent = getBuildingEntranceWorld(nationTargetBld, this.map.size);
-              const mv = this.moveActorAlongRoute(c, ent.outsideWx, ent.outsideWz, GAME_CONFIG.citizens.soldierMoveSpeed, dtSim, dtHours);
+              const mv = this.moveActorAlongRoute(c, ent.outsideWx, ent.outsideWz, styleMoveSpeed, dtSim, dtHours);
               c.status = '警戒中';
               c.destination = `包囲（${GAME_CONFIG.buildings[nationTargetBld.type].shortName}）`;
               c.phase += dtSim * (mv.distToGoal > 1.0 ? 9.0 : 1.8);
@@ -10341,7 +10906,7 @@ export class GameEngine {
               ? `${GAME_CONFIG.buildings[effectiveTarget.type].name}（突破破壊）`
               : sqOrder === 'plunder'
                 ? `${GAME_CONFIG.buildings[effectiveTarget.type].name}（略奪）`
-                : GAME_CONFIG.buildings[effectiveTarget.type].name;
+                : `${GAME_CONFIG.buildings[effectiveTarget.type].name}（${styleCfg.name}）`;
             const facing = Math.atan2(bc.wx - c.rig.root.position.x, bc.wz - c.rig.root.position.z);
 
             if (edgeDist <= wCfg.range + 0.55) {
@@ -10373,11 +10938,45 @@ export class GameEngine {
               c.rig.updateMotion(dtSim, c.attackAnimTimer > 0 ? atkMotion : 'attention', c.phase);
             } else {
               c.status = '進軍中';
+              // 行軍様式に応じた前衛・後衛および迂回包囲ルート補正
+              let marchGoalX = route.goalWx;
+              let marchGoalZ = route.goalWz;
+              const toGoalX = route.goalWx - c.rig.root.position.x;
+              const toGoalZ = route.goalWz - c.rig.root.position.z;
+              const toGoalD = Math.hypot(toGoalX, toGoalZ);
+              if (toGoalD > 5.0) {
+                const fwdX = toGoalX / toGoalD;
+                const fwdZ = toGoalZ / toGoalD;
+                const rightX = -fwdZ;
+                const rightZ = fwdX;
+                const latSpread = ((c.slotIndex % 5) - 2) * (activeStyle === 'cautious' ? 0.85 : 0.55);
+                const roleAdvance =
+                  c.weaponType === 'bow'
+                    ? -styleCfg.vanguardLead * 0.65
+                    : styleCfg.vanguardLead * 0.35;
+                let candX = route.goalWx + rightX * latSpread - fwdX * roleAdvance;
+                let candZ = route.goalWz + rightZ * latSpread - fwdZ * roleAdvance;
+                if (styleCfg.flankAngleDeg > 0 && toGoalD > 8.5) {
+                  const side = c.slotIndex % 2 === 0 ? 1 : -1;
+                  const ang = ((styleCfg.flankAngleDeg * Math.PI) / 180) * side;
+                  const sinA = Math.sin(ang);
+                  const cosA = Math.cos(ang);
+                  const flX = fwdX * cosA - fwdZ * sinA;
+                  const flZ = fwdX * sinA + fwdZ * cosA;
+                  const stepDist = Math.min(toGoalD * 0.55, 7.0);
+                  candX = c.rig.root.position.x + flX * stepDist;
+                  candZ = c.rig.root.position.z + flZ * stepDist;
+                }
+                if (this.isWalkableWorldPos(candX, candZ, new Set([effectiveTarget.id]), false)) {
+                  marchGoalX = candX;
+                  marchGoalZ = candZ;
+                }
+              }
               this.moveActorAlongRoute(
                 c,
-                route.goalWx,
-                route.goalWz,
-                GAME_CONFIG.citizens.soldierMoveSpeed,
+                marchGoalX,
+                marchGoalZ,
+                styleMoveSpeed,
                 dtSim,
                 dtHours,
                 new Set([effectiveTarget.id]),
@@ -11349,10 +11948,10 @@ export class GameEngine {
           continue;
         }
 
-        // 2. 作業対象の選定・予約（木こり＆石工は他人と被らない）
+        // 2. 作業対象の選定・予約（木こり＆石工は他人と被らず、到達不可ターゲットを一定時間除外）
         if (c.workPhase === 'idle') {
           if (c.job === 'lumberjack' && this.terrainVisuals) {
-            const reserved = this.getReservedWorkTargetIds(c.id);
+            const reserved = this.getBlockedWorkTargetIds(c.id);
             const tree = this.terrainVisuals.findNearestTree(
               workBld.originX,
               workBld.originZ,
@@ -11374,7 +11973,7 @@ export class GameEngine {
             c.workProgressHours = 0;
             this.clearCitizenRoute(c);
           } else if (c.job === 'miner' && this.terrainVisuals) {
-            const reserved = this.getReservedWorkTargetIds(c.id);
+            const reserved = this.getBlockedWorkTargetIds(c.id);
             const rock = this.terrainVisuals.findNearestRock(
               workBld.originX,
               workBld.originZ,
@@ -11423,6 +12022,21 @@ export class GameEngine {
             false
           );
           if (!mv.reachable) {
+            if ((c.job === 'lumberjack' || c.job === 'miner') && c.workTargetId !== null) {
+              let blockedMap = this.unreachableWorkTargets.get(c.id);
+              if (!blockedMap) {
+                blockedMap = new Map<number, number>();
+                this.unreachableWorkTargets.set(c.id, blockedMap);
+              }
+              blockedMap.set(c.workTargetId, this.totalGameHours + 6);
+              c.workTargetId = null;
+              c.workPhase = 'idle';
+              this.clearCitizenRoute(c);
+              c.destination = '迂回先を再検索中';
+              c.phase += dtSim * 2.0;
+              c.rig.updateMotion(dtSim, 'idle', c.phase);
+              continue;
+            }
             c.destination = `移動不可：${c.routeUnreachableReason ?? '橋が必要'}`;
             c.phase += dtSim * 2.0;
             c.rig.updateMotion(dtSim, 'idle', c.phase);
@@ -11693,11 +12307,25 @@ export class GameEngine {
           sel.rig.root.position.y + 0.04,
           sel.rig.root.position.z
         );
+        if (sel.nationId === 0 && sel.job === 'soldier' && sel.manualOrder === 'move' && this.map) {
+          const halfMap = this.map.size / 2;
+          const tx = Math.max(0, Math.min(this.map.size - 1, Math.floor(sel.manualTargetX + halfMap)));
+          const tz = Math.max(0, Math.min(this.map.size - 1, Math.floor(sel.manualTargetZ + halfMap)));
+          const h = this.map.tiles[getTileIndex(tx, tz, this.map.size)].height;
+          this.manualTargetRing.visible = true;
+          this.manualTargetRing.position.set(sel.manualTargetX, h + 0.08, sel.manualTargetZ);
+          const pulse = 1 + Math.sin(this.elapsedSec * 5.0) * 0.1;
+          this.manualTargetRing.scale.set(pulse, 1, pulse);
+        } else {
+          this.manualTargetRing.visible = false;
+        }
       } else {
         this.selectionRing.visible = false;
+        this.manualTargetRing.visible = false;
       }
     } else {
       this.selectionRing.visible = false;
+      this.manualTargetRing.visible = false;
     }
 
     if (this.selectedBuildingId) {
@@ -12082,6 +12710,21 @@ export class GameEngine {
       return;
     }
 
+    if (this.soldierMoveCommandMode && this.map) {
+      const sel = this.selectedCitizenId ? this.citizens.find((c) => c.id === this.selectedCitizenId) : null;
+      if (sel && sel.nationId === 0 && sel.job === 'soldier') {
+        const tile = this.raycastTile(clientX, clientY);
+        if (tile) {
+          const halfMap = this.map.size / 2;
+          const wx = tile.x + 0.5 - halfMap;
+          const wz = tile.z + 0.5 - halfMap;
+          this.commandCitizenMove(sel.id, wx, wz);
+        }
+        return;
+      }
+      this.soldierMoveCommandMode = false;
+    }
+
     const cHit = this.raycastCitizen(clientX, clientY);
     const bHit = this.raycastBuilding(clientX, clientY);
 
@@ -12181,6 +12824,15 @@ export class GameEngine {
           this.selectBuildType(null);
         } else if (this.invasionPlanningMode) {
           this.setInvasionPlanningMode(false);
+        } else if (this.selectedCitizenId && this.map) {
+          const sel = this.citizens.find((c) => c.id === this.selectedCitizenId);
+          if (sel && sel.nationId === 0 && sel.job === 'soldier') {
+            const tile = this.raycastTile(e.clientX, e.clientY);
+            if (tile) {
+              const halfMap = this.map.size / 2;
+              this.commandCitizenMove(sel.id, tile.x + 0.5 - halfMap, tile.z + 0.5 - halfMap);
+            }
+          }
         }
       }
     }
@@ -12251,13 +12903,26 @@ export class GameEngine {
         }
       }
 
-      // 貯蔵満杯アイコンの吹き出し（仕様書12：作業場・倉庫・宮廷すべて対応）
+      // 貯蔵満杯アイコンの吹き出し（仕様書12＋Ver.0.20：資源アイコン表示・複数資源対応）
       if (b.completed && b.nationId === 0) {
         const isProdFull =
           (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry') &&
           b.storedAmount >= GAME_CONFIG.economy.buildingStorageCap;
         const isStoreFull = (b.type === 'capital' || b.type === 'warehouse') && this.isStorageBuildingFull(b);
         if (isProdFull || isStoreFull) {
+          const fullResources: ResourceKey[] = [];
+          if (b.type === 'farm') fullResources.push('food');
+          else if (b.type === 'lumber') fullResources.push('wood');
+          else if (b.type === 'quarry') fullResources.push('stone');
+          else {
+            const bCaps = this.getStorageBuildingCaps(b);
+            const bCur = this.ensureStorageBuildingInit(b);
+            (['gold', 'food', 'wood', 'stone'] as ResourceKey[]).forEach((rk) => {
+              if (bCaps[rk] > 0 && bCur[rk] >= bCaps[rk] - 0.01) {
+                fullResources.push(rk);
+              }
+            });
+          }
           const pos = project(wx, b.baseHeight + (b.type === 'capital' ? 4.4 : 2.95), wz);
           if (pos) {
             labels.push({
@@ -12267,6 +12932,7 @@ export class GameEngine {
               text: '満杯',
               progress: 1,
               kind: 'storageFull',
+              fullResources,
             });
           }
         } else if (b.type === 'market' && b.storedAmount <= 0) {
@@ -12496,6 +13162,13 @@ export class GameEngine {
       carriedFood: c.carriedFood,
       isHungry: c.fullness <= GAME_CONFIG.economy.hunger.hungrySpeedThresholdPct,
       isBuyingFood: Boolean(c.buyMarketId),
+      manualOrder: c.manualOrder,
+      manualTargetLabel:
+        c.manualOrder === 'move'
+          ? `(${Math.round(c.manualTargetX)}, ${Math.round(c.manualTargetZ)})`
+          : c.manualOrder === 'hold'
+            ? '現在地待機'
+            : undefined,
       jobDetails,
     };
   }
@@ -12732,6 +13405,8 @@ export class GameEngine {
         wood: Math.round(breakdown.wood.netPerDay),
         stone: Math.round(breakdown.stone.netPerDay),
       },
+      dailyResourceNetHistory: this.dailyResourceNetHistory.map((d) => ({ ...d })),
+      elapsedCompletedDays: this.lastCompletedDayIndex,
       breakdown,
       population: pop,
       housingCap: this.getHousingCap(),
@@ -12739,7 +13414,17 @@ export class GameEngine {
       unemployedCount: jobInfo.unemployed,
       recruitCount: this.getPlayerRecruitCount(),
       soldiers,
+      soldierWeaponCounts: (() => {
+        const counts = { sword: 0, spear: 0, bow: 0 };
+        for (const c of this.citizens) {
+          if (c.nationId === 0 && c.job === 'soldier') {
+            counts[c.weaponType]++;
+          }
+        }
+        return counts;
+      })(),
       maxSoldiers: this.getMaxSoldiers(),
+      soldierMoveCommandMode: this.soldierMoveCommandMode,
       hasCapital: this.hasPlayerCapital(),
       hasCompletedBarracks: this.hasCompletedBarracks(),
       completedBuildingsCount,
@@ -12785,6 +13470,8 @@ export class GameEngine {
         deployedSoldiers,
         formation: this.attackFormation,
         defenseFormation: this.defenseFormation,
+        attackMarchStyle: this.attackMarchStyle,
+        defenseMarchStyle: this.defenseMarchStyle,
       },
       battle: ((): BattleSnapshot | null => {
         const bt = this.activeBattle;
@@ -13126,6 +13813,8 @@ export class GameEngine {
     this.clearWorldObjects();
     this.selectionRing.geometry.dispose();
     (this.selectionRing.material as THREE.Material).dispose();
+    this.manualTargetRing.geometry.dispose();
+    (this.manualTargetRing.material as THREE.Material).dispose();
     this.buildingSelRing.geometry.dispose();
     (this.buildingSelRing.material as THREE.Material).dispose();
     this.arrowGeo.dispose();

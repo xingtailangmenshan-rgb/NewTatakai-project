@@ -1,12 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
 import { gameAudio } from '../game/audio';
+import type { AssignableJob, BuildingCategory, BuildingType } from '../game/config';
+import { createHumanRig, HEAD_MAX_YAW_RAD } from '../game/humanRig';
 import type { GameSnapshot } from '../game/types';
+
+export interface GuideUiHighlight {
+  bottomTab?: 'build' | 'jobs' | null;
+  buildCategory?: BuildingCategory | null;
+  buildType?: BuildingType | null;
+  jobKey?: AssignableJob | null;
+  jobAction?: 'add' | null;
+}
 
 type GuideStepKind =
   | 'talk'
   | 'highlight'
   | 'build_capital'
   | 'build_lumber'
+  | 'assign_job'
   | 'build_farm'
   | 'final';
 
@@ -17,6 +29,7 @@ interface GuideStep {
   text: string;
   highlightId?: string;
   highlightLabel?: string;
+  uiHighlight?: GuideUiHighlight;
   allowBottomUi?: boolean;
   pauseTime?: boolean;
 }
@@ -71,8 +84,8 @@ const GUIDE_STEPS: GuideStep[] = [
     kind: 'highlight',
     speaker: '案内人の民',
     highlightId: 'guide-res-gold',
-    highlightLabel: 'ゴールド',
-    text: 'こちらはゴールド（銭）です。市場でパンが売れるたびに国の金庫へ積み上がっていきます。',
+    highlightLabel: 'ゴールド・収支表示',
+    text: 'こちらはゴールド（銭）です。下段には1日あたりの収支実績（初期は3日平均、3日未満は前日収支・設定で変更可）が表示されます。タップすると前日・3日平均・7日平均を詳しく見られますよ。',
     allowBottomUi: false,
     pauseTime: true,
   },
@@ -82,7 +95,7 @@ const GUIDE_STEPS: GuideStep[] = [
     speaker: '案内人の民',
     highlightId: 'guide-res-food',
     highlightLabel: '食糧（パン）',
-    text: 'ここは食糧のパンです。民は携えたパンを食べて働きます。市場ではパン2個で1銭として売られます。',
+    text: 'ここは食糧のパンです。民は携えたパンを食べて働きます。各資源アイコンをタップすると前日・3日平均・7日平均の収支内訳が展開されます。',
     allowBottomUi: false,
     pauseTime: true,
   },
@@ -92,7 +105,7 @@ const GUIDE_STEPS: GuideStep[] = [
     speaker: '案内人の民',
     highlightId: 'guide-res-wood',
     highlightLabel: '木',
-    text: 'こちらは木です。宮廷や民家、伐採所など、あらゆる建物を作る大切な資材になります。最初は200ありますよ。',
+    text: 'こちらは木です。宮廷や民家、伐採所などあらゆる建物の資材になります。タップで収支平均を確認でき、設定から優先表示する期間を変えられます。',
     allowBottomUi: false,
     pauseTime: true,
   },
@@ -111,8 +124,8 @@ const GUIDE_STEPS: GuideStep[] = [
     kind: 'highlight',
     speaker: '案内人の民',
     highlightId: 'guide-pop',
-    highlightLabel: '人口',
-    text: 'ここは人口と住まいの空きです。民家を建てれば、さらに多くの民を国に迎えられます。',
+    highlightLabel: '人口（タップで職業内訳）',
+    text: 'ここは人口と住まいの空きです。アイコンをタップすると各職業の人数内訳が出ます。人口を増やすには「宮廷」を選んで「移住者を招く」を使い、「民家」で住める上限を増やしましょう。',
     allowBottomUi: false,
     pauseTime: true,
   },
@@ -121,8 +134,8 @@ const GUIDE_STEPS: GuideStep[] = [
     kind: 'highlight',
     speaker: '案内人の民',
     highlightId: 'guide-soldiers',
-    highlightLabel: '兵力',
-    text: 'こちらは兵力です。国が豊かになったら、兵舎で兵を育てて他国から民を守りましょう。',
+    highlightLabel: '兵力（タップで兵種内訳）',
+    text: 'こちらは兵力です。タップすると剣兵・槍兵・弓兵・雑兵の内訳が見られます。国が豊かになったら兵舎で兵を育てて他国から民を守りましょう。',
     allowBottomUi: false,
     pauseTime: true,
   },
@@ -132,7 +145,7 @@ const GUIDE_STEPS: GuideStep[] = [
     speaker: '案内人の民',
     highlightId: 'guide-right-utils',
     highlightLabel: '右側のボタン',
-    text: '右上のボタン群では、首都への移動、調査表示、セーブ、設定、メニューを開けます。それでは開国を始めましょう。',
+    text: '右上のボタン群では、首都への移動、調査表示、セーブ、設定（収支の優先表示や速度変更）、メニューを開けます。それでは開国を始めましょう。',
     allowBottomUi: false,
     pauseTime: true,
   },
@@ -140,7 +153,12 @@ const GUIDE_STEPS: GuideStep[] = [
     id: 'build-capital',
     kind: 'build_capital',
     speaker: '案内人の民',
-    text: 'まずは下の「建築」から「宮廷」を選び、平らな大地に建てましょう。ここが国の中心になります。',
+    text: 'まずは赤枠で示した下の「建築」→「民事」→「宮廷」を選び、平らな大地に建てましょう。ここが国の中心になります。',
+    uiHighlight: {
+      bottomTab: 'build',
+      buildCategory: 'civil',
+      buildType: 'capital',
+    },
     allowBottomUi: true,
     pauseTime: false,
   },
@@ -148,7 +166,25 @@ const GUIDE_STEPS: GuideStep[] = [
     id: 'build-lumber',
     kind: 'build_lumber',
     speaker: '案内人の民',
-    text: '立派な宮廷が建ちましたね！次は木を集めるため、森の近くに「伐採所」を建てましょう。',
+    text: '立派な宮廷が建ちましたね！次は赤枠の「建築」→「産業」→「伐採所」を選び、森の近くに建てましょう。',
+    uiHighlight: {
+      bottomTab: 'build',
+      buildCategory: 'industry',
+      buildType: 'lumber',
+    },
+    allowBottomUi: true,
+    pauseTime: false,
+  },
+  {
+    id: 'assign-job',
+    kind: 'assign_job',
+    speaker: '案内人の民',
+    text: '伐採所が整いました！建物があっても働き手が必要です。赤枠の「職業」を開き、「木こり」の＋ボタンで民を1人以上割り当てましょう。',
+    uiHighlight: {
+      bottomTab: 'jobs',
+      jobKey: 'lumberjack',
+      jobAction: 'add',
+    },
     allowBottomUi: true,
     pauseTime: false,
   },
@@ -156,7 +192,12 @@ const GUIDE_STEPS: GuideStep[] = [
     id: 'build-farm',
     kind: 'build_farm',
     speaker: '案内人の民',
-    text: '伐採所が整いました！今度は民のパンを作る「農場」を建てましょう。砂浜には建てられないので草原を選んでくださいね。',
+    text: '木こりが動き始めましたね！今度は赤枠の「建築」→「産業」→「農場」を選びましょう。砂浜には建てられないので草原に置いてください。',
+    uiHighlight: {
+      bottomTab: 'build',
+      buildCategory: 'industry',
+      buildType: 'farm',
+    },
     allowBottomUi: true,
     pauseTime: false,
   },
@@ -164,96 +205,142 @@ const GUIDE_STEPS: GuideStep[] = [
     id: 'final',
     kind: 'final',
     speaker: '案内人の民',
-    text: '素晴らしい滑り出しです！この後は「市場」を建てて商人を置けば、パンが売れて銭が貯まるようになります。どうかこの国をお導きください！',
+    text: '素晴らしい滑り出しです！この後は「市場」を建てて職業から「商人」を置けば、パンが売れて銭が貯まるようになります。どうかこの国をお導きください！',
     allowBottomUi: false,
     pauseTime: true,
   },
 ];
 
-const CHAR_INTERVAL_MS = 32;
+const CHAR_INTERVAL_MS = 30;
 
-const VoxelCitizenPortrait: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+/**
+ * ゲーム内3D人間モデル（createHumanRig）をそのまま拡大し、約5頭身バランスで
+ * 正面（+Z）に向けて時折滑らかに首を振るガイド用ポートレート
+ */
+const CitizenGuide3DPortrait: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const width = compact ? 132 : 230;
+    const height = compact ? 176 : 310;
+
+    const renderer = new THREE.WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      powerPreference: 'default',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(26, width / height, 0.1, 20);
+    // 足元〜頭頂まで全身が画面中央に収まり、ほぼ正面を向く位置
+    camera.position.set(0.06, 0.49, 2.35);
+    camera.lookAt(0, 0.43, 0);
+
+    const hemi = new THREE.HemisphereLight(0xfff5e0, 0x3b3328, 1.35);
+    scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 1.55);
+    keyLight.position.set(1.6, 2.4, 3.0);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x9ec5ff, 0.55);
+    rimLight.position.set(-2.0, 1.5, -1.8);
+    scene.add(rimLight);
+
+    // ゲーム内と同じ3Dキャラクター生成（案内役の商人／町民スタイル）
+    const rig = createHumanRig('merchant', 0xeab308, 'spear');
+    rig.root.rotation.y = 0.04; // 正面（+Z）向き
+    // 約5頭身プロポーションへ調整（頭部・胴体・脚部スケール）
+    rig.joints.head.scale.setScalar(0.86);
+    rig.joints.torso.scale.set(0.96, 1.06, 0.96);
+    rig.joints.leftHip.scale.set(0.96, 1.16, 0.96);
+    rig.joints.rightHip.scale.set(0.96, 1.16, 0.96);
+    rig.root.position.set(0, 0.06, 0);
+    scene.add(rig.root);
+
+    // 接地影円盤
+    const shadowGeo = new THREE.CircleGeometry(0.32, 24);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowMesh.rotation.x = -Math.PI / 2;
+    shadowMesh.position.set(0, 0.01, 0);
+    scene.add(shadowMesh);
+
+    let rafId = 0;
+    let lastMs = performance.now();
+    let phase = 0;
+    let headYaw = 0;
+    let targetYaw = 0;
+    let nextTurnInSec = 1.6;
+    let holdingTurnSec = 0;
+
+    const tick = () => {
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastMs) / 1000));
+      lastMs = now;
+
+      phase += dt * 1.9;
+      rig.updateMotion(dt, 'idle', phase);
+
+      // たまに左右へ滑らかに首を振る
+      if (holdingTurnSec > 0) {
+        holdingTurnSec -= dt;
+        if (holdingTurnSec <= 0) {
+          targetYaw = 0;
+          nextTurnInSec = 2.6 + Math.random() * 2.8;
+        }
+      } else {
+        nextTurnInSec -= dt;
+        if (nextTurnInSec <= 0) {
+          const dir = Math.random() < 0.5 ? -1 : 1;
+          targetYaw = dir * HEAD_MAX_YAW_RAD * 0.42;
+          holdingTurnSec = 1.35 + Math.random() * 0.8;
+        }
+      }
+      headYaw = THREE.MathUtils.damp(headYaw, targetYaw, 3.6, dt);
+      rig.setHeadYaw(headYaw);
+
+      renderer.render(scene, camera);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      rig.dispose();
+      shadowGeo.dispose();
+      shadowMat.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentElement === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, [compact]);
+
   return (
-    <svg
-      viewBox="0 0 120 156"
-      className={compact ? 'h-32 w-24 shrink-0 sm:h-40 sm:w-30' : 'h-60 w-44 shrink-0 sm:h-80 sm:w-60'}
-      style={{ imageRendering: 'pixelated' }}
+    <div
+      ref={containerRef}
+      className={compact ? 'h-44 w-32 shrink-0 sm:h-48 sm:w-36' : 'h-72 w-52 shrink-0 sm:h-80 sm:w-60'}
       aria-hidden="true"
-    >
-      {/* やわらかな接地影 */}
-      <ellipse cx="60" cy="148" rx="34" ry="6" fill="rgba(0,0,0,0.45)" />
-
-      {/* 菅笠（すげがさ）上層 */}
-      <rect x="44" y="6" width="32" height="8" fill="#c9a55b" />
-      <rect x="28" y="14" width="64" height="8" fill="#b89247" />
-      <rect x="16" y="22" width="88" height="10" fill="#a27d37" />
-      <rect x="10" y="32" width="100" height="8" fill="#7c5d25" />
-      {/* 笠のハイライト */}
-      <rect x="44" y="6" width="16" height="6" fill="#e0bf72" />
-      <rect x="30" y="14" width="24" height="6" fill="#d3b060" />
-
-      {/* 頭部（ボクセル立体） */}
-      <rect x="36" y="40" width="48" height="38" fill="#e7be95" />
-      <rect x="74" y="40" width="10" height="38" fill="#c79b72" />
-      <rect x="36" y="40" width="8" height="38" fill="#f1cfb0" />
-      {/* 髪・もみあげ */}
-      <rect x="34" y="40" width="8" height="16" fill="#2c231e" />
-      <rect x="78" y="40" width="8" height="16" fill="#1e1815" />
-      {/* 笠のひも */}
-      <rect x="38" y="54" width="4" height="26" fill="#6b5128" />
-      <rect x="78" y="54" width="4" height="26" fill="#6b5128" />
-      <rect x="44" y="76" width="32" height="3" fill="#6b5128" />
-      {/* 眉 */}
-      <rect x="44" y="50" width="10" height="3" fill="#3a2b22" />
-      <rect x="64" y="50" width="10" height="3" fill="#3a2b22" />
-      {/* 目（にこやかで親しみのある表情） */}
-      <rect x="46" y="56" width="6" height="6" fill="#1b1613" />
-      <rect x="47" y="56" width="2" height="2" fill="#ffffff" />
-      <rect x="66" y="56" width="6" height="6" fill="#1b1613" />
-      <rect x="67" y="56" width="2" height="2" fill="#ffffff" />
-      {/* 頬 */}
-      <rect x="41" y="63" width="6" height="4" fill="#db8c7a" opacity="0.7" />
-      <rect x="71" y="63" width="6" height="4" fill="#db8c7a" opacity="0.7" />
-      {/* 笑顔 */}
-      <rect x="52" y="68" width="14" height="3" fill="#7c4738" />
-      <rect x="50" y="66" width="3" height="2" fill="#7c4738" />
-      <rect x="65" y="66" width="3" height="2" fill="#7c4738" />
-
-      {/* 首 */}
-      <rect x="48" y="78" width="24" height="6" fill="#c79b72" />
-
-      {/* 胴体・着物（深藍×生成りの襟） */}
-      <rect x="28" y="84" width="64" height="42" fill="#2d4c73" />
-      <rect x="78" y="84" width="14" height="42" fill="#1f3552" />
-      <rect x="28" y="84" width="10" height="42" fill="#3f6493" />
-      {/* 襟合わせ */}
-      <rect x="48" y="84" width="24" height="14" fill="#dfd4be" />
-      <rect x="46" y="84" width="6" height="20" fill="#f0e7d5" />
-      <rect x="68" y="84" width="6" height="16" fill="#c9bca4" />
-      <rect x="52" y="96" width="16" height="10" fill="#2d4c73" />
-      {/* 帯 */}
-      <rect x="28" y="110" width="64" height="9" fill="#b86b35" />
-      <rect x="28" y="110" width="14" height="9" fill="#d0834a" />
-      <rect x="74" y="110" width="18" height="9" fill="#8f4f23" />
-      <rect x="52" y="109" width="16" height="11" fill="#e0b868" />
-
-      {/* 左腕（軽く手を挙げるポーズ） */}
-      <rect x="14" y="84" width="14" height="30" fill="#3f6493" />
-      <rect x="14" y="112" width="12" height="10" fill="#e7be95" />
-      {/* 右腕（胸元に巻物を持つ） */}
-      <rect x="92" y="84" width="14" height="28" fill="#1f3552" />
-      <rect x="86" y="104" width="12" height="10" fill="#e7be95" />
-      <rect x="78" y="98" width="18" height="10" fill="#efe2c4" />
-      <rect x="76" y="98" width="3" height="10" fill="#8b5d2b" />
-      <rect x="95" y="98" width="3" height="10" fill="#8b5d2b" />
-
-      {/* 袴・脚 */}
-      <rect x="34" y="126" width="22" height="18" fill="#3e3932" />
-      <rect x="64" y="126" width="22" height="18" fill="#2b2722" />
-      {/* 草履 */}
-      <rect x="32" y="142" width="24" height="7" fill="#7c5d25" />
-      <rect x="64" y="142" width="24" height="7" fill="#5a4218" />
-    </svg>
+    />
   );
 };
 
@@ -262,6 +349,7 @@ interface OpeningGuideProps {
   onDismiss: () => void;
   onSetOverlayPaused: (paused: boolean) => void;
   onGuideHideBottomChange: (hidden: boolean) => void;
+  onGuideHighlightChange: (highlight: GuideUiHighlight | null) => void;
   onSetSpeed: (idx: number) => void;
 }
 
@@ -270,14 +358,28 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
   onDismiss,
   onSetOverlayPaused,
   onGuideHideBottomChange,
+  onGuideHighlightChange,
   onSetSpeed,
 }) => {
   const [stepIdx, setStepIdx] = useState(0);
   const [visibleChars, setVisibleChars] = useState(0);
   const [highlightRect, setHighlightRect] = useState<DOMRect | null>(null);
   const reducedMotionRef = useRef<boolean>(false);
+  const typingTimerRef = useRef<number | null>(null);
 
   const step = GUIDE_STEPS[Math.min(stepIdx, GUIDE_STEPS.length - 1)];
+
+  const stopTypingTimer = useCallback(() => {
+    if (typingTimerRef.current !== null) {
+      window.clearInterval(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+  }, []);
+
+  const revealFullText = useCallback(() => {
+    stopTypingTimer();
+    setVisibleChars(step.text.length);
+  }, [stopTypingTimer, step.text.length]);
 
   useEffect(() => {
     try {
@@ -287,27 +389,41 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
     }
   }, []);
 
-  // 話している間は下部UIを隠し時間を止める。建設誘導中は下部UIを表示し時間を動かす。
+  // 話している間は下部UIを隠し時間を止める。建設・職業誘導中は下部UIを表示し赤枠強調を伝える。
   useEffect(() => {
     const hideBottom = !step.allowBottomUi;
     const pauseTime = Boolean(step.pauseTime);
     onGuideHideBottomChange(hideBottom);
     onSetOverlayPaused(pauseTime);
+    onGuideHighlightChange(step.uiHighlight ?? null);
     return () => {
       onGuideHideBottomChange(false);
       onSetOverlayPaused(false);
+      onGuideHighlightChange(null);
     };
-  }, [step.allowBottomUi, step.pauseTime, onGuideHideBottomChange, onSetOverlayPaused]);
+  }, [
+    step.allowBottomUi,
+    step.pauseTime,
+    step.uiHighlight,
+    onGuideHideBottomChange,
+    onSetOverlayPaused,
+    onGuideHighlightChange,
+  ]);
 
-  // 建設ステップに入ったら（宮廷建設済の場合）自動で1倍速に
+  // 建設／職業ステップに入ったら（宮廷建設済の場合）自動で1倍速に
   useEffect(() => {
-    if ((step.kind === 'build_lumber' || step.kind === 'build_farm') && snap.hasCapital && snap.isPaused) {
+    if (
+      (step.kind === 'build_lumber' || step.kind === 'assign_job' || step.kind === 'build_farm') &&
+      snap.hasCapital &&
+      snap.isPaused
+    ) {
       onSetSpeed(1);
     }
   }, [step.kind, snap.hasCapital, snap.isPaused, onSetSpeed]);
 
-  // 文字送り（1文字ずつ一定速度）
+  // 文字送り（1文字ずつ一定速度・タップ時は即座にタイマー停止）
   useEffect(() => {
+    stopTypingTimer();
     if (reducedMotionRef.current) {
       setVisibleChars(step.text.length);
       return;
@@ -319,16 +435,26 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
       setVisibleChars(idx);
       if (idx >= step.text.length) {
         window.clearInterval(timer);
+        if (typingTimerRef.current === timer) {
+          typingTimerRef.current = null;
+        }
       }
     }, CHAR_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [step.id, step.text]);
+    typingTimerRef.current = timer;
+    return () => {
+      window.clearInterval(timer);
+      if (typingTimerRef.current === timer) {
+        typingTimerRef.current = null;
+      }
+    };
+  }, [step.id, step.text, stopTypingTimer]);
 
-  // 建設の完了検知で自動進行
+  // 建設・職業の完了検知で自動進行
   const lumberCount = snap.completedBuildingsCount.lumber ?? 0;
   const farmCount = snap.completedBuildingsCount.farm ?? 0;
   const lumberConstructing = snap.constructing.some((c) => c.type === 'lumber');
   const farmConstructing = snap.constructing.some((c) => c.type === 'farm');
+  const lumberjackCount = snap.jobCounts.lumberjack ?? 0;
 
   useEffect(() => {
     if (step.kind === 'build_capital' && snap.hasCapital) {
@@ -337,11 +463,14 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
     } else if (step.kind === 'build_lumber' && lumberCount > 0) {
       gameAudio.play('ui_confirm', 'OpeningGuide(伐採所建設完了)');
       setStepIdx((i) => Math.min(i + 1, GUIDE_STEPS.length - 1));
+    } else if (step.kind === 'assign_job' && lumberjackCount > 0) {
+      gameAudio.play('ui_confirm', 'OpeningGuide(木こり配属完了)');
+      setStepIdx((i) => Math.min(i + 1, GUIDE_STEPS.length - 1));
     } else if (step.kind === 'build_farm' && farmCount > 0) {
       gameAudio.play('ui_confirm', 'OpeningGuide(農場建設完了)');
       setStepIdx((i) => Math.min(i + 1, GUIDE_STEPS.length - 1));
     }
-  }, [step.kind, snap.hasCapital, lumberCount, farmCount]);
+  }, [step.kind, snap.hasCapital, lumberCount, lumberjackCount, farmCount]);
 
   // 強調対象の上部UIの位置計測
   const measureHighlight = useCallback(() => {
@@ -376,41 +505,49 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
 
   const isTyping = visibleChars < step.text.length;
   const shownText = useMemo(() => step.text.slice(0, visibleChars), [step.text, visibleChars]);
-  const isBuildStep =
-    step.kind === 'build_capital' || step.kind === 'build_lumber' || step.kind === 'build_farm';
+  const isInteractiveTaskStep =
+    step.kind === 'build_capital' ||
+    step.kind === 'build_lumber' ||
+    step.kind === 'assign_job' ||
+    step.kind === 'build_farm';
 
   const handleFinish = useCallback(() => {
+    stopTypingTimer();
     gameAudio.play('ui_confirm', 'OpeningGuide(終了)');
     onGuideHideBottomChange(false);
     onSetOverlayPaused(false);
+    onGuideHighlightChange(null);
     onDismiss();
-  }, [onDismiss, onGuideHideBottomChange, onSetOverlayPaused]);
+  }, [onDismiss, onGuideHideBottomChange, onGuideHighlightChange, onSetOverlayPaused, stopTypingTimer]);
 
   const handleSkip = useCallback(() => {
+    stopTypingTimer();
     gameAudio.play('ui_cancel', 'OpeningGuide(飛ばす)');
     onGuideHideBottomChange(false);
     onSetOverlayPaused(false);
+    onGuideHighlightChange(null);
     onDismiss();
-  }, [onDismiss, onGuideHideBottomChange, onSetOverlayPaused]);
+  }, [onDismiss, onGuideHideBottomChange, onGuideHighlightChange, onSetOverlayPaused, stopTypingTimer]);
 
   const handleAdvance = useCallback(() => {
     if (isTyping) {
-      setVisibleChars(step.text.length);
+      revealFullText();
       return;
     }
-    if (isBuildStep) return;
+    if (isInteractiveTaskStep) return;
     if (step.kind === 'final') {
       handleFinish();
       return;
     }
     gameAudio.play('ui_confirm', 'OpeningGuide(次へ)');
     setStepIdx((i) => Math.min(i + 1, GUIDE_STEPS.length - 1));
-  }, [handleFinish, isBuildStep, isTyping, step.kind, step.text.length]);
+  }, [handleFinish, isInteractiveTaskStep, isTyping, revealFullText, step.kind]);
 
-  const handleForceNextFromBuild = useCallback(() => {
-    gameAudio.play('ui_confirm', 'OpeningGuide(建設中スキップ次へ)');
+  const handleForceNextFromTask = useCallback(() => {
+    stopTypingTimer();
+    gameAudio.play('ui_confirm', 'OpeningGuide(誘導中スキップ次へ)');
     setStepIdx((i) => Math.min(i + 1, GUIDE_STEPS.length - 1));
-  }, []);
+  }, [stopTypingTimer]);
 
   // キーボード操作（Space / Enterで進行、Escapeでスキップ）
   useEffect(() => {
@@ -422,36 +559,42 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
         handleSkip();
         return;
       }
-      if (!isBuildStep && (e.key === ' ' || e.key === 'Enter')) {
+      if (!isInteractiveTaskStep && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
         e.stopPropagation();
         handleAdvance();
-      } else if (isBuildStep && isTyping && (e.key === ' ' || e.key === 'Enter')) {
+      } else if (isInteractiveTaskStep && isTyping && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
         e.stopPropagation();
-        setVisibleChars(step.text.length);
+        revealFullText();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handleAdvance, handleSkip, isBuildStep, isTyping, step.text.length]);
+  }, [handleAdvance, handleSkip, isInteractiveTaskStep, isTyping, revealFullText]);
 
-  const buildHint = useMemo(() => {
-    if (step.kind === 'build_capital') return '目標：宮廷を1棟建てる';
+  const taskHint = useMemo(() => {
+    if (step.kind === 'build_capital') return '目標：赤枠「建築」→「民事」→「宮廷」を建てる';
     if (step.kind === 'build_lumber') {
-      return lumberConstructing ? '伐採所を建設中です…完了すると次へ進みます' : '目標：伐採所を1棟建てる';
+      return lumberConstructing
+        ? '伐採所を建設中です…完了すると次へ進みます'
+        : '目標：赤枠「建築」→「産業」→「伐採所」を建てる';
+    }
+    if (step.kind === 'assign_job') {
+      return '目標：赤枠「職業」→「木こり」の＋で1人以上配属する';
     }
     if (step.kind === 'build_farm') {
       return farmConstructing
         ? '農場を建設中です…完了すると次へ進みます'
-        : '目標：農場を1棟建てる（砂浜不可）';
+        : '目標：赤枠「建築」→「産業」→「農場」を建てる（砂浜不可）';
     }
     return null;
   }, [step.kind, lumberConstructing, farmConstructing]);
 
-  const canAdvanceWhileConstructing =
+  const canAdvanceEarly =
     (step.kind === 'build_lumber' && lumberConstructing) ||
-    (step.kind === 'build_farm' && farmConstructing);
+    (step.kind === 'build_farm' && farmConstructing) ||
+    (step.kind === 'assign_job' && snap.unemployedCount <= 0);
 
   const arrowLeft = highlightRect
     ? Math.max(24, Math.min(window.innerWidth - 24, highlightRect.left + highlightRect.width / 2))
@@ -460,13 +603,13 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-40 ${isBuildStep ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer'}`}
-      onClick={!isBuildStep ? handleAdvance : undefined}
+      className={`fixed inset-0 z-40 ${isInteractiveTaskStep ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer'}`}
+      onClick={!isInteractiveTaskStep ? handleAdvance : undefined}
       role="dialog"
       aria-label="開国の案内"
     >
       {/* 会話中のうすい暗幕（blurなし・WebGL負荷ゼロ） */}
-      {!isBuildStep && (
+      {!isInteractiveTaskStep && (
         <div className="pointer-events-none absolute inset-0 bg-black/32" />
       )}
 
@@ -508,24 +651,24 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
         案内を飛ばす
       </button>
 
-      {/* 右側の市民と横の会話ウィンドウ */}
+      {/* 右側の3D市民と横の会話ウィンドウ */}
       <div
-        className={`fixed z-40 flex items-end justify-end gap-2 sm:gap-4 ${
-          isBuildStep
-            ? 'pointer-events-none right-2 bottom-20 max-w-[min(94vw,640px)] sm:right-4 sm:bottom-24'
-            : 'pointer-events-auto right-2 bottom-6 max-w-[min(96vw,860px)] sm:right-6 sm:bottom-10'
+        className={`fixed z-40 flex items-end justify-end gap-2 sm:gap-3 ${
+          isInteractiveTaskStep
+            ? 'pointer-events-none right-2 bottom-20 max-w-[min(94vw,660px)] sm:right-4 sm:bottom-24'
+            : 'pointer-events-auto right-2 bottom-6 max-w-[min(96vw,880px)] sm:right-6 sm:bottom-8'
         }`}
       >
         {/* 会話枠（市民の横） */}
         <div
           onClick={(e) => {
-            if (isBuildStep) {
+            if (isInteractiveTaskStep) {
               e.stopPropagation();
-              if (isTyping) setVisibleChars(step.text.length);
+              if (isTyping) revealFullText();
             }
           }}
           className={`pointer-events-auto relative border-2 border-[#d4af6a] bg-[#1c1a17]/96 text-[#f7f1e3] shadow-[0_14px_38px_rgba(0,0,0,0.65)] ${
-            isBuildStep
+            isInteractiveTaskStep
               ? 'mb-4 w-[min(64vw,380px)] px-3.5 py-2.5 sm:px-4 sm:py-3'
               : 'mb-8 w-[min(62vw,470px)] px-4 py-3.5 sm:mb-12 sm:px-6 sm:py-5'
           }`}
@@ -545,22 +688,22 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
 
           <p
             className={`mt-2 leading-relaxed tracking-wide text-[#f9f4e8] ${
-              isBuildStep ? 'min-h-[3.1em] text-xs sm:text-sm' : 'min-h-[4.2em] text-sm sm:text-base'
+              isInteractiveTaskStep ? 'min-h-[3.1em] text-xs sm:text-sm' : 'min-h-[4.2em] text-sm sm:text-base'
             }`}
           >
             {shownText}
             {isTyping && <span className="ml-0.5 inline-block h-4 w-1.5 bg-[#f5cb5c] align-middle animate-pulse" />}
           </p>
 
-          {buildHint && (
+          {taskHint && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#3a342b] pt-2 font-sans text-[11px] font-bold text-[#fde047]">
-              <span>{buildHint}</span>
-              {canAdvanceWhileConstructing && (
+              <span>{taskHint}</span>
+              {canAdvanceEarly && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleForceNextFromBuild();
+                    handleForceNextFromTask();
                   }}
                   className="cursor-pointer border border-[#d4af6a] bg-[#362f1f] px-2.5 py-0.5 text-[11px] font-bold text-[#fffaf0] hover:bg-[#493f28]"
                 >
@@ -570,7 +713,7 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
             </div>
           )}
 
-          {!isBuildStep && (
+          {!isInteractiveTaskStep && (
             <div className="mt-2.5 flex items-center justify-end gap-2 font-sans text-[11px] font-bold text-[#d4af6a]">
               <span>
                 {isTyping
@@ -583,9 +726,9 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
           )}
         </div>
 
-        {/* 右側の大きな市民の立ち絵 */}
+        {/* 右側の大きな3D市民の立ち絵（約5頭身・正面・首振り） */}
         <div className="pointer-events-none shrink-0 drop-shadow-[0_12px_20px_rgba(0,0,0,0.65)]">
-          <VoxelCitizenPortrait compact={isBuildStep} />
+          <CitizenGuide3DPortrait compact={isInteractiveTaskStep} />
         </div>
       </div>
     </div>

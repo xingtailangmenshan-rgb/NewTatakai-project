@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
+import type { ResourceDisplayMode } from '../game/config';
 import type { SavedGameData } from '../game/saveDb';
 import type { AiCallHistoryEntry, EnemyActionLogEntry, LastAiCallStatus } from '../game/types';
 import { AiHistoryModal } from './AiHistoryModal';
@@ -53,12 +54,20 @@ interface TopUtilityControlsProps {
   aiCallInFlight?: boolean;
   nationColorMap?: Record<number, string>;
   onOverlayOpenChange?: (open: boolean) => void;
+  resourceDisplayMode?: ResourceDisplayMode;
+  onSetResourceDisplayMode?: (mode: ResourceDisplayMode) => void;
 }
 
 const SPEED_OPTIONS = [
   { seconds: 15, label: '速い（15秒 / 時）' },
   { seconds: 30, label: '標準（30秒 / 時）' },
   { seconds: 60, label: 'ゆっくり（60秒 / 時）' },
+];
+
+const RESOURCE_DISPLAY_OPTIONS: Array<{ mode: ResourceDisplayMode; label: string }> = [
+  { mode: 'prevDay', label: '前日の収支' },
+  { mode: 'avg3', label: '3日間の平均（初期設定）' },
+  { mode: 'avg7', label: '7日間の平均' },
 ];
 
 export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
@@ -82,6 +91,8 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
   aiCallInFlight = false,
   nationColorMap = {},
   onOverlayOpenChange,
+  resourceDisplayMode = 'avg3',
+  onSetResourceDisplayMode,
 }) => {
   const [openModal, setOpenModal] = useState<UtilityModalKind>(null);
   const [copiedSeed, setCopiedSeed] = useState(false);
@@ -311,6 +322,38 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                     })}
                   </div>
                 </div>
+
+                {onSetResourceDisplayMode && (
+                  <div className="border border-[#353027] bg-[#24211c] p-3">
+                    <div className="text-xs font-bold text-[#f7f1e3]">資源収支の優先表示</div>
+                    <div className="mt-0.5 text-[11px] text-[#a79e8d]">
+                      上部UIに表示する収支指標（経過日数が足りない場合は前日収支を表示）
+                    </div>
+                    <div className="mt-2.5 flex flex-col gap-1.5">
+                      {RESOURCE_DISPLAY_OPTIONS.map((opt) => {
+                        const active = resourceDisplayMode === opt.mode;
+                        return (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() => {
+                              gameAudio.play('ui_confirm', `TopUtilityModals(収支表示:${opt.mode})`);
+                              onSetResourceDisplayMode(opt.mode);
+                            }}
+                            className={`flex h-9 w-full cursor-pointer items-center justify-between border px-3 text-xs font-bold transition-colors ${
+                              active
+                                ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            {active && <span className="text-[11px] text-[#f5cb5c]">適用中</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <button
                   type="button"

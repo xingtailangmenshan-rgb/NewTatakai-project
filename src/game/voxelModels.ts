@@ -434,31 +434,9 @@ export function buildVoxelBuilding(
     addStoneLantern(c, 0.95, 0.26, 1.0, m);
     addNationBanner(c, -1.42, 0.26, 1.15, bannerHex, m);
   } else if (type === 'market') {
-    // 7×7 市場（屋台5・荷積場・広場）
+    // 7×7 市場（塀なし開放型：屋台5・荷積場・広場、どこからでも出入り可能）
     c.addBox(6.9, 0.16, 6.9, 0, 0, 0, m.stone, false, true);
     c.addBox(6.45, 0.06, 6.45, 0, 0.16, 0, m.gravel, false, true);
-
-    // 周囲の低い白壁と正門
-    const wh = 0.38;
-    c.addBox(6.7, wh, 0.2, 0, 0.16, -3.32, m.plaster);
-    c.addBox(6.78, 0.09, 0.26, 0, 0.16 + wh, -3.32, m.roofTile);
-    c.addBox(0.2, wh, 6.7, -3.32, 0.16, 0, m.plaster);
-    c.addBox(0.26, 0.09, 6.78, -3.32, 0.16 + wh, 0, m.roofTile);
-    c.addBox(0.2, wh, 6.7, 3.32, 0.16, 0, m.plaster);
-    c.addBox(0.26, 0.09, 6.78, 3.32, 0.16 + wh, 0, m.roofTile);
-    c.addBox(2.45, wh, 0.2, -2.15, 0.16, 3.32, m.plaster);
-    c.addBox(2.5, 0.09, 0.26, -2.15, 0.16 + wh, 3.32, m.roofTile);
-    c.addBox(2.45, wh, 0.2, 2.15, 0.16, 3.32, m.plaster);
-    c.addBox(2.5, 0.09, 0.26, 2.15, 0.16 + wh, 3.32, m.roofTile);
-    // 正門の鳥居風看板ゲート
-    c.addBox(0.2, 1.25, 0.2, -0.92, 0.16, 3.32, m.vermilion);
-    c.addBox(0.2, 1.25, 0.2, 0.92, 0.16, 3.32, m.vermilion);
-    c.addBox(2.35, 0.18, 0.3, 0, 1.32, 3.32, m.darkWood);
-    c.addBox(2.55, 0.12, 0.42, 0, 1.5, 3.32, m.roofTile);
-    c.addBox(0.95, 0.36, 0.1, 0, 1.0, 3.35, m.gold);
-    // 門前提灯
-    c.addBox(0.18, 0.28, 0.18, -0.92, 0.95, 3.1, m.lanternGlow, false, false);
-    c.addBox(0.18, 0.28, 0.18, 0.92, 0.95, 3.1, m.lanternGlow, false, false);
 
     // 中央の石畳通路
     c.addBox(1.3, 0.04, 3.9, 0, 0.22, 1.2, m.stoneDark, false, true);

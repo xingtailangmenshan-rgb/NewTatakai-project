@@ -31,6 +31,16 @@ export type WeaponType = 'sword' | 'spear' | 'bow';
 
 export type FormationType = 'line' | 'wedge' | 'crane';
 
+export type MarchStyle =
+  | 'standard'
+  | 'vanguard_screen'
+  | 'cautious'
+  | 'forced'
+  | 'flank_envelop'
+  | 'defense_line';
+
+export type ResourceDisplayMode = 'prevDay' | 'avg3' | 'avg7';
+
 export type CitizenStatus =
   | '勤務中'
   | '戦闘中'
@@ -145,7 +155,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.19',
+  version: '0.20',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -429,6 +439,83 @@ export const GAME_CONFIG = {
 
   formationOrder: ['line', 'wedge', 'crane'] as FormationType[],
 
+  marchStyles: {
+    standard: {
+      type: 'standard',
+      name: '通常行軍',
+      speedMult: 1.0,
+      vanguardLead: 1.8,
+      spacing: 1.1,
+      flankAngleDeg: 0,
+      desc: '標準の行軍隊形。近接が前衛、弓兵が後衛に付き均衡を保って進む。',
+    },
+    vanguard_screen: {
+      type: 'vanguard_screen',
+      name: '先鋒警戒',
+      speedMult: 0.94,
+      vanguardLead: 2.8,
+      spacing: 1.35,
+      flankAngleDeg: 0,
+      desc: '剣・槍の先鋒を先行させて警戒網を張り、弓兵を後方で保護して進む。',
+    },
+    cautious: {
+      type: 'cautious',
+      name: '慎重行軍',
+      speedMult: 0.85,
+      vanguardLead: 2.2,
+      spacing: 1.25,
+      flankAngleDeg: 0,
+      desc: '隊列を保ちながら伏兵や側面奇襲に備えて堅実に前進する。',
+    },
+    forced: {
+      type: 'forced',
+      name: '強行軍',
+      speedMult: 1.22,
+      vanguardLead: 1.2,
+      spacing: 0.95,
+      flankAngleDeg: 0,
+      desc: '速度を最優先して目標や救援地点へ急行する行軍様式。',
+    },
+    flank_envelop: {
+      type: 'flank_envelop',
+      name: '迂回包囲',
+      speedMult: 1.06,
+      vanguardLead: 2.2,
+      spacing: 1.3,
+      flankAngleDeg: 36,
+      desc: '敵前衛の側面へ回り込み、後衛の弓兵や背後を突く機動行軍。',
+    },
+    defense_line: {
+      type: 'defense_line',
+      name: '防衛迎撃',
+      speedMult: 1.06,
+      vanguardLead: 2.4,
+      spacing: 1.25,
+      flankAngleDeg: 0,
+      desc: '接近する敵の進路を先読みし、要所へ迎撃線を展開する防衛行軍。',
+    },
+  } as Record<
+    MarchStyle,
+    {
+      type: MarchStyle;
+      name: string;
+      speedMult: number;
+      vanguardLead: number;
+      spacing: number;
+      flankAngleDeg: number;
+      desc: string;
+    }
+  >,
+
+  marchStyleOrder: [
+    'standard',
+    'vanguard_screen',
+    'cautious',
+    'forced',
+    'flank_envelop',
+    'defense_line',
+  ] as MarchStyle[],
+
   // === 敵国の配置・自動発展・侵略（仕様書11） ===
   enemies: {
     count: 4,
@@ -477,10 +564,10 @@ export const GAME_CONFIG = {
     initialSoldierTarget: 5, // 兵の目標数は5人から
     soldierTargetPerDay: 1, // ゲーム内1日ごとに+1人
     peaceDays: 3, // 開始から3日間はどの国も開戦・侵攻できない
-    minSoldiersToAttack: 8, // 兵が8人以上の国が対象
-    attackChancePerDay: 0.7, // 仕様書11：1日1回70%の確率で開戦
-    garrisonKeepSoldiers: 3, // 3人は守りに残す
-    invasionCooldownDays: 2, // 撤退後、次の出陣まで2日あける
+    minSoldiersToAttack: 6, // 兵が6人以上の国から侵攻可能
+    attackChancePerDay: 0.82, // 1日1回の開戦判定率
+    garrisonKeepSoldiers: 2, // 最小守備残置人数
+    invasionCooldownDays: 1, // 撤退後の再出陣までの待機日数
     truceAfterPeaceDays: 5, // 講和後5日間は互いに攻めない
     peaceNoDestroyDays: 5, // 5日間どちらの建物も壊れていないと講和条件
     peaceEnemyEnemyDays: 7, // 敵国どうしは7日以上で講和受諾
@@ -488,10 +575,46 @@ export const GAME_CONFIG = {
     battleAdvantageRatio: 0.9, // 決戦時にAIが自軍有利とみなす比率
     rulePersonalities: ['猛将', '知将', '謀将', '守将'] as const,
     rulePersonalityTable: {
-      猛将: { minSoldiers: 6, ratio: 1.0, ratioWhenTargetDeployed: 1.0, garrisonKeep: 2, retreatRatio: 0.3 },
-      知将: { minSoldiers: 8, ratio: 1.3, ratioWhenTargetDeployed: 1.3, garrisonKeep: 3, retreatRatio: 0.5 },
-      謀将: { minSoldiers: 8, ratio: 1.2, ratioWhenTargetDeployed: 0.8, garrisonKeep: 3, retreatRatio: 0.5 },
-      守将: { minSoldiers: 10, ratio: 1.8, ratioWhenTargetDeployed: 1.8, garrisonKeep: 4, retreatRatio: 0.6 },
+      猛将: {
+        minSoldiers: 5,
+        ratio: 0.9,
+        ratioWhenTargetDeployed: 0.8,
+        garrisonKeep: 2,
+        retreatRatio: 0.3,
+        buildupTargetRatio: 0.45,
+        foodReserveDays: 1.6,
+        barracksPerPop: 12,
+      },
+      知将: {
+        minSoldiers: 6,
+        ratio: 1.15,
+        ratioWhenTargetDeployed: 1.0,
+        garrisonKeep: 2,
+        retreatRatio: 0.45,
+        buildupTargetRatio: 0.38,
+        foodReserveDays: 2.0,
+        barracksPerPop: 15,
+      },
+      謀将: {
+        minSoldiers: 6,
+        ratio: 1.05,
+        ratioWhenTargetDeployed: 0.75,
+        garrisonKeep: 2,
+        retreatRatio: 0.45,
+        buildupTargetRatio: 0.36,
+        foodReserveDays: 1.8,
+        barracksPerPop: 15,
+      },
+      守将: {
+        minSoldiers: 7,
+        ratio: 1.45,
+        ratioWhenTargetDeployed: 1.35,
+        garrisonKeep: 3,
+        retreatRatio: 0.55,
+        buildupTargetRatio: 0.40,
+        foodReserveDays: 2.2,
+        barracksPerPop: 14,
+      },
     } as Record<
       RulePersonality,
       {
@@ -500,6 +623,9 @@ export const GAME_CONFIG = {
         ratioWhenTargetDeployed: number;
         garrisonKeep: number;
         retreatRatio: number;
+        buildupTargetRatio: number;
+        foodReserveDays: number;
+        barracksPerPop: number;
       }
     >,
     personalities: ['内政重視', '好戦的', '防備寄り', '機会主義'] as const,

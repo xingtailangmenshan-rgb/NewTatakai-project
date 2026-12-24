@@ -123,6 +123,7 @@ export interface TerrainVisuals {
   getDecorStateSnapshot: () => SavedDecorState[];
   restoreDecorState: (saved: SavedDecorState[]) => void;
   setGridVisible: (visible: boolean) => void;
+  setTreesVisible: (visible: boolean) => void;
   animateWater: (timeSec: number) => void;
   setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
@@ -184,6 +185,9 @@ export function createTerrainVisuals(
 
   const decorGroup = new THREE.Group();
   root.add(decorGroup);
+
+  const treeGroup = new THREE.Group();
+  root.add(treeGroup);
 
   const roadGroup = new THREE.Group();
   root.add(roadGroup);
@@ -363,6 +367,9 @@ export function createTerrainVisuals(
     while (decorGroup.children.length > 0) {
       decorGroup.remove(decorGroup.children[0]);
     }
+    while (treeGroup.children.length > 0) {
+      treeGroup.remove(treeGroup.children[0]);
+    }
     const pines = decorItems.filter((d) => !d.removed && d.kind === 'pine');
     const bamboos = decorItems.filter((d) => !d.removed && d.kind === 'bamboo');
     const rocks = decorItems.filter((d) => !d.removed && d.kind === 'rock');
@@ -416,7 +423,7 @@ export function createTerrainVisuals(
       mTrunk.computeBoundingSphere();
       mLeaf1.computeBoundingSphere();
       mLeaf2.computeBoundingSphere();
-      decorGroup.add(mTrunk, mLeaf1, mLeaf2);
+      treeGroup.add(mTrunk, mLeaf1, mLeaf2);
     }
 
     if (bamboos.length > 0) {
@@ -443,7 +450,7 @@ export function createTerrainVisuals(
       if (mTop.instanceColor) mTop.instanceColor.needsUpdate = true;
       mStem.computeBoundingSphere();
       mTop.computeBoundingSphere();
-      decorGroup.add(mStem, mTop);
+      treeGroup.add(mStem, mTop);
     }
 
     if (rocks.length > 0) {
@@ -1277,6 +1284,10 @@ export function createTerrainVisuals(
     gridLines.visible = visible;
   };
 
+  const setTreesVisible = (visible: boolean) => {
+    treeGroup.visible = visible;
+  };
+
   const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
     terrainMat.emissive.copy(skyColor);
     terrainMat.emissiveIntensity = weight * 0.28;
@@ -1334,6 +1345,7 @@ export function createTerrainVisuals(
     getDecorStateSnapshot,
     restoreDecorState,
     setGridVisible,
+    setTreesVisible,
     animateWater,
     setAtmosphereTint,
     dispose: () => {

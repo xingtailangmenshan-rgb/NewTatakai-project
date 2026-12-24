@@ -1,4 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef } from 'react';
+import type { ResourceKey } from '../game/config';
 import type { FloatingLabel } from '../game/types';
 
 export interface FloatingLabelsLayerHandle {
@@ -15,9 +16,45 @@ interface CachedLabelNode {
   lastWidth: string;
 }
 
+function createResourceMiniSvg(res: ResourceKey): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.style.display = 'inline-block';
+  svg.style.flexShrink = '0';
+
+  const add = (tag: string, attrs: Record<string, string>) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  };
+
+  if (res === 'gold') {
+    add('ellipse', { cx: '12', cy: '12', rx: '7.5', ry: '9.5', fill: '#d99f26', stroke: '#5c3d08', 'stroke-width': '1.6' });
+    add('ellipse', { cx: '12', cy: '12', rx: '5.2', ry: '7', fill: '#f5cb5c' });
+    add('rect', { x: '9.6', y: '9.6', width: '4.8', height: '4.8', rx: '0.6', fill: '#9c6a0e' });
+  } else if (res === 'food') {
+    add('rect', { x: '3.5', y: '6.5', width: '17', height: '11', rx: '4.5', fill: '#d6b468', stroke: '#594218', 'stroke-width': '1.6' });
+    add('path', { d: 'M10 6.8v10.4M14 6.8v10.4', stroke: '#8c5f23', 'stroke-width': '2' });
+  } else if (res === 'wood') {
+    add('rect', { x: '4', y: '11', width: '16', height: '5.5', rx: '2', fill: '#8b5a2b', stroke: '#3c230e', 'stroke-width': '1.5' });
+    add('rect', { x: '6', y: '6.5', width: '13', height: '5.5', rx: '2', fill: '#a8703b', stroke: '#3c230e', 'stroke-width': '1.5' });
+    add('circle', { cx: '6.2', cy: '13.75', r: '2', fill: '#d7ad7a', stroke: '#3c230e', 'stroke-width': '1.1' });
+    add('circle', { cx: '8', cy: '9.25', r: '2', fill: '#e0ba8a', stroke: '#3c230e', 'stroke-width': '1.1' });
+  } else {
+    add('polygon', { points: '4,16 6.5,8.5 14,7 19.5,11 18,17.5 8,18.5', fill: '#9a9ca0', stroke: '#34363a', 'stroke-width': '1.5' });
+    add('polygon', { points: '6.5,8.5 14,7 13,12.5 5.5,13', fill: '#c2c5ca' });
+    add('polygon', { points: '13,12.5 19.5,11 18,17.5 12,16.5', fill: '#77797d' });
+  }
+  return svg;
+}
+
 /**
  * 3D空間追従ラベル（60fps直接DOM更新・DOM参照キャッシュ最適化）
- * - 宮廷上の国名・建設進捗・ダメージHP・侵略目標・満杯吹き出しをカクつきなく毎フレーム追従させる
+ * - 宮廷上の国名・建設進捗・ダメージHP・侵略目標・満杯資源アイコン吹き出しを追従させる
  */
 export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((_props, ref) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -45,7 +82,8 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
           seen.add(lb.id);
 
           let node = nodes.get(lb.id);
-          const signature = `${lb.kind}|${lb.color ?? ''}`;
+          const fullKey = lb.fullResources ? lb.fullResources.join(',') : '';
+          const signature = `${lb.kind}|${lb.color ?? ''}|${fullKey}`;
 
           if (!node || node.sig !== signature) {
             if (node) node.el.remove();
@@ -99,12 +137,15 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
             } else if (lb.kind === 'storageFull') {
               el.className =
                 'flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#f59e0b] bg-[#3b1d0c]/95 px-1.5 py-0.5 text-[10px] font-bold text-[#fde68a] shadow-md';
-              const badge = document.createElement('span');
-              badge.className =
-                'inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#ef4444] text-[9px] font-black text-white';
-              badge.textContent = '!';
+              const iconWrap = document.createElement('span');
+              iconWrap.className = 'inline-flex items-center gap-0.5';
+              const resList =
+                lb.fullResources && lb.fullResources.length > 0 ? lb.fullResources : (['food'] as ResourceKey[]);
+              for (const rk of resList) {
+                iconWrap.appendChild(createResourceMiniSvg(rk));
+              }
               textEl = document.createElement('span');
-              el.appendChild(badge);
+              el.appendChild(iconWrap);
               el.appendChild(textEl);
             } else if (lb.kind === 'marketStockout') {
               el.className =

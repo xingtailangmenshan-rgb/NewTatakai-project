@@ -45,29 +45,29 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '####....####',
     '####....####',
   ],
-  // 7×7 市場 (21×21)：奥通路(sz=1..4)・5屋台(sz=5)・広い前庭・荷積場・正門(sx=8..12)
+  // 7×7 市場 (21×21)：塀を撤去し四方すべて通行可・5屋台カウンター(sz=5)のみ障害物
   market: [
-    '#####################',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#.##..##.###.##..##.#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '#...................#',
-    '########.....########',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '..##..##.###.##..##..',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
+    '.....................',
   ],
   // 5×5 兵舎 (15×15)：奥の武館・周囲塀は '#'、訓練用の庭・正門は '.'
   barracks: [
@@ -99,13 +99,13 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '.........',
     '.........',
   ],
-  // 3×3 伐採所 (9×9)：左奥の小屋・右側の丸太積は '#'、前面(sz=7..8)は作業/荷物用の通行可スペース
+  // 3×3 伐採所 (9×9)：左奥の小屋・右側の丸太積は '#'、中央・前面は作業/荷物用の通行可スペース
   lumber: [
     '#####....',
     '#####....',
     '#####....',
     '#####....',
-    '#####....',
+    '####.....',
     '.....####',
     '.....####',
     '.........',
@@ -309,6 +309,47 @@ export function isBuildingTileWalkable(
     }
   }
   return false;
+}
+
+/**
+ * 建物敷地内のタイル (tx, tz) を経路ノードに使う際、タイル中心が通行不可サブセル('#')なら
+ * 同一タイル内の最も広く開けた通行可能サブセル座標を返す（引っかかり防止）
+ */
+export function getWalkableBuildingTilePointWorld(
+  b: Pick<BuildingInstance, 'type' | 'nationId' | 'originX' | 'originZ' | 'size' | 'sizeX' | 'sizeZ' | 'rotation' | 'completed' | 'gateOpen'>,
+  tx: number,
+  tz: number,
+  mapSize: number,
+  ctx?: GatePassContext
+): { wx: number; wz: number } | null {
+  if (!b.completed) return null;
+  const halfMap = mapSize / 2;
+  const cx = tx - halfMap + 0.5;
+  const cz = tz - halfMap + 0.5;
+  if (isBuildingWorldPosWalkable(b, cx, cz, mapSize, ctx)) {
+    return null;
+  }
+  const step = 1 / SUBCELLS_PER_TILE;
+  let best: { wx: number; wz: number; score: number } | null = null;
+  for (let oz = -1; oz <= 1; oz++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      if (ox === 0 && oz === 0) continue;
+      const sx = cx + ox * step;
+      const sz = cz + oz * step;
+      if (!isBuildingWorldPosWalkable(b, sx, sz, mapSize, ctx)) continue;
+      let openNeighbors = 0;
+      if (isBuildingWorldPosWalkable(b, sx + step, sz, mapSize, ctx)) openNeighbors++;
+      if (isBuildingWorldPosWalkable(b, sx - step, sz, mapSize, ctx)) openNeighbors++;
+      if (isBuildingWorldPosWalkable(b, sx, sz + step, mapSize, ctx)) openNeighbors++;
+      if (isBuildingWorldPosWalkable(b, sx, sz - step, mapSize, ctx)) openNeighbors++;
+      const distPenalty = Math.abs(ox) + Math.abs(oz);
+      const score = openNeighbors * 4 - distPenalty;
+      if (!best || score > best.score) {
+        best = { wx: sx, wz: sz, score };
+      }
+    }
+  }
+  return best ? { wx: best.wx, wz: best.wz } : null;
 }
 
 /** 隣接2タイル (tx0,tz0) -> (tx1,tz1) の共有辺をサブセル単位で通過できるか判定（外壁・屋台・塀のすり抜け防止） */

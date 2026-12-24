@@ -23,6 +23,8 @@ export interface FindPathOptions {
   isTileBlocked?: (tx: number, tz: number) => boolean;
   /** 迂回不能時の突破探索用：通って壊す敵国建物に高いコストを返す */
   getBreachCost?: (buildingId: string, tx: number, tz: number) => number | null;
+  /** 一部のみ通行可能な建物タイルなどで、タイル中心ではなく実際の通行可能サブセル座標を返す */
+  getNodeWorldPos?: (tx: number, tz: number) => { wx: number; wz: number } | null;
   maxExpanded?: number;
 }
 
@@ -384,11 +386,12 @@ export function findPathWorld(
   while (p !== -1 && p !== startIdx) {
     const px = p % size;
     const pz = (p / size) | 0;
+    const overridePos = options.getNodeWorldPos ? options.getNodeWorldPos(px, pz) : null;
     rev.push({
       tx: px,
       tz: pz,
-      wx: px - half + 0.5,
-      wz: pz - half + 0.5,
+      wx: overridePos ? overridePos.wx : px - half + 0.5,
+      wz: overridePos ? overridePos.wz : pz - half + 0.5,
     });
     p = _parent[p];
   }

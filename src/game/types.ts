@@ -6,6 +6,7 @@ import type {
   EnemyActionKind,
   FormationType,
   HumanJob,
+  MarchStyle,
   ResourceAmount,
   ResourceKey,
   RoadKind,
@@ -109,6 +110,8 @@ export interface NationState {
   invasionTargetIds?: string[];
   attackFormation?: FormationType;
   defenseFormation?: FormationType;
+  attackMarchStyle?: MarchStyle;
+  defenseMarchStyle?: MarchStyle;
   // 敵国AI（Gemini 3.5 Flash Lite 計画＆指揮官）
   personality?: AiPersonality;
   commanderName?: string;
@@ -213,6 +216,9 @@ export interface EnemyActionLogEntry {
   nationColor: string;
   personality: RulePersonality;
   action: EnemyActionKind;
+  goal?: string;
+  subGoal?: string;
+  detail?: string;
   reason: string;
 }
 
@@ -291,6 +297,7 @@ export interface FloatingLabel {
     | 'hunger'
     | 'marketSale';
   color?: string;
+  fullResources?: ResourceKey[];
 }
 
 export interface CitizenSnapshot {
@@ -318,6 +325,8 @@ export interface CitizenSnapshot {
   isBuyingFood?: boolean;
   spottedActive?: boolean;
   spotterActive?: boolean;
+  manualOrder?: 'move' | 'attack_target' | 'hold' | null;
+  manualTargetLabel?: string | null;
   jobDetails: Array<{ label: string; value: string }>;
 }
 
@@ -373,6 +382,8 @@ export interface InvasionSnapshot {
   deployedSoldiers: number;
   formation: FormationType;
   defenseFormation: FormationType;
+  attackMarchStyle: MarchStyle;
+  defenseMarchStyle: MarchStyle;
 }
 
 export interface BattleSnapshot {
@@ -413,6 +424,8 @@ export interface GameSnapshot {
   resources: ResourceAmount;
   storage: ResourceAmount;
   dailyNet: Record<ResourceKey, number>;
+  dailyResourceNetHistory: ResourceAmount[];
+  elapsedCompletedDays: number;
   breakdown: Record<ResourceKey, ResourceBreakdown>;
   population: number;
   housingCap: number;
@@ -420,6 +433,7 @@ export interface GameSnapshot {
   unemployedCount: number;
   recruitCount: number;
   soldiers: number;
+  soldierWeaponCounts: Record<WeaponType, number>;
   maxSoldiers: number;
   hasCapital: boolean;
   hasCompletedBarracks: boolean;
@@ -445,6 +459,7 @@ export interface GameSnapshot {
   freeCapitalAvailable: boolean;
   freeLumberAvailable: boolean;
   invasion: InvasionSnapshot;
+  soldierMoveCommandMode: boolean;
   battle: BattleSnapshot | null;
   enemyCapitalsRemaining: number;
   victory: boolean;

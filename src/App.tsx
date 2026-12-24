@@ -10,14 +10,39 @@ import {
 } from './components/FloatingLabelsLayer';
 import { GameHUD } from './components/GameHUD';
 import { TitleScreen } from './components/TitleScreen';
+import type { ResourceDisplayMode } from './game/config';
 import { GameEngine } from './game/engine';
 import type { GameSnapshot } from './game/types';
+
+const RESOURCE_DISPLAY_MODE_KEY = 'tatakai_resource_display_mode';
+
+function loadInitialResourceDisplayMode(): ResourceDisplayMode {
+  try {
+    const saved = window.localStorage.getItem(RESOURCE_DISPLAY_MODE_KEY);
+    if (saved === 'prevDay' || saved === 'avg3' || saved === 'avg7') return saved;
+  } catch {
+    // ignore storage read errors
+  }
+  return 'avg3';
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const labelsLayerRef = useRef<FloatingLabelsLayerHandle | null>(null);
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
+  const [resourceDisplayMode, setResourceDisplayMode] = useState<ResourceDisplayMode>(
+    loadInitialResourceDisplayMode
+  );
+
+  const handleSetResourceDisplayMode = (mode: ResourceDisplayMode) => {
+    setResourceDisplayMode(mode);
+    try {
+      window.localStorage.setItem(RESOURCE_DISPLAY_MODE_KEY, mode);
+    } catch {
+      // ignore storage write errors
+    }
+  };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -53,6 +78,8 @@ export default function App() {
         <TitleScreen
           muted={snap.muted}
           realSecondsPerGameHour={snap.realSecondsPerGameHour}
+          resourceDisplayMode={resourceDisplayMode}
+          onSetResourceDisplayMode={handleSetResourceDisplayMode}
           onStartRandom={() => engineRef.current?.startNewGame()}
           onStartWithSeed={(seed) => engineRef.current?.startNewGame(seed)}
           onImportSave={(data) => engineRef.current?.importSaveData(data)}
@@ -66,6 +93,8 @@ export default function App() {
       {snap?.screen === 'playing' && (
         <GameHUD
           snap={snap}
+          resourceDisplayMode={resourceDisplayMode}
+          onSetResourceDisplayMode={handleSetResourceDisplayMode}
           onSetSpeed={(idx) => engineRef.current?.setSpeedIndex(idx)}
           onTogglePause={() => engineRef.current?.togglePause()}
           onSelectBuild={(type) => engineRef.current?.selectBuildType(type)}
@@ -78,6 +107,11 @@ export default function App() {
           onInviteImmigrant={() => engineRef.current?.inviteImmigrant()}
           onSetAttackFormation={(f) => engineRef.current?.setAttackFormation(f)}
           onSetDefenseFormation={(f) => engineRef.current?.setDefenseFormation(f)}
+          onSetAttackMarchStyle={(s) => engineRef.current?.setAttackMarchStyle(s)}
+          onSetDefenseMarchStyle={(s) => engineRef.current?.setDefenseMarchStyle(s)}
+          onSetSoldierMoveCommandMode={(en) => engineRef.current?.setSoldierMoveCommandMode(en)}
+          onCommandCitizenHold={(id) => engineRef.current?.commandCitizenHold(id)}
+          onClearCitizenManualOrder={(id) => engineRef.current?.clearCitizenManualOrder(id)}
           onChargeBattle={() => engineRef.current?.chargeBattle()}
           onSetInvasionPlanning={(enabled) => engineRef.current?.setInvasionPlanningMode(enabled)}
           onToggleInvasionTarget={(bId) => engineRef.current?.toggleInvasionTarget(bId)}

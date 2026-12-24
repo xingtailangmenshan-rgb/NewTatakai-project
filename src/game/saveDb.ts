@@ -1,4 +1,4 @@
-import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
+import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type MarchStyle, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
 import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
 import type { AiCallHistoryEntry, EnemyActionLogEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
@@ -134,6 +134,10 @@ export interface SavedCitizen {
   carriedFood?: number;
   buyMarketId?: string | null;
   buyStallIndex?: number;
+  manualOrder?: 'move' | 'attack_target' | 'hold' | null;
+  manualTargetX?: number;
+  manualTargetZ?: number;
+  manualTargetId?: string | null;
 }
 
 export interface SavedGameData {
@@ -156,6 +160,11 @@ export interface SavedGameData {
   trainingQueue: TrainingItem[];
   attackFormation?: FormationType;
   defenseFormation?: FormationType;
+  attackMarchStyle?: MarchStyle;
+  defenseMarchStyle?: MarchStyle;
+  dailyResourceNetHistory?: ResourceAmount[];
+  dayStartResources?: ResourceAmount;
+  lastCompletedDayIndex?: number;
   buildingSeq: number;
   trainingSeq: number;
   citizenSeq: number;

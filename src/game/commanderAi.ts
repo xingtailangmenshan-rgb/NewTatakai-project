@@ -1,4 +1,4 @@
-import type { BuildingType, FormationType, ResourceKey } from './config';
+import type { BuildingType, FormationType, MarchStyle, ResourceKey } from './config';
 
 /**
  * 「戦い」仕様書9：指揮官AI・部隊命令・開戦条件・講和・トークン統計の共通定義
@@ -253,6 +253,7 @@ export interface SquadState {
   concealed: boolean;
   lastFieldEvalHours: number;
   plunderCarrying: number;
+  marchStyle?: MarchStyle;
   feintTriggered?: boolean;
   pursueStartWx?: number;
   pursueStartWz?: number;
