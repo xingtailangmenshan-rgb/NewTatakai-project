@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getBarracksCourtyardLocalSpots } from './buildingFootprints';
+import { getBarracksCourtyardLocalSpots, MARKET_STALL_OFFSETS_X } from './buildingFootprints';
 import type { BuildingType } from './config';
 
 /**
@@ -392,6 +392,112 @@ export function buildVoxelBuilding(
     addStoneLantern(c, -0.82, 0.32, 1.45, m);
     addStoneLantern(c, 0.82, 0.32, 1.45, m);
     addNationBanner(c, -1.8, 0.32, -1.45, bannerHex, m);
+  } else if (type === 'office') {
+    // 4×4 役所（地方庁舎）
+    c.addBox(3.9, 0.2, 3.9, 0, 0, 0, m.stone);
+    c.addBox(3.5, 0.06, 3.5, 0, 0.2, 0, m.gravel);
+
+    // 周囲塀と正門
+    const wh = 0.42;
+    c.addBox(3.7, wh, 0.18, 0, 0.2, -1.78, m.plaster);
+    c.addBox(3.76, 0.09, 0.24, 0, 0.2 + wh, -1.78, m.roofTile);
+    c.addBox(0.18, wh, 3.7, -1.78, 0.2, 0, m.plaster);
+    c.addBox(0.24, 0.09, 3.76, -1.78, 0.2 + wh, 0, m.roofTile);
+    c.addBox(0.18, wh, 3.7, 1.78, 0.2, 0, m.plaster);
+    c.addBox(0.24, 0.09, 3.76, 1.78, 0.2 + wh, 0, m.roofTile);
+    c.addBox(1.15, wh, 0.18, -1.25, 0.2, 1.78, m.plaster);
+    c.addBox(1.2, 0.09, 0.24, -1.25, 0.2 + wh, 1.78, m.roofTile);
+    c.addBox(1.15, wh, 0.18, 1.25, 0.2, 1.78, m.plaster);
+    c.addBox(1.2, 0.09, 0.24, 1.25, 0.2 + wh, 1.78, m.roofTile);
+    // 朱塗りの門柱と冠木
+    c.addBox(0.18, 1.0, 0.18, -0.66, 0.2, 1.78, m.vermilion);
+    c.addBox(0.18, 1.0, 0.18, 0.66, 0.2, 1.78, m.vermilion);
+    c.addBox(1.75, 0.12, 0.24, 0, 1.12, 1.78, m.vermilion);
+    c.addBox(1.9, 0.12, 0.34, 0, 1.24, 1.78, m.roofTile);
+
+    // 庁舎本体
+    const oz = -0.58;
+    c.addBox(2.85, 0.22, 1.85, 0, 0.26, oz, m.stoneDark);
+    c.addBox(2.6, 0.96, 1.55, 0, 0.48, oz, m.plaster);
+    for (const px of [-1.3, -0.45, 0.45, 1.3]) {
+      c.addBox(0.14, 0.96, 0.14, px, 0.48, 0.78, m.vermilion, true, true, 0, 0, oz);
+    }
+    c.addBox(0.68, 0.66, 0.1, 0, 0.48, 0.8, m.darkWood, true, true, 0, 0, oz);
+    c.addBox(0.42, 0.3, 0.08, -0.88, 0.82, 0.8, m.lanternGlow, false, false, 0, 0, oz);
+    c.addBox(0.42, 0.3, 0.08, 0.88, 0.82, 0.8, m.lanternGlow, false, false, 0, 0, oz);
+    const roofTop = addCurvedRoof(c, 3.25, 2.25, 1.42, 3, m.roofTile, m.roofTrim, accentMat, 0, 0, oz);
+    c.addBox(0.22, 0.2, 0.22, 0, roofTop, 0, m.gold, true, true, 0, 0, oz);
+
+    // 石畳の参道と灯籠・国旗
+    c.addBox(0.95, 0.04, 1.55, 0, 0.26, 1.05, m.stoneDark, false, true);
+    addStoneLantern(c, -0.95, 0.26, 1.0, m);
+    addStoneLantern(c, 0.95, 0.26, 1.0, m);
+    addNationBanner(c, -1.42, 0.26, 1.15, bannerHex, m);
+  } else if (type === 'market') {
+    // 7×7 市場（屋台5・荷積場・広場）
+    c.addBox(6.9, 0.16, 6.9, 0, 0, 0, m.stone, false, true);
+    c.addBox(6.45, 0.06, 6.45, 0, 0.16, 0, m.gravel, false, true);
+
+    // 周囲の低い白壁と正門
+    const wh = 0.38;
+    c.addBox(6.7, wh, 0.2, 0, 0.16, -3.32, m.plaster);
+    c.addBox(6.78, 0.09, 0.26, 0, 0.16 + wh, -3.32, m.roofTile);
+    c.addBox(0.2, wh, 6.7, -3.32, 0.16, 0, m.plaster);
+    c.addBox(0.26, 0.09, 6.78, -3.32, 0.16 + wh, 0, m.roofTile);
+    c.addBox(0.2, wh, 6.7, 3.32, 0.16, 0, m.plaster);
+    c.addBox(0.26, 0.09, 6.78, 3.32, 0.16 + wh, 0, m.roofTile);
+    c.addBox(2.45, wh, 0.2, -2.15, 0.16, 3.32, m.plaster);
+    c.addBox(2.5, 0.09, 0.26, -2.15, 0.16 + wh, 3.32, m.roofTile);
+    c.addBox(2.45, wh, 0.2, 2.15, 0.16, 3.32, m.plaster);
+    c.addBox(2.5, 0.09, 0.26, 2.15, 0.16 + wh, 3.32, m.roofTile);
+    // 正門の鳥居風看板ゲート
+    c.addBox(0.2, 1.25, 0.2, -0.92, 0.16, 3.32, m.vermilion);
+    c.addBox(0.2, 1.25, 0.2, 0.92, 0.16, 3.32, m.vermilion);
+    c.addBox(2.35, 0.18, 0.3, 0, 1.32, 3.32, m.darkWood);
+    c.addBox(2.55, 0.12, 0.42, 0, 1.5, 3.32, m.roofTile);
+    c.addBox(0.95, 0.36, 0.1, 0, 1.0, 3.35, m.gold);
+    // 門前提灯
+    c.addBox(0.18, 0.28, 0.18, -0.92, 0.95, 3.1, m.lanternGlow, false, false);
+    c.addBox(0.18, 0.28, 0.18, 0.92, 0.95, 3.1, m.lanternGlow, false, false);
+
+    // 中央の石畳通路
+    c.addBox(1.3, 0.04, 3.9, 0, 0.22, 1.2, m.stoneDark, false, true);
+    c.addBox(5.6, 0.04, 0.78, 0, 0.22, -0.65, m.stoneDark, false, true);
+
+    // 5つの屋台（背面の商売位置に商人が立つ）
+    const awningMats = [m.vermilion, m.getBannerMaterial(0x3b6088), m.straw, m.riceCrop, m.getBannerMaterial(0x9b5a34)];
+    MARKET_STALL_OFFSETS_X.forEach((sx, idx) => {
+      const sz = -1.72;
+      const aw = awningMats[idx % awningMats.length];
+      // 木の柱4本
+      c.addBox(0.08, 1.02, 0.08, -0.44, 0.22, -0.28, m.darkWood, true, true, sx, 0, sz);
+      c.addBox(0.08, 1.02, 0.08, 0.44, 0.22, -0.28, m.darkWood, true, true, sx, 0, sz);
+      c.addBox(0.08, 0.9, 0.08, -0.44, 0.22, 0.28, m.darkWood, true, true, sx, 0, sz);
+      c.addBox(0.08, 0.9, 0.08, 0.44, 0.22, 0.28, m.darkWood, true, true, sx, 0, sz);
+      // カウンター台
+      c.addBox(0.92, 0.42, 0.46, 0, 0.22, 0.1, m.timber, true, true, sx, 0, sz);
+      // 売られている食糧（米俵・籠）
+      c.addBox(0.24, 0.16, 0.22, -0.22, 0.64, 0.1, m.straw, true, true, sx, 0, sz);
+      c.addBox(0.2, 0.14, 0.2, 0.04, 0.64, 0.12, m.riceCrop, true, true, sx, 0, sz);
+      c.addBox(0.22, 0.16, 0.2, 0.26, 0.64, 0.08, m.plaster, true, true, sx, 0, sz);
+      // 軒先の布日除け（のれん）
+      c.addBox(1.04, 0.12, 0.78, 0, 1.12, 0.04, aw, true, true, sx, 0, sz);
+      c.addBox(1.02, 0.16, 0.05, 0, 0.98, 0.4, aw, true, true, sx, 0, sz);
+      // 小さな提灯
+      c.addBox(0.12, 0.16, 0.12, 0.42, 0.82, 0.34, m.lanternGlow, false, false, sx, 0, sz);
+    });
+
+    // 右前の荷積場（緑色の荷物位置に対応）
+    c.addBox(1.65, 0.08, 1.35, 2.15, 0.22, 1.55, m.timber, false, true);
+    c.addBox(0.36, 0.26, 0.44, 1.72, 0.3, 1.25, m.straw);
+    c.addBox(0.36, 0.26, 0.44, 2.12, 0.3, 1.25, m.straw);
+    c.addBox(0.34, 0.22, 0.36, 1.92, 0.56, 1.25, m.straw);
+    c.addBox(0.38, 0.3, 0.38, 2.58, 0.3, 1.32, m.darkWood);
+
+    // 左前の飾り木と灯籠・国旗
+    addMiniPine(c, -2.25, 0.22, 1.75, m);
+    addStoneLantern(c, -1.25, 0.22, 2.05, m);
+    addNationBanner(c, -2.55, 0.22, 0.65, bannerHex, m);
   } else if (type === 'farm') {
     c.addBox(2.9, 0.14, 2.9, 0, 0, 0, m.dirt, false, true);
     c.addBox(1.5, 0.1, 1.2, -0.62, 0.14, 0.65, m.paddyWater, false, true);

@@ -445,7 +445,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     const meanderPhase = rng() * Math.PI * 2;
     const meanderFreq = 0.22 + rng() * 0.14;
 
-    for (let step = 0; step < 160; step++) {
+    for (let step = 0; step < Math.max(160, Math.round(MAP_SIZE * 1.6)); step++) {
       const cIdx = cz * MAP_SIZE + cx;
       path.push({ x: cx, z: cz });
       visited[cIdx] = 1;
@@ -933,16 +933,17 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
     snow: 0,
   };
 
+  const sc = MAP_SIZE / 100;
   for (let z = 0; z < MAP_SIZE; z++) {
     for (let x = 0; x < MAP_SIZE; x++) {
       const idx = z * MAP_SIZE + x;
       const sx = x * coordScale;
       const sz = z * coordScale;
-      const dx = (x - 20) / 16;
-      const dz = (z - 22) / 16;
+      const dx = (x - 20 * sc) / (16 * sc);
+      const dz = (z - 22 * sc) / (16 * sc);
       const peak = Math.max(0, 1 - (dx * dx + dz * dz)) * 9.5;
-      const lx = (x - 86) / 16;
-      const lz = (z - 84) / 16;
+      const lx = (x - 86 * sc) / (16 * sc);
+      const lz = (z - 84 * sc) / (16 * sc);
       const lake = Math.max(0, 1 - (lx * lx + lz * lz)) * 2.5;
       const m = perlin2D(sx + 310, sz + 90, 96, seed + 311);
 
@@ -958,10 +959,10 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
       } else if (h >= cfg.mountainMinHeight) {
         biome = 'mountain';
         surface = 'rock';
-      } else if (h <= 1.0 && x > 68 && z > 66) {
+      } else if (h <= 1.0 && x > 68 * sc && z > 66 * sc) {
         biome = 'swamp';
         surface = 'swamp';
-      } else if (h <= 1.5 && Math.hypot(x - 86, z - 84) < 22) {
+      } else if (h <= 1.5 && Math.hypot(x - 86 * sc, z - 84 * sc) < 22 * sc) {
         biome = 'sand';
         surface = 'sand';
       } else if (m > 0.56) {
@@ -995,10 +996,12 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
 
   // 蛇行し、下流に向かって幅が広がる河川（1〜3マス）を掘削
   const river: Array<{ x: number; z: number }> = [];
-  for (let i = 24; i <= 84; i++) {
-    const progress = (i - 24) / 60;
+  const rStart = Math.round(24 * sc);
+  const rEnd = Math.round(84 * sc);
+  for (let i = rStart; i <= rEnd; i++) {
+    const progress = (i - rStart) / Math.max(1, rEnd - rStart);
     const rx = i;
-    const rz = Math.round(i + Math.sin(i * 0.2) * 6.5);
+    const rz = Math.round(i + Math.sin(i * 0.2 / sc) * 6.5 * sc);
     const width = progress > 0.68 ? 3 : progress > 0.34 ? 2 : 1;
     for (let w = 0; w < width; w++) {
       const wz = rz + (w === 0 ? 0 : w === 1 ? 1 : -1);
@@ -1022,20 +1025,23 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
 
   // 5か所の完全平地を確保
   const spots = [
-    { x: 46, z: 24 },
-    { x: 18, z: 58 },
-    { x: 64, z: 50 },
-    { x: 44, z: 76 },
-    { x: 74, z: 22 },
+    { x: Math.round(46 * sc), z: Math.round(24 * sc) },
+    { x: Math.round(18 * sc), z: Math.round(58 * sc) },
+    { x: Math.round(64 * sc), z: Math.round(50 * sc) },
+    { x: Math.round(44 * sc), z: Math.round(76 * sc) },
+    { x: Math.round(74 * sc), z: Math.round(22 * sc) },
   ];
   for (const s of spots) {
     for (let dz = 0; dz < 5; dz++) {
       for (let dx = 0; dx < 5; dx++) {
-        const t = tiles[(s.z + dz) * MAP_SIZE + (s.x + dx)];
+        const tx = Math.min(MAP_SIZE - 1, s.x + dx);
+        const tz = Math.min(MAP_SIZE - 1, s.z + dz);
+        const t = tiles[tz * MAP_SIZE + tx];
         t.height = 1.5;
         t.biome = 'plains';
         t.surface = 'plains';
         t.isRiver = false;
+        t.waterKind = 'none';
         t.buildable = true;
         t.slope = 0;
       }

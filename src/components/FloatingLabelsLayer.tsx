@@ -106,6 +106,36 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
               textEl = document.createElement('span');
               el.appendChild(badge);
               el.appendChild(textEl);
+            } else if (lb.kind === 'marketStockout') {
+              el.className =
+                'flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#94a3b8] bg-[#1e293b]/95 px-1.5 py-0.5 text-[10px] font-bold text-[#e2e8f0] shadow-md';
+              const badge = document.createElement('span');
+              badge.className =
+                'inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#64748b] text-[9px] font-black text-white';
+              badge.textContent = '空';
+              textEl = document.createElement('span');
+              el.appendChild(badge);
+              el.appendChild(textEl);
+            } else if (lb.kind === 'hunger') {
+              el.className =
+                'flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#fb7185] bg-[#4c0519]/92 px-1.5 py-0.5 text-[10px] font-bold text-[#ffe4e6] shadow-md';
+              const icon = document.createElement('span');
+              icon.className =
+                'inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#e11d48] text-[9px] font-black text-white';
+              icon.textContent = '餓';
+              textEl = document.createElement('span');
+              el.appendChild(icon);
+              el.appendChild(textEl);
+            } else if (lb.kind === 'marketSale') {
+              el.className =
+                'flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#facc15]/80 bg-[#1a1815]/90 px-1.5 py-0.5 text-[11px] font-bold shadow-md';
+              el.style.color = lb.color ?? '#facc15';
+              const icon = document.createElement('span');
+              icon.className =
+                'inline-block h-2.5 w-3 rounded-[2px] border border-[#594218] bg-[#d6b468]';
+              textEl = document.createElement('span');
+              el.appendChild(icon);
+              el.appendChild(textEl);
             } else {
               el.className =
                 'whitespace-nowrap px-2 py-0.5 text-xs font-bold tracking-wider text-white shadow-sm';
@@ -148,7 +178,15 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
               node.fillEl.style.width = nextWidth;
               node.lastWidth = nextWidth;
             }
-          } else if (lb.kind === 'storageFull') {
+          } else if (
+            lb.kind === 'storageFull' ||
+            lb.kind === 'marketStockout' ||
+            lb.kind === 'hunger' ||
+            lb.kind === 'marketSale'
+          ) {
+            if (lb.kind === 'marketSale') {
+              node.el.style.opacity = String(Math.max(0.15, Math.min(1, lb.progress * 1.4)));
+            }
             if (node.textEl && node.lastText !== lb.text) {
               node.textEl.textContent = lb.text;
               node.lastText = lb.text;

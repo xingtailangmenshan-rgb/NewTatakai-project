@@ -30,6 +30,45 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '######...######',
     '######...######',
   ],
+  // 4×4 役所 (12×12)：奥の庁舎・両脇の塀は '#'、前庭と正門(sx=4..7, sz=8..11)は '.'
+  office: [
+    '############',
+    '############',
+    '############',
+    '############',
+    '############',
+    '############',
+    '#..........#',
+    '#..........#',
+    '#..........#',
+    '#..........#',
+    '####....####',
+    '####....####',
+  ],
+  // 7×7 市場 (21×21)：奥通路(sz=1..4)・5屋台(sz=5)・広い前庭・荷積場・正門(sx=8..12)
+  market: [
+    '#####################',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#.##..##.###.##..##.#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '#...................#',
+    '########.....########',
+  ],
   // 5×5 兵舎 (15×15)：奥の武館・周囲塀は '#'、訓練用の庭・正門は '.'
   barracks: [
     '###############',
@@ -484,16 +523,79 @@ export function getCapitalGateExteriorSpots(
   return localOffsets.map(([mx, mz]) => buildingLocalToWorld(b, mx, mz, mapSize));
 }
 
-/** 建物の門・出入口のローカル位置（回転前） */
+/** 建物の門・出入口のローカル位置（回転前・建物内部側） */
 export function getBuildingGateLocal(type: BuildingType, size: number, sizeZ?: number): { mx: number; mz: number } {
   const lz = sizeZ ?? (type === 'gate_large' ? 1 : size);
   if (type === 'capital') return { mx: 0, mz: lz / 2 - 0.85 };
+  if (type === 'office') return { mx: 0, mz: lz / 2 - 0.55 };
+  if (type === 'market') return { mx: 0, mz: lz / 2 - 0.55 };
   if (type === 'barracks') return { mx: 0, mz: lz / 2 - 0.5 };
   if (type === 'house') return { mx: -0.22, mz: lz / 2 - 0.25 };
   if (type === 'quarry') return { mx: 0, mz: lz / 2 - 0.45 };
   if (type === 'lumber') return { mx: -0.15, mz: lz / 2 - 0.45 };
   if (type === 'gate_small' || type === 'gate_large') return { mx: 0, mz: 0 };
   return { mx: 0, mz: lz / 2 - 0.45 };
+}
+
+/** 市場の5屋台の横方向ローカル座標（rotation=0時） */
+export const MARKET_STALL_OFFSETS_X: readonly number[] = [-2.4, -1.2, 0.0, 1.2, 2.4];
+
+/**
+ * 仕様書12：出入り口（緑色の点）— 道・橋・城壁・城門以外の全建物で必ず建物内部に1つ持つ
+ */
+export function getBuildingEntrancePointLocal(
+  b: Pick<BuildingInstance, 'type' | 'size' | 'sizeX' | 'sizeZ'>
+): { mx: number; mz: number } | null {
+  if (b.type === 'road' || b.type === 'bridge' || b.type === 'wall' || b.type === 'gate_small' || b.type === 'gate_large') {
+    return null;
+  }
+  const { lz } = getBuildingLocalDims(b);
+  return getBuildingGateLocal(b.type, b.size, lz);
+}
+
+/**
+ * 仕様書12：荷物位置（緑色の点）— 全資源取扱建物（宮廷・倉庫・農場・伐採所・石切場・市場）で積荷/荷下に使用
+ */
+export function getBuildingCargoPointsLocal(
+  b: Pick<BuildingInstance, 'type' | 'size' | 'sizeX' | 'sizeZ'>
+): Array<{ mx: number; mz: number }> {
+  const { lz } = getBuildingLocalDims(b);
+  switch (b.type) {
+    case 'capital':
+      return [{ mx: 0, mz: lz / 2 - 1.35 }];
+    case 'warehouse':
+      return [{ mx: 0, mz: lz / 2 - 0.48 }];
+    case 'farm':
+      return [{ mx: 0.72, mz: 0.92 }];
+    case 'lumber':
+      return [{ mx: 0.58, mz: 1.08 }];
+    case 'quarry':
+      return [{ mx: 0.48, mz: 0.95 }];
+    case 'market':
+      return [{ mx: 2.15, mz: 1.55 }];
+    default:
+      return [];
+  }
+}
+
+/**
+ * 仕様書12：職員位置・整列位置（青色の点）— 兵舎の整列位置（10）・市場の商人の位置（5）
+ */
+export function getBuildingStaffPointsLocal(
+  b: Pick<BuildingInstance, 'type' | 'size' | 'sizeX' | 'sizeZ'>
+): Array<{ mx: number; mz: number }> {
+  if (b.type === 'barracks') {
+    return getBarracksCourtyardLocalSpots().map((s) => ({ mx: s.x, mz: s.z }));
+  }
+  if (b.type === 'market') {
+    return MARKET_STALL_OFFSETS_X.map((mx) => ({ mx, mz: -2.45 }));
+  }
+  return [];
+}
+
+/** 市場の買い手が屋台前で並ぶローカル座標（5屋台それぞれに対応） */
+export function getMarketBuyerPointsLocal(): Array<{ mx: number; mz: number }> {
+  return MARKET_STALL_OFFSETS_X.map((mx) => ({ mx, mz: -0.78 }));
 }
 
 /** 人が建物の中へ入ったり出たりする際、優先して通る出入り口のワールド座標 */

@@ -21,10 +21,11 @@ export type HumanJob =
   | 'lumberjack'
   | 'miner'
   | 'carrier'
+  | 'merchant'
   | 'recruit'
   | 'soldier';
 
-export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'carrier' | 'soldier';
+export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'carrier' | 'merchant' | 'soldier';
 
 export type WeaponType = 'sword' | 'spear' | 'bow';
 
@@ -47,9 +48,11 @@ export type ResourceKey = 'gold' | 'food' | 'wood' | 'stone';
 
 export type BuildingType =
   | 'capital'
+  | 'office'
   | 'road'
   | 'bridge'
   | 'house'
+  | 'market'
   | 'warehouse'
   | 'farm'
   | 'lumber'
@@ -108,6 +111,7 @@ export interface BuildingConfig {
   isGate?: boolean; // 城門フラグ
   freeFirst?: boolean; // 最初の1つ無料
   rotatable?: boolean; // 出入口90度回転対応
+  allowOutsideTerritory?: boolean; // 統治可能範囲外でも設置可能（道・橋・役所）
 }
 
 export interface WeaponConfig {
@@ -141,7 +145,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.16',
+  version: '0.17',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -155,7 +159,7 @@ export const GAME_CONFIG = {
     roadSpeedMultiplier: 1.3, // 道・橋の上での移動速度倍率
     roadCostMultiplier: 0.52, // 経路探索で道を優先
     bridgeCostMultiplier: 0.58, // 経路探索で橋を優先
-    maxExpandedNodes: 16000, // 100×100でも十分届く探索ノード上限
+    maxExpandedNodes: 48000, // 200×200でも十分届く探索ノード上限
     recheckIntervalHours: 20 / 60, // 20分（ゲーム内）ごとに経路を現状維持か更新か再判定
     stuckRepathHours: 10 / 60, // ゲーム内10分ほど進まない時は経路を作り直す
     aheadAvoidDistance: 1.45, // 進行方向の前方の人を検知する距離
@@ -165,8 +169,8 @@ export const GAME_CONFIG = {
 
   // === マップ生成（蛇行・下流拡幅の河川＋6バイオーム） ===
   map: {
-    size: 100,
-    sourceSize: 500,
+    size: 200,
+    sourceSize: 1000,
     heightStep: 0.5,
     maxHeight: 9.5,
     seaLevel: 0.5,
@@ -176,11 +180,11 @@ export const GAME_CONFIG = {
     swampMaxHeight: 1.5,
     mountainMinHeight: 4.5,
     snowMinHeight: 7.0,
-    riverMaxCount: 6,
+    riverMaxCount: 8,
     riverMinHeadwaterHeight: 3.0,
     riverMaxHeadwaterHeight: 9.0,
-    riverMinHeadwaterSpacing: 16,
-    riverMinLength: 16,
+    riverMinHeadwaterSpacing: 28,
+    riverMinLength: 28,
     maxMapGenRetries: 28,
     requiredCapitalSpots: 5,
     sandDistanceMin: 4, // 海から4〜8マス以内の平地は砂
@@ -188,7 +192,8 @@ export const GAME_CONFIG = {
     maxSlopeForCapital: 0.0,
     maxStepForLandRoute: 0.5,
     maxSlopeForBuilding: 0.0,
-    territoryRadius: 20,
+    territoryRadius: 30,
+    officeTerritoryRadius: 15,
   },
 
   // === 時間 ===
@@ -214,20 +219,33 @@ export const GAME_CONFIG = {
       stone: 0,
     } as ResourceAmount,
     baseStorage: {
-      gold: 200,
-      food: 50,
-      wood: 60,
+      gold: 0,
+      food: 0,
+      wood: 0,
       stone: 0,
     } as ResourceAmount,
     initialPopulation: 10,
     initialSoldiers: 0,
-    foodConsumedPerPopPerDay: 1,
-    goldProducedPerPopPerDay: 2,
-    foodConsumedPerSoldierPerDay: 2,
+    foodConsumedPerPopPerDay: 0, // 仕様書12：自然減少を廃止（市場購入でのみ減少）
+    goldProducedPerPopPerDay: 0, // 仕様書12：自然増加を廃止（市場取引でのみ増加）
+    foodConsumedPerSoldierPerDay: 0, // 仕様書12：自然減少を廃止
     immigrantFoodCost: 30, // 仕様書7：移住者を招く（食糧30・1時間で1人）
     immigrantHours: 1.0,
     aiImmigrantFoodMargin: 60, // 他国が移住者を招く最低食糧余裕
     buildingStorageCap: 60,
+    marketStorageCap: 100, // 仕様書12：市場専用の食糧貯蓄上限
+    hunger: {
+      maxCarriedFood: 10, // 1人が携帯できる食糧の上限
+      restockThreshold: 3, // 食糧が3個以下になったら市場へ買いに行く
+      eatTriggerPct: 40, // 満腹度40%以下で食糧を食べ始める
+      eatTargetPct: 80, // 80%以上に達するまで消費
+      foodRestorePct: 30, // 食糧1個で30%回復
+      hungrySpeedThresholdPct: 30, // 30%以下で空腹アイコン＋移動0.6倍
+      hungrySpeedMult: 0.6,
+      drainMinPctPerHour: 6, // 就寝外1時間につき6〜10%減少
+      drainMaxPctPerHour: 10,
+      foodPriceGold: 2, // 食糧1つにつき2銭
+    },
     carrierMaxLoad: 30,
     carrierLoadHoursPerUnit: 1 / 60, // 荷の積み下ろし：1個につきゲーム内1分
     workerCarryMax: 20, // 木こり・石工の最大携行量
@@ -323,6 +341,16 @@ export const GAME_CONFIG = {
         weapon: '天秤棒',
         armor: '鉢巻・半纏',
       },
+      merchant: {
+        label: '商人',
+        toolLabel: '算盤・帳面',
+        actionLabel: '屋台で食糧を売る',
+        baseHp: 90,
+        atk: 3,
+        def: 3,
+        weapon: '算盤（そろばん）',
+        armor: '紺前掛け・頭巾',
+      },
       recruit: {
         label: '雑兵（未訓練）',
         toolLabel: 'なし',
@@ -346,7 +374,7 @@ export const GAME_CONFIG = {
     } as Record<HumanJob, JobProfile>,
   },
 
-  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'carrier', 'soldier'] as AssignableJob[],
+  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'carrier', 'merchant', 'soldier'] as AssignableJob[],
 
   // === 武器スペック ===
   weapons: {
@@ -546,16 +574,16 @@ export const GAME_CONFIG = {
     },
   ] as NationPalette[],
 
-  // === 建物カテゴリ（仕様書11：5分類） ===
+  // === 建物カテゴリ（仕様書12：5分類） ===
   buildingCategories: [
-    { id: 'civil', label: '民事', types: ['capital', 'house'] as BuildingType[] },
-    { id: 'economy', label: '経済', types: ['warehouse'] as BuildingType[] },
+    { id: 'civil', label: '民事', types: ['capital', 'office', 'house'] as BuildingType[] },
+    { id: 'economy', label: '経済', types: ['market', 'warehouse'] as BuildingType[] },
     { id: 'industry', label: '産業', types: ['farm', 'lumber', 'quarry'] as BuildingType[] },
     { id: 'military', label: '軍事', types: ['barracks', 'wall', 'gate_small', 'gate_large'] as BuildingType[] },
     { id: 'other', label: 'その他', types: ['road', 'bridge'] as BuildingType[] },
   ] as ReadonlyArray<{ id: BuildingCategory; label: string; types: BuildingType[] }>,
 
-  // === 建物一覧 ===
+  // === 建物一覧（仕様書12：全資材2倍・役所・市場追加） ===
   buildings: {
     capital: {
       type: 'capital',
@@ -568,14 +596,34 @@ export const GAME_CONFIG = {
       maxHp: 500,
       cost: {},
       buildHours: 0,
-      effectText: '食糧+200 / 木+200 保管・統治範囲20マス',
-      description: '国の中心となる本殿。半径20マスが統治範囲となり、住民10人が集まります。最初の宮廷は無料。Rキーで回転可能。',
-      maxStorageBonus: { food: 200, wood: 200 },
+      effectText: '全資源保管（金200/食200/木200/石100）・統治範囲30マス',
+      description: '国の中心となる本殿。半径30マスが統治範囲となり、住民10人が集まります。最初の宮廷は無料。Rキーで回転可能。',
+      maxStorageBonus: { gold: 200, food: 200, wood: 200, stone: 100 },
       housingBonus: 0,
       maxSoldierBonus: 0,
       unique: true,
       freeFirst: true,
       requiresCapital: false,
+      rotatable: true,
+    },
+    office: {
+      type: 'office',
+      name: '役所',
+      shortName: '役所',
+      size: 4,
+      sizeX: 4,
+      sizeZ: 4,
+      category: 'civil',
+      maxHp: 260,
+      cost: { wood: 120, stone: 20 },
+      buildHours: 1.5,
+      effectText: '統治範囲+15マス（範囲外にも建設可）',
+      description: '領土を広げる地方の庁舎。統治可能範囲の外にも建てられ、完成すると半径15マスが自国の領土になります。他国の既存領土は上書きしません。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      allowOutsideTerritory: true,
       rotatable: true,
     },
     road: {
@@ -587,15 +635,16 @@ export const GAME_CONFIG = {
       sizeZ: 1,
       category: 'other',
       maxHp: 80,
-      cost: { wood: 1 },
+      cost: { wood: 2 },
       buildHours: 0,
-      effectText: '移動速度1.3倍・経路優先（木1/マス）',
-      description: '陸上に敷ける1マスの石畳道。ドラッグで連続仮置きし「決定」で一括建設。橋と自然につながります。',
+      effectText: '移動速度1.3倍・経路優先（木2/マス・範囲外可）',
+      description: '陸上に敷ける1マスの石畳道。統治可能範囲外にも敷設でき、標高差があると自動で階段がつながります。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
       requiresCapital: true,
       isRoadLike: true,
+      allowOutsideTerritory: true,
       rotatable: false,
     },
     bridge: {
@@ -607,16 +656,17 @@ export const GAME_CONFIG = {
       sizeZ: 1,
       category: 'other',
       maxHp: 120,
-      cost: { wood: 5 },
+      cost: { wood: 10 },
       buildHours: 0,
-      effectText: '水上を通行可能・移動1.3倍（木5/マス）',
-      description: '川や水域に架ける木橋。地面との高低差は自動で階段状につながり、道と同じ速度で渡れます。',
+      effectText: '水上を通行可能・移動1.3倍（木10/マス・範囲外可）',
+      description: '川や水域に架ける木橋。統治可能範囲外にも設置でき、地面との高低差は自動で階段状につながります。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
       requiresCapital: true,
       isRoadLike: true,
       isWaterOnly: true,
+      allowOutsideTerritory: true,
       rotatable: false,
     },
     house: {
@@ -628,13 +678,35 @@ export const GAME_CONFIG = {
       sizeZ: 2,
       category: 'civil',
       maxHp: 150,
-      cost: { wood: 15 },
+      cost: { wood: 30 },
       buildHours: 0.5,
       effectText: '居住+5',
-      description: '住民5人が暮らす住まい。住居がない住民は宮廷の門の外で休みます。Rキーで回転可能。',
+      description: '住民5人が暮らす住まい。住民は職場に最も近い空きのある民家へ優先して移り住みます。Rキーで回転可能。',
       maxStorageBonus: {},
       housingBonus: 5,
       maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+    },
+    market: {
+      type: 'market',
+      name: '市場',
+      shortName: '市場',
+      size: 7,
+      sizeX: 7,
+      sizeZ: 7,
+      category: 'economy',
+      maxHp: 240,
+      cost: { wood: 100 },
+      buildHours: 2.0,
+      effectText: '商人5人まで・食糧販売（1個2銭）・貯蓄100',
+      description: '5つの屋台と荷積場を備えた市場。荷運びが食糧を運び込み、商人が住民へ食糧を1個2銭で販売して国の金銭が増えます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      localStorageCap: 100,
+      maxWorkers: 5,
+      workerJob: 'merchant',
       requiresCapital: true,
       rotatable: true,
     },
@@ -647,10 +719,10 @@ export const GAME_CONFIG = {
       sizeZ: 3,
       category: 'industry',
       maxHp: 150,
-      cost: { wood: 20 },
+      cost: { wood: 40 },
       buildHours: 1,
       effectText: '食糧+5 / 30分（最大2人・貯蔵60）',
-      description: '農夫が農場内で30分耕し、納屋へ運ぶと食糧+5が貯蔵されます。荷運びが宮廷・倉庫へ搬入します。',
+      description: '農夫が農場内で30分耕し、納屋へ運ぶと食糧+5が貯蔵されます。荷運びが宮廷・倉庫・市場へ搬入します。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -670,7 +742,7 @@ export const GAME_CONFIG = {
       sizeZ: 3,
       category: 'industry',
       maxHp: 150,
-      cost: { wood: 20 },
+      cost: { wood: 40 },
       buildHours: 1,
       effectText: '木+6 / 30分（半径10マス・最大2人）',
       description: '木こりが半径10マス以内の木を30分かけて伐採。切った木は14日後に再生します。最初の1軒は無料。',
@@ -694,11 +766,11 @@ export const GAME_CONFIG = {
       sizeZ: 3,
       category: 'industry',
       maxHp: 150,
-      cost: { wood: 30 },
+      cost: { wood: 60 },
       buildHours: 1,
-      effectText: '石30/岩（3時間・最大20携行・石保管+100）',
+      effectText: '石30/岩（3時間・最大20携行・貯蔵60）',
       description: '石工が山の岩肌の岩を3時間かけて掘り石30を採掘（携行最大20・残りは岩に残る）。岩は20日後に再生します。',
-      maxStorageBonus: { stone: 100 },
+      maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
       localStorageCap: 60,
@@ -717,10 +789,10 @@ export const GAME_CONFIG = {
       sizeZ: 3,
       category: 'economy',
       maxHp: 150,
-      cost: { wood: 40 },
+      cost: { wood: 80 },
       buildHours: 1,
-      effectText: '全資源の最大保管量+200',
-      description: '金・食糧・木・石の保管上限をそれぞれ200増やします。荷運びが資源を運び込む拠点としても機能します。',
+      effectText: '全資源の最大保管量+200（個別貯蔵）',
+      description: '金・食糧・木・石をそれぞれ200まで個別に保管します。満杯になると吹き出しで知らせます。',
       maxStorageBonus: { gold: 200, food: 200, wood: 200, stone: 200 },
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -736,7 +808,7 @@ export const GAME_CONFIG = {
       sizeZ: 5,
       category: 'military',
       maxHp: 300,
-      cost: { wood: 50 },
+      cost: { wood: 100 },
       buildHours: 2,
       effectText: '最大兵力+10・剣/槍/弓を訓練・召集可能',
       description: '住民を訓練して兵士へ育てます。「召集」で出陣中以外の全兵士を30分間整列させられます。',
@@ -756,7 +828,7 @@ export const GAME_CONFIG = {
       sizeZ: 1,
       category: 'military',
       maxHp: 300,
-      cost: { stone: 5 },
+      cost: { stone: 10 },
       buildHours: 0.5,
       effectText: '耐久300・視界と攻撃を遮断・自動連結',
       description: '周り8マスの城壁や城門と自動でつながる防御壁。移動・攻撃・視線をすべて遮ります。',
@@ -776,7 +848,7 @@ export const GAME_CONFIG = {
       sizeZ: 1,
       category: 'military',
       maxHp: 400,
-      cost: { stone: 20 },
+      cost: { stone: 40 },
       buildHours: 1.0,
       effectText: '1×1 耐久400・平時は開放/戦時は味方のみ通行',
       description: '回転可能な1×1の城門。戦争時は閉まり、味方が通る時だけ開閉します。敵は壊さないと通れません。',
@@ -796,7 +868,7 @@ export const GAME_CONFIG = {
       sizeZ: 1,
       category: 'military',
       maxHp: 700,
-      cost: { stone: 40 },
+      cost: { stone: 80 },
       buildHours: 1.5,
       effectText: '1×2 耐久700・平時は開放/戦時は味方のみ通行',
       description: '横に広い巨大な城門（回転可）。出入り口マスには建物を置けません。敵は壊さないと通れません。',
@@ -811,7 +883,9 @@ export const GAME_CONFIG = {
 
   buildingOrder: [
     'capital',
+    'office',
     'house',
+    'market',
     'warehouse',
     'farm',
     'lumber',
@@ -827,16 +901,16 @@ export const GAME_CONFIG = {
   // === カメラ操作（初期角度固定） ===
   camera: {
     initialFrustumSize: 48,
-    titleFrustumSize: 56,
+    titleFrustumSize: 64,
     minFrustumSize: 16,
-    maxFrustumSize: 115,
+    maxFrustumSize: 170,
     zoomSensitivity: 0.0014,
-    panSpeed: 32,
+    panSpeed: 36,
     rotateSpeed: 1.45,
     dampingLambda: 9.5,
     elevationAngle: Math.atan(1 / Math.SQRT2),
     initialAzimuth: Math.PI / 4,
-    distance: 150,
+    distance: 220,
   },
 
   // === バイオーム配色 ===

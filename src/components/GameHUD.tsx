@@ -112,6 +112,8 @@ interface GameHUDProps {
   onCloseCitizen: () => void;
   onCloseBuilding: () => void;
   onCloseGround: () => void;
+  onDemolishBuilding: (buildingId: string) => void;
+  onDemolishRoadAt: (tx: number, tz: number) => void;
   onSetOverlayPaused: (paused: boolean) => void;
   onRuleProposePeace: (enemyNationId: number) => void;
   onReturnTitle: () => void;
@@ -236,6 +238,36 @@ const CitizenStatusPanel: React.FC<{
           </div>
         </div>
 
+        {/* 仕様書12：満腹度・携行食糧 */}
+        {typeof citizen.fullness === 'number' && (
+          <div className="border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
+            <div className="flex items-center justify-between">
+              <span className={citizen.isHungry ? 'font-bold text-[#fb7185]' : 'text-[#c9bfae]'}>
+                満腹度{citizen.isHungry ? '（空腹・減速）' : ''}
+              </span>
+              <span className="font-bold text-[#f7f1e3] tabular-nums">{citizen.fullness}%</span>
+            </div>
+            <div className="mt-1 h-1.5 w-full bg-[#13110e]">
+              <div
+                className={`h-full ${
+                  citizen.isHungry
+                    ? 'bg-[#e11d48]'
+                    : citizen.fullness <= 50
+                      ? 'bg-[#d4a02c]'
+                      : 'bg-[#4f9f5a]'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, citizen.fullness))}%` }}
+              />
+            </div>
+            <div className="mt-1 flex items-center justify-between text-[10px]">
+              <span className="text-[#a89f8e]">携行食糧</span>
+              <span className="font-bold text-[#f5cb5c] tabular-nums">
+                {citizen.carriedFood ?? 0} / {GAME_CONFIG.economy.hunger.maxCarriedFood}
+              </span>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-1.5 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[#a89f8e]">攻撃力</span>
@@ -308,10 +340,15 @@ const CitizenStatusPanel: React.FC<{
 
 const GroundInfoPanel: React.FC<{
   ground: GroundTileInfoSnapshot;
+  onDemolishRoad: (tx: number, tz: number) => void;
   onClose: () => void;
-}> = ({ ground, onClose }) => {
+}> = ({ ground, onDemolishRoad, onClose }) => {
   const waterText =
     ground.waterKind === 'sea' ? '海' : ground.waterKind === 'river' ? '川' : null;
+  const hasOwnRoad =
+    ground.road &&
+    ground.road !== 'none' &&
+    (ground.roadNationId === 0 || ground.roadNationId === -1);
   return (
     <aside className="ui-panel pointer-events-auto fixed top-16 right-3 z-20 w-[236px] border border-[#594f40] bg-[#1c1a17]/95 text-[#f3efe6] shadow-[0_12px_28px_rgba(0,0,0,0.52)]">
       <div className="flex items-center justify-between border-b border-[#342f26] px-3 py-2">
@@ -359,6 +396,24 @@ const GroundInfoPanel: React.FC<{
             {ground.buildable ? '建築可能' : '建築不可'}
           </dd>
         </div>
+        {ground.road && ground.road !== 'none' && (
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-[#a89f8e]">舗装</dt>
+            <dd className="font-bold text-[#f5cb5c]">{ground.road === 'bridge' ? '橋' : '道'}</dd>
+          </div>
+        )}
+        {hasOwnRoad && (
+          <button
+            type="button"
+            onClick={() => {
+              onDemolishRoad(ground.tx, ground.tz);
+              onClose();
+            }}
+            className="mt-1 h-8 w-full cursor-pointer border border-[#8f3b32] bg-[#3a1a17] text-[11px] font-bold text-[#ffd6d2] hover:bg-[#52231f]"
+          >
+            {ground.road === 'bridge' ? '橋を撤去（即時）' : '道を撤去（即時）'}
+          </button>
+        )}
       </dl>
     </aside>
   );
@@ -485,6 +540,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCloseCitizen,
   onCloseBuilding,
   onCloseGround,
+  onDemolishBuilding,
+  onDemolishRoadAt,
   onSetOverlayPaused,
   onRuleProposePeace,
   onReturnTitle,
@@ -545,11 +602,31 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           gameAudio.play('ui_cancel', 'GameHUD.tsx（Escape地面情報閉じる）');
           onCloseGround();
         }
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        !snap.selectedBuilding &&
+        snap.selectedGround &&
+        snap.selectedGround.road &&
+        snap.selectedGround.road !== 'none' &&
+        (snap.selectedGround.roadNationId === 0 || snap.selectedGround.roadNationId === -1)
+      ) {
+        e.preventDefault();
+        onDemolishRoadAt(snap.selectedGround.tx, snap.selectedGround.tz);
+        onCloseGround();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeTab, snap.activeBuildType, snap.invasion.planningMode, snap.selectedGround, onCloseGround]);
+  }, [
+    activeTab,
+    snap.activeBuildType,
+    snap.invasion.planningMode,
+    snap.selectedBuilding,
+    snap.selectedGround,
+    onCloseGround,
+    onDemolishRoadAt,
+  ]);
 
   const toggleTab = (tab: Exclude<DockTab, null>) => {
     setActiveTab((prev) => {
@@ -799,11 +876,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onTrainSoldier={onTrainSoldier}
           onRallyBarracks={onRallyBarracks}
           onInviteImmigrant={onInviteImmigrant}
+          onDemolish={onDemolishBuilding}
           onClose={onCloseBuilding}
         />
       )}
       {!snap.selectedCitizen && !snap.selectedBuilding && snap.selectedGround && (
-        <GroundInfoPanel ground={snap.selectedGround} onClose={onCloseGround} />
+        <GroundInfoPanel
+          ground={snap.selectedGround}
+          onDemolishRoad={onDemolishRoadAt}
+          onClose={onCloseGround}
+        />
       )}
 
       {/* === 上部中央通知（調査凡例・決戦バナー・侵略警告・建設バー・侵略選択バー・トースト） === */}
@@ -815,12 +897,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <span>進入不可（壁・塀・水）</span>
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 bg-[#22d3ee]" />
-              <span>荷運び専用道（宮廷扉前）</span>
+              <span className="inline-block h-2.5 w-2.5 bg-[#3b82f6]" />
+              <span>職員・整列位置（兵舎・市場）</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2.5 w-2.5 bg-[#10b981]" />
-              <span>作業・出入口・整列地点</span>
+              <span>出入口・荷物・作業位置</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-0.5 w-3 bg-[#facc15]" />

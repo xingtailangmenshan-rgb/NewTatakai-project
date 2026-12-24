@@ -414,6 +414,45 @@ function buildOutfitTemplate(
     cargo.add(0.22, 0.16, 0.22, 0, 0.02, -0.4, basket, 'matte', 0, 0.11, 0, 0);
     cargo.add(0.18, 0.06, 0.18, 0, 0.11, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
     cargo.add(0.18, 0.06, 0.18, 0, 0.11, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
+  } else if (job === 'merchant') {
+    // 商人：世界の和中華調に合わせた10色構成
+    const indigoApron = 0x2b3e5c; // 1. 紺藍の前掛け
+    const ochreKimono = 0xc7923e; // 2. 琥珀黄土の小袖
+    const darkSash = 0x4a2f1d; // 3. 焦茶の帯・縁
+    const creamWrap = 0xebe3cf; // 4. 生成り白の頭巾・襟
+    const abacusWood = 0x8c5a32; // 5. 檜茶の算盤枠
+    const coinGold = 0xd9b04a; // 6. 金貨色の巾着・金具
+    const hairDark = 0x231d19; // 7. 黒髪
+    const strawSandal = 0xb89658; // 8. 藁色の草鞋
+    const russetVest = 0x7d3a2c; // 9. 弁柄の羽織ベスト
+    const sageHakama = 0x5d7a5e; // 10. 柳緑の袴
+
+    addHairAndKnot(head, hairDark, creamWrap);
+    head.add(0.21, 0.048, 0.21, 0, 0.18, 0, creamWrap);
+    head.add(0.214, 0.018, 0.214, 0, 0.158, 0, indigoApron);
+    head.add(0.052, 0.065, 0.025, 0.032, 0.145, -0.108, creamWrap);
+
+    torso.add(0.248, 0.245, 0.156, 0, 0.135, 0, ochreKimono);
+    torso.add(0.258, 0.17, 0.168, 0, 0.165, 0, russetVest);
+    torso.add(0.11, 0.09, 0.026, 0, 0.215, 0.08, creamWrap); // 内襟
+    torso.add(0.262, 0.044, 0.174, 0, 0.058, 0, darkSash); // 帯
+    torso.add(0.205, 0.145, 0.028, 0, -0.01, 0.086, indigoApron); // 前掛け
+    torso.add(0.055, 0.058, 0.042, 0.105, 0.04, 0.082, coinGold, 'metal'); // 金貨巾着
+
+    rUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, ochreKimono);
+    lUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, ochreKimono);
+    rLower.add(0.088, 0.055, 0.088, 0, -0.02, 0, creamWrap);
+    lLower.add(0.088, 0.055, 0.088, 0, -0.02, 0, creamWrap);
+
+    rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, sageHakama);
+    lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, sageHakama);
+    addWaraji(rShin, lShin, strawSandal);
+
+    // 算盤（そろばん）
+    rightWeapon.add(0.17, 0.11, 0.028, 0, 0.08, 0.04, abacusWood, 'matte', 0.1);
+    rightWeapon.add(0.138, 0.02, 0.034, 0, 0.098, 0.04, darkSash, 'matte', 0.1);
+    rightWeapon.add(0.125, 0.018, 0.036, 0, 0.068, 0.04, coinGold, 'metal', 0.1);
+    rightWeapon.add(0.125, 0.016, 0.036, 0, 0.118, 0.04, creamWrap, 'matte', 0.1);
   } else if (job === 'recruit') {
     const tunic = 0x6b7280;
     const hakama = 0x374151;

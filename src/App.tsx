@@ -107,6 +107,8 @@ export default function App() {
           onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
           onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
           onCloseGround={() => engineRef.current?.clearSelectedGround()}
+          onDemolishBuilding={(bId) => engineRef.current?.demolishBuilding(bId)}
+          onDemolishRoadAt={(tx, tz) => engineRef.current?.demolishRoadAt(tx, tz)}
           onSetOverlayPaused={(paused) => engineRef.current?.setOverlayPaused(paused)}
           onRuleProposePeace={(enemyNationId) => engineRef.current?.proposePeaceToNation(enemyNationId)}
           onReturnTitle={() => engineRef.current?.returnToTitle()}

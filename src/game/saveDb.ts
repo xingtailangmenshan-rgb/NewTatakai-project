@@ -70,6 +70,7 @@ export interface SavedBuilding {
   paidCost?: Partial<ResourceAmount>;
   wasFreeBuild?: boolean;
   gateOpen?: boolean;
+  storedResources?: Partial<ResourceAmount>;
 }
 
 export interface SavedCitizen {
@@ -129,6 +130,10 @@ export interface SavedCitizen {
   squadId?: string | null;
   plunderAmount?: number;
   plunderResource?: ResourceKey | null;
+  fullness?: number;
+  carriedFood?: number;
+  buyMarketId?: string | null;
+  buyStallIndex?: number;
 }
 
 export interface SavedGameData {

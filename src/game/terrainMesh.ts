@@ -170,7 +170,7 @@ export function createTerrainVisuals(
   waterMesh.renderOrder = 1;
   root.add(waterMesh);
 
-  const horizonWaterGeo = new THREE.PlaneGeometry(520, 520);
+  const horizonWaterGeo = new THREE.PlaneGeometry(760, 760);
   horizonWaterGeo.rotateX(-Math.PI / 2);
   const horizonWaterMat = new THREE.MeshStandardMaterial({
     color: 0x2f6880,
@@ -621,6 +621,42 @@ export function createTerrainVisuals(
           }
         }
 
+        // 仕様書12：道の途中で標高差がある場合は階段を生成して自然に接続
+        if (!isBridge) {
+          const cardinalDirs: Array<[number, number]> = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ];
+          for (const [dx, dz] of cardinalDirs) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+            const nt = map.tiles[nz * size + nx];
+            if (nt.road !== 'road') continue;
+            const nDeckY = nt.height + 0.025;
+            const diff = nDeckY - deckY;
+            // 低い側のタイルから高い側へ向けて階段を生成（二重生成防止）
+            if (diff > 0.08) {
+              const stepCount = Math.max(2, Math.min(4, Math.ceil(diff / 0.16)));
+              const riserDepth = 0.52 / stepCount;
+              for (let s = 0; s < stepCount; s++) {
+                const frac = (s + 0.5) / stepCount;
+                const topY = deckY + diff * ((s + 1) / stepCount) + 0.04;
+                const stepCenterOffset = 0.24 + frac * 0.52;
+                const sx = wx + dx * stepCenterOffset;
+                const sz = wz + dz * stepCenterOffset;
+                const sw = dx !== 0 ? riserDepth + 0.04 : 0.84;
+                const sd = dz !== 0 ? riserDepth + 0.04 : 0.84;
+                const bottomY = deckY - 0.02;
+                const sh = Math.max(0.08, topY - bottomY);
+                pushBox(sx, bottomY, sz, sw, sh, sd, (s & 1) === 0 ? 0x8f8574 : 0x807666);
+              }
+            }
+          }
+        }
+
         // 4つの角（各0.5×0.5）ごとに「隣の2辺」と「斜め1マス」を見て絵を決定
         for (const { sx, sz } of corners) {
           const qx = wx + sx * 0.25;
@@ -925,7 +961,9 @@ export function createTerrainVisuals(
         const nId = t.nationId;
         const wx = x - half;
         const wz = z - half;
-        const y = t.height + 0.08;
+        const seaY = GAME_CONFIG.map.seaLevel;
+        const waterTop = t.isRiver ? Math.max(seaY, t.waterHeight || t.height + 0.12) : seaY;
+        const y = (t.biome === 'water' || t.isRiver ? Math.max(t.height, waterTop) : t.height) + 0.08;
 
         if (z === 0 || map.tiles[(z - 1) * size + x].nationId !== nId) {
           pushSeg(nId, wx, wz, wx + 1, wz, y);

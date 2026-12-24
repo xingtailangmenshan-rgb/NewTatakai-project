@@ -85,6 +85,7 @@ export interface BuildingInstance {
   wasFreeBuild?: boolean; // 無料枠で建てたか（取り消し時に権利を戻す）
   gateOpen?: boolean; // 城門の現在の開閉状態
   soldierSpots?: Array<{ x: number; y: number; z: number }>;
+  storedResources?: Partial<ResourceAmount>; // 仕様書12：宮廷・倉庫ごとの個別貯蔵量
 }
 
 export interface NationState {
@@ -158,6 +159,8 @@ export interface GroundTileInfoSnapshot {
   ownerName: string;
   ownerColor: string;
   buildable: boolean;
+  road?: RoadKind;
+  roadNationId?: number;
 }
 
 export interface ImmigrantQueueItem {
@@ -208,7 +211,17 @@ export interface FloatingLabel {
   y: number;
   text: string;
   progress: number;
-  kind: 'building' | 'nation' | 'training' | 'target' | 'hp' | 'storageFull' | 'carrierWork';
+  kind:
+    | 'building'
+    | 'nation'
+    | 'training'
+    | 'target'
+    | 'hp'
+    | 'storageFull'
+    | 'carrierWork'
+    | 'marketStockout'
+    | 'hunger'
+    | 'marketSale';
   color?: string;
 }
 
@@ -231,6 +244,10 @@ export interface CitizenSnapshot {
   status: CitizenStatus;
   hasHome: boolean;
   homeName: string | null;
+  fullness?: number;
+  carriedFood?: number;
+  isHungry?: boolean;
+  isBuyingFood?: boolean;
   spottedActive?: boolean;
   spotterActive?: boolean;
   jobDetails: Array<{ label: string; value: string }>;
@@ -261,6 +278,11 @@ export interface SelectedBuildingSnapshot {
   canTrainSoldiers: boolean;
   canInviteImmigrant: boolean;
   isRallying: boolean;
+  totalBuildHours: number;
+  storedResources?: Partial<ResourceAmount>;
+  storedResourceCaps?: Partial<ResourceAmount>;
+  isFull?: boolean;
+  isStockout?: boolean;
   statusLines: BuildingStatusLine[];
 }
 

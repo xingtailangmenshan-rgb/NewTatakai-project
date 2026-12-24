@@ -86,6 +86,30 @@ export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }>
           <rect x="15" y="2" width="2" height="2.5" fill="#eab308" />
         </svg>
       );
+    case 'office':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="4" y="22" width="24" height="5" fill="#7d7b74" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="6" y="13" width="20" height="9" fill="#efe9d8" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="9" y="15" width="4" height="7" fill="#5c4026" />
+          <rect x="17" y="15" width="5" height="4" fill="#d4af6a" stroke="#4d3524" strokeWidth="1" />
+          <path d="M3 13.5L8 7.5h16l5 6H3z" fill="#2c4459" stroke="#182734" strokeWidth="1.4" />
+          <rect x="14.5" y="4" width="3" height="3.5" fill="#eab308" />
+        </svg>
+      );
+    case 'market':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="21" width="26" height="6" fill="#9c8a6c" stroke="#3d3326" strokeWidth="1.3" />
+          <rect x="4" y="14" width="7" height="7" fill="#f0ece0" stroke="#3a2f22" strokeWidth="1.1" />
+          <path d="M3 14l1.5-4h6L12 14H3z" fill="#c24936" stroke="#4d1c15" strokeWidth="1.1" />
+          <rect x="12.5" y="14" width="7" height="7" fill="#f0ece0" stroke="#3a2f22" strokeWidth="1.1" />
+          <path d="M11.5 14l1.5-4h6l1.5 4h-9z" fill="#2c6f8a" stroke="#153542" strokeWidth="1.1" />
+          <rect x="21" y="14" width="7" height="7" fill="#f0ece0" stroke="#3a2f22" strokeWidth="1.1" />
+          <path d="M20 14l1.5-4h6L29 14h-9z" fill="#d4a02c" stroke="#59400e" strokeWidth="1.1" />
+          <circle cx="16" cy="24" r="1.8" fill="#d6b468" stroke="#594218" strokeWidth="0.9" />
+        </svg>
+      );
     case 'farm':
       return (
         <svg viewBox="0 0 32 32" className={className} fill="none">

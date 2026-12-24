@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Megaphone, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Megaphone, Trash2, X } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import { GAME_CONFIG, type ResourceKey, type WeaponType } from '../game/config';
 import type { ImmigrantQueueItem, SelectedBuildingSnapshot, TrainingItem } from '../game/types';
@@ -18,6 +18,7 @@ interface BuildingInfoPanelProps {
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
   onRallyBarracks: (buildingId: string) => void;
   onInviteImmigrant: () => void;
+  onDemolish: (buildingId: string) => void;
   onClose: () => void;
 }
 
@@ -48,10 +49,45 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
   onTrainSoldier,
   onRallyBarracks,
   onInviteImmigrant,
+  onDemolish,
   onClose,
 }) => {
   const [selectedWeapon, setSelectedWeapon] = useState<WeaponType>('sword');
+  const [confirmDemolish, setConfirmDemolish] = useState(false);
   const hpPct = Math.max(0, Math.min(100, (building.hp / Math.max(1, building.maxHp)) * 100));
+  const canDemolish = building.isPlayer && building.type !== 'capital';
+  const needsDemolishConfirm = building.completed && building.totalBuildHours > 0;
+
+  useEffect(() => {
+    setConfirmDemolish(false);
+  }, [building.id]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!canDemolish) return;
+      if (confirmDemolish) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setConfirmDemolish(false);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          setConfirmDemolish(false);
+          onDemolish(building.id);
+        }
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        if (needsDemolishConfirm) {
+          setConfirmDemolish(true);
+        } else {
+          onDemolish(building.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canDemolish, confirmDemolish, needsDemolishConfirm, building.id, onDemolish]);
 
   const availableRecruits = Math.max(0, recruitCount - trainingQueue.length);
   const canTrain =
@@ -174,6 +210,32 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                 </span>
               </div>
             )}
+          </div>
+        )}
+
+        {/* 宮廷・倉庫ごとの個別貯蔵量（仕様書12） */}
+        {building.storedResources && building.storedResourceCaps && (
+          <div className="border border-[#332e25] bg-[#24211c] px-2.5 py-2">
+            <div className="mb-1 flex items-center justify-between text-[10px] font-bold tracking-wider text-[#d4af6a]">
+              <span>この建物の保管量</span>
+              {building.isFull && <span className="text-[#f07c70]">満杯あり</span>}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 text-[10px] tabular-nums">
+              {(['gold', 'food', 'wood', 'stone'] as ResourceKey[]).map((rk) => {
+                const cur = Math.floor(building.storedResources?.[rk] ?? 0);
+                const cap = building.storedResourceCaps?.[rk] ?? 0;
+                if (cap <= 0) return null;
+                const full = cur >= cap;
+                return (
+                  <div key={rk} className="flex items-center justify-between border border-[#322d24] bg-[#1a1815] px-1.5 py-1">
+                    <span className="text-[#a89f8e]">{RESOURCE_LABEL[rk]}</span>
+                    <span className={full ? 'font-bold text-[#f07c70]' : 'font-bold text-[#f3efe6]'}>
+                      {cur}/{cap}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -350,6 +412,57 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 建物の撤去（仕様書12：建築期間がある完成建物は確認画面を表示） */}
+        {canDemolish && (
+          <div className="border-t border-[#342f26] pt-2">
+            {!confirmDemolish ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (needsDemolishConfirm) {
+                    gameAudio.play('ui_confirm', 'BuildingInfoPanel.tsx（撤去確認開く）');
+                    setConfirmDemolish(true);
+                  } else {
+                    onDemolish(building.id);
+                  }
+                }}
+                className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 border border-[#8f3b32] bg-[#3a1a17] text-[11px] font-bold text-[#ffd6d2] hover:bg-[#52231f]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{building.completed ? 'この建物を撤去' : '建設予定を取り消す'}</span>
+              </button>
+            ) : (
+              <div className="border border-[#c44235] bg-[#2e1513] p-2">
+                <div className="mb-2 text-[11px] font-bold text-[#ffe4e6]">
+                  「{building.name}」を撤去しますか？
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      gameAudio.play('ui_cancel', 'BuildingInfoPanel.tsx（撤去キャンセル）');
+                      setConfirmDemolish(false);
+                    }}
+                    className="h-8 cursor-pointer border border-[#5a4e3d] bg-[#24211c] text-[11px] font-bold text-[#e5dcc9] hover:bg-[#332e26]"
+                  >
+                    やめる
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDemolish(false);
+                      onDemolish(building.id);
+                    }}
+                    className="h-8 cursor-pointer border border-[#fca5a5] bg-[#b91c1c] text-[11px] font-bold text-white hover:bg-[#dc2626]"
+                  >
+                    撤去する
+                  </button>
+                </div>
               </div>
             )}
           </div>
