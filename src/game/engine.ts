@@ -61,9 +61,16 @@ import {
   buildScaffolding,
   buildVoxelBuilding,
   createSharedVoxelMaterials,
+  disposeGroupGeometries,
   type SharedVoxelMaterials,
 } from './voxelModels';
-import { createHumanRig, HEAD_MAX_YAW_RAD, type HumanMotion, type HumanRig } from './humanRig';
+import {
+  createHumanRig,
+  HEAD_MAX_YAW_RAD,
+  setSharedHumanAtmosphereTint,
+  type HumanMotion,
+  type HumanRig,
+} from './humanRig';
 
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
@@ -242,6 +249,7 @@ export class GameEngine {
 
   private terrainVisuals: TerrainVisuals | null = null;
   private buildingMeshes = new Map<string, THREE.Group>();
+  private buildingByIdMap = new Map<string, BuildingInstance>();
   private popAnimations = new Map<string, number>();
   private citizens: CitizenActor[] = [];
   private rescueLogs: RescueLogEntry[] = [];
@@ -264,11 +272,30 @@ export class GameEngine {
   private buildingSelRing: THREE.LineLoop;
 
   private previewMesh: THREE.Group | null = null;
+  private previewMat: THREE.MeshStandardMaterial | null = null;
   private previewType: BuildingType | null = null;
   private previewRing: THREE.LineLoop | null = null;
   private previewArrow: THREE.Group | null = null;
+  private previewArrowMat: THREE.MeshBasicMaterial | null = null;
   private territoryPreviewRing: THREE.LineLoop | null = null;
   private radiusPreviewRing: THREE.LineLoop | null = null;
+
+  // 仕様書8パフォーマンス最適化：作業用再利用バッファ＆描画キャッシュ
+  private separationCells = new Map<number, number[]>();
+  private separationPool: number[][] = [];
+  private activeCitizenSet = new Set<CitizenActor>();
+  private scratchCitizens: CitizenActor[] = [];
+  private scratchSoldiers: CitizenActor[] = [];
+  private scratchCapByNation = new Map<number, BuildingInstance>();
+  private lastLitHour = -999;
+  private lastLitSeason = '';
+  private lastLitCamX = NaN;
+  private lastLitCamZ = NaN;
+  private labelsDirty = true;
+  private lastLabelCamX = NaN;
+  private lastLabelCamZ = NaN;
+  private lastLabelAzimuth = NaN;
+  private lastLabelFrustum = NaN;
 
   // 道・橋ドラッグ連続仮置き状態
   private isRoadDragging = false;
@@ -392,9 +419,9 @@ export class GameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
@@ -428,9 +455,9 @@ export class GameEngine {
     this.sunLight = new THREE.DirectionalLight(0xfff1d4, 1.85);
     this.sunLight.position.set(55, 85, 45);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
-    const sd = 48;
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
+    const sd = 44;
     this.sunLight.shadow.camera.left = -sd;
     this.sunLight.shadow.camera.right = sd;
     this.sunLight.shadow.camera.top = sd;
@@ -1433,6 +1460,7 @@ export class GameEngine {
         this.buildingMeshes.set(inst.id, scaffold);
       }
       this.buildings.push(inst);
+      this.buildingByIdMap.set(inst.id, inst);
     }
 
     // 住民・兵士を重複排除して完全復元（仕様書7：表示される人数と人口を常に一致）
@@ -1606,6 +1634,8 @@ export class GameEngine {
       }
     }
 
+    this.lastLitHour = -999;
+    this.labelsDirty = true;
     this.snapshotDirty = true;
   }
 
@@ -1615,10 +1645,16 @@ export class GameEngine {
       this.terrainVisuals.dispose();
       this.terrainVisuals = null;
     }
-    this.buildingMeshes.forEach((g) => this.buildingGroup.remove(g));
+    this.buildingMeshes.forEach((g) => {
+      disposeGroupGeometries(g);
+      this.buildingGroup.remove(g);
+    });
     this.buildingMeshes.clear();
+    this.buildingByIdMap.clear();
     while (this.buildingGroup.children.length > 0) {
-      this.buildingGroup.remove(this.buildingGroup.children[0]);
+      const child = this.buildingGroup.children[0];
+      disposeGroupGeometries(child);
+      this.buildingGroup.remove(child);
     }
     for (const c of this.citizens) c.rig.dispose();
     while (this.actorGroup.children.length > 0) {
@@ -1627,9 +1663,16 @@ export class GameEngine {
     while (this.fxGroup.children.length > 0) {
       this.fxGroup.remove(this.fxGroup.children[0]);
     }
+    for (const s of this.slashes) {
+      (s.mesh.material as THREE.Material).dispose();
+    }
     this.projectiles = [];
     this.slashes = [];
     this.citizens = [];
+    this.activeCitizenSet.clear();
+    this.scratchCitizens.length = 0;
+    this.scratchSoldiers.length = 0;
+    this.scratchCapByNation.clear();
     this.selectedCitizenId = null;
     this.selectedBuildingId = null;
     this.selectionRing.visible = false;
@@ -1645,6 +1688,8 @@ export class GameEngine {
     this.lastAiPlayerSoldiersSnapshot = 0;
     this.recentWorldEvents = [];
     this.pendingAiEvent = null;
+    this.lastLitHour = -999;
+    this.labelsDirty = true;
     this.clearInspectionOverlay();
     this.clearPreview();
     this.clearRoadBatch();
@@ -2191,6 +2236,7 @@ export class GameEngine {
     }
 
     this.buildings.push(instance);
+    this.buildingByIdMap.set(instance.id, instance);
 
     // 建物建設直後に壁の中・閉じ込められた人を外へ自動転送
     this.rescueTrappedCitizens();
@@ -2320,6 +2366,7 @@ export class GameEngine {
         soldierSpots: built.soldierSpots,
       };
       this.buildings.push(inst);
+      this.buildingByIdMap.set(inst.id, inst);
       return inst;
     };
 
@@ -2646,7 +2693,7 @@ export class GameEngine {
 
   private canEnterBuildingTile = (buildingId: string, tx: number, tz: number): boolean => {
     if (!this.map) return false;
-    const b = this.buildings.find((x) => x.id === buildingId);
+    const b = this.buildingByIdMap.get(buildingId);
     if (!b) return false;
     return isBuildingTileWalkable(b, tx, tz, this.map.size);
   };
@@ -2667,7 +2714,7 @@ export class GameEngine {
     }
     const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
     if (t.buildingId) {
-      const b = this.buildings.find((x) => x.id === t.buildingId);
+      const b = this.buildingByIdMap.get(t.buildingId);
       if (!b) return false;
       if (!isBuildingWorldPosWalkable(b, wx, wz, this.map.size)) {
         return false;
@@ -2699,8 +2746,7 @@ export class GameEngine {
   /** 入れないはずの場所・閉じ込められた人を、外につながる最寄りの通行可能な場所へ自動転送し記録 */
   private rescueTrappedCitizens(): void {
     if (!this.map) return;
-    const bMap = new Map(this.buildings.map((b) => [b.id, b]));
-    const extMask = computeExteriorReachableMask(this.map, bMap);
+    const extMask = computeExteriorReachableMask(this.map, this.buildingByIdMap);
     const half = this.map.size / 2;
     const cal = this.getCalendar();
     const timeText = `${cal.year}年${cal.month}月${cal.day}日 ${String(cal.hour).padStart(2, '0')}:${String(cal.minute).padStart(2, '0')}`;
@@ -2731,7 +2777,7 @@ export class GameEngine {
 
       if (rescueReason) {
         const isForbidden = c.job === 'carrier' ? undefined : this.isBlockedFromCapitalCarrierRoad;
-        const safe = findNearestExteriorTile(this.map, bMap, extMask, wx, wz, 14, isForbidden);
+        const safe = findNearestExteriorTile(this.map, this.buildingByIdMap, extMask, wx, wz, 14, isForbidden);
         if (safe) {
           const gy = this.getGroundHeightAtWorld(safe.wx, safe.wz, c.rig.root.position.y);
           c.rig.root.position.set(safe.wx, gy, safe.wz);
@@ -3091,31 +3137,65 @@ export class GameEngine {
     const r = GAME_CONFIG.citizens.separationRadius;
     const rSq = r * r;
     const n = this.citizens.length;
+    if (n < 2) return;
+
+    const cells = this.separationCells;
+    const pool = this.separationPool;
+    cells.forEach((arr) => {
+      arr.length = 0;
+      pool.push(arr);
+    });
+    cells.clear();
+
     for (let i = 0; i < n; i++) {
       const a = this.citizens[i];
       if (!a.rig.root.visible || a.isSleepingOutside) continue;
-      for (let j = i + 1; j < n; j++) {
-        const b = this.citizens[j];
-        if (!b.rig.root.visible || b.isSleepingOutside) continue;
-        const dx = b.rig.root.position.x - a.rig.root.position.x;
-        const dz = b.rig.root.position.z - a.rig.root.position.z;
-        const dSq = dx * dx + dz * dz;
-        if (dSq > 0.0001 && dSq < rSq) {
-          const d = Math.sqrt(dSq);
-          const overlap = (r - d) * 0.5 * Math.min(1, dtSim * 6.5);
-          const ux = dx / d;
-          const uz = dz / d;
-          const ax = a.rig.root.position.x - ux * overlap;
-          const az = a.rig.root.position.z - uz * overlap;
-          const bx = b.rig.root.position.x + ux * overlap;
-          const bz = b.rig.root.position.z + uz * overlap;
-          if (this.isWalkableWorldPos(ax, az, undefined, a.job === 'carrier')) {
-            a.rig.root.position.x = ax;
-            a.rig.root.position.z = az;
-          }
-          if (this.isWalkableWorldPos(bx, bz, undefined, b.job === 'carrier')) {
-            b.rig.root.position.x = bx;
-            b.rig.root.position.z = bz;
+      const cx = Math.floor(a.rig.root.position.x);
+      const cz = Math.floor(a.rig.root.position.z);
+      const key = ((cx + 512) << 10) | (cz + 512);
+      let bucket = cells.get(key);
+      if (!bucket) {
+        bucket = pool.pop() ?? [];
+        cells.set(key, bucket);
+      }
+      bucket.push(i);
+    }
+
+    const pushMul = 0.5 * Math.min(1, dtSim * 6.5);
+    for (let i = 0; i < n; i++) {
+      const a = this.citizens[i];
+      if (!a.rig.root.visible || a.isSleepingOutside) continue;
+      const cx = Math.floor(a.rig.root.position.x);
+      const cz = Math.floor(a.rig.root.position.z);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dxCell = -1; dxCell <= 1; dxCell++) {
+          const bucket = cells.get(((cx + dxCell + 512) << 10) | (cz + dz + 512));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) {
+            const j = bucket[k];
+            if (j <= i) continue;
+            const b = this.citizens[j];
+            const dx = b.rig.root.position.x - a.rig.root.position.x;
+            const dz = b.rig.root.position.z - a.rig.root.position.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq > 0.0001 && dSq < rSq) {
+              const d = Math.sqrt(dSq);
+              const overlap = (r - d) * pushMul;
+              const ux = dx / d;
+              const uz = dz / d;
+              const ax = a.rig.root.position.x - ux * overlap;
+              const az = a.rig.root.position.z - uz * overlap;
+              const bx = b.rig.root.position.x + ux * overlap;
+              const bz = b.rig.root.position.z + uz * overlap;
+              if (this.isWalkableWorldPos(ax, az, undefined, a.job === 'carrier')) {
+                a.rig.root.position.x = ax;
+                a.rig.root.position.z = az;
+              }
+              if (this.isWalkableWorldPos(bx, bz, undefined, b.job === 'carrier')) {
+                b.rig.root.position.x = bx;
+                b.rig.root.position.z = bz;
+              }
+            }
           }
         }
       }
@@ -3513,6 +3593,32 @@ export class GameEngine {
   // === プレビュー表示（出入口の矢印付き） ===
 
   private clearPreview(): void {
+    if (this.previewMesh) {
+      disposeGroupGeometries(this.previewMesh);
+    }
+    if (this.previewMat) {
+      this.previewMat.dispose();
+      this.previewMat = null;
+    }
+    if (this.previewArrow) {
+      disposeGroupGeometries(this.previewArrow);
+    }
+    if (this.previewArrowMat) {
+      this.previewArrowMat.dispose();
+      this.previewArrowMat = null;
+    }
+    if (this.previewRing) {
+      this.previewRing.geometry.dispose();
+      (this.previewRing.material as THREE.Material).dispose();
+    }
+    if (this.territoryPreviewRing) {
+      this.territoryPreviewRing.geometry.dispose();
+      (this.territoryPreviewRing.material as THREE.Material).dispose();
+    }
+    if (this.radiusPreviewRing) {
+      this.radiusPreviewRing.geometry.dispose();
+      (this.radiusPreviewRing.material as THREE.Material).dispose();
+    }
     while (this.previewGroup.children.length > 0) {
       this.previewGroup.remove(this.previewGroup.children[0]);
     }
@@ -3535,18 +3641,19 @@ export class GameEngine {
       GAME_CONFIG.nations[0].bannerHex,
       GAME_CONFIG.nations[0].roofAccentHex
     );
+    this.previewMat = new THREE.MeshStandardMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.54,
+      roughness: 0.4,
+      depthWrite: false,
+    });
     built.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = false;
         mesh.receiveShadow = false;
-        mesh.material = new THREE.MeshStandardMaterial({
-          color: 0x22c55e,
-          transparent: true,
-          opacity: 0.54,
-          roughness: 0.4,
-          depthWrite: false,
-        });
+        mesh.material = this.previewMat!;
       }
     });
     this.previewMesh = built.group;
@@ -3576,6 +3683,7 @@ export class GameEngine {
         opacity: 0.92,
         depthWrite: false,
       });
+      this.previewArrowMat = mat;
       const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.95), mat);
       shaft.position.set(0, 0.3, h + 0.55);
       const head = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.65, 4), mat);
@@ -3648,13 +3756,10 @@ export class GameEngine {
     }
 
     const col = val.valid ? (this.lockedPlacement ? 0xfacc15 : 0x22c55e) : 0xef4444;
-    this.previewMesh.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        mat.color.setHex(col);
-        mat.opacity = this.lockedPlacement ? 0.68 : 0.48;
-      }
-    });
+    if (this.previewMat) {
+      this.previewMat.color.setHex(col);
+      this.previewMat.opacity = this.lockedPlacement ? 0.68 : 0.48;
+    }
     (this.previewRing.material as THREE.LineBasicMaterial).color.setHex(col);
   }
 
@@ -3820,6 +3925,7 @@ export class GameEngine {
 
     const mesh = this.buildingMeshes.get(b.id);
     if (mesh) {
+      disposeGroupGeometries(mesh);
       this.buildingGroup.remove(mesh);
       this.buildingMeshes.delete(b.id);
     }
@@ -3832,6 +3938,8 @@ export class GameEngine {
 
     const idx = this.buildings.findIndex((x) => x.id === b.id);
     if (idx >= 0) this.buildings.splice(idx, 1);
+    this.buildingByIdMap.delete(b.id);
+    this.labelsDirty = true;
     this.invasionTargetIds = this.invasionTargetIds.filter((id) => id !== b.id);
     if (this.selectedBuildingId === b.id) {
       this.selectedBuildingId = null;
@@ -3886,6 +3994,7 @@ export class GameEngine {
           if (oldM) {
             const pos = oldM.position.clone();
             const rot = oldM.rotation.y;
+            disposeGroupGeometries(oldM);
             this.buildingGroup.remove(oldM);
             const rebuilt = buildVoxelBuilding(
               ob.type,
@@ -3918,6 +4027,7 @@ export class GameEngine {
           this.actorGroup.remove(cit.rig.root);
           cit.rig.dispose();
           this.citizens.splice(i, 1);
+          this.activeCitizenSet.delete(cit);
         } else {
           // 仕様書7：住民の所属国を攻め落とした国に変える（雑兵の帯色も更新）
           cit.nationId = attackerNationId;
@@ -4017,6 +4127,7 @@ export class GameEngine {
     c.rig.dispose();
     const idx = this.citizens.findIndex((x) => x.id === c.id);
     if (idx >= 0) this.citizens.splice(idx, 1);
+    this.activeCitizenSet.delete(c);
 
     // 仕様書6〜7：攻撃部隊が全滅したら目標の目印と順番一覧を消し、侵略を終了して通知
     if (deadNationId === 0 && wasDeployed && this.invasionActive) {
@@ -4271,6 +4382,7 @@ export class GameEngine {
       this.buildingMeshes.set(id, scaffold);
     }
     this.buildings.push(inst);
+    this.buildingByIdMap.set(inst.id, inst);
     this.rescueTrappedCitizens();
     for (const c of this.citizens) {
       this.clearCitizenRoute(c);
@@ -4796,7 +4908,7 @@ export class GameEngine {
     c.rig.updateMotion(dtSim, 'walk', c.phase);
   }
 
-  // === 敵国AI 計画更新（Gemini 3.5 Flash Lite 連携・厳密検証・予備ルール） ===
+  // === 敵国AI 計画更新（Gemini AI連携・厳密検証・予備ルール） ===
 
   private sanitizeClientText(raw: unknown, maxLen = 120): string {
     if (typeof raw !== 'string') return '';
@@ -5351,6 +5463,7 @@ export class GameEngine {
             if (oldM) {
               const pos = oldM.position.clone();
               const rot = oldM.rotation.y;
+              disposeGroupGeometries(oldM);
               this.buildingGroup.remove(oldM);
               const palette = GAME_CONFIG.nations[nation.id] ?? GAME_CONFIG.nations[1];
               const built = buildVoxelBuilding(b.type, this.sharedMats, palette.bannerHex, palette.roofAccentHex);
@@ -5615,7 +5728,7 @@ export class GameEngine {
     const isWorkHours =
       hourNow >= GAME_CONFIG.citizens.workStartHour && hourNow < GAME_CONFIG.citizens.workEndHour;
     const isWorkerReturnHour = hourNow >= GAME_CONFIG.economy.workerReturnHour;
-    const buildingById = new Map(this.buildings.map((b) => [b.id, b]));
+    const buildingById = this.buildingByIdMap;
     const capBld = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
     const caps = this.getStorageCaps();
 
@@ -5631,6 +5744,7 @@ export class GameEngine {
           if (oldMesh && this.map) {
             const pos = oldMesh.position.clone();
             const rot = oldMesh.rotation.y;
+            disposeGroupGeometries(oldMesh);
             this.buildingGroup.remove(oldMesh);
             const built = buildVoxelBuilding(
               b.type,
@@ -5682,8 +5796,26 @@ export class GameEngine {
       }
     }
 
-    // 2. 兵士・住民の行動更新
-    const soldiersList = this.citizens.filter((c) => c.job === 'soldier');
+    // 2. 兵士・住民の行動更新（仕様書8：スクラッチ配列＋SetでO(N^2)削除）
+    this.scratchCapByNation.clear();
+    for (const b of this.buildings) {
+      if (b.type === 'capital' && b.completed) {
+        this.scratchCapByNation.set(b.nationId, b);
+      }
+    }
+
+    const soldiersList = this.scratchSoldiers;
+    soldiersList.length = 0;
+    const scratchCitizens = this.scratchCitizens;
+    scratchCitizens.length = 0;
+    this.activeCitizenSet.clear();
+    for (let i = 0; i < this.citizens.length; i++) {
+      const cit = this.citizens[i];
+      scratchCitizens.push(cit);
+      this.activeCitizenSet.add(cit);
+      if (cit.job === 'soldier') soldiersList.push(cit);
+    }
+
     const activeTargetBuilding =
       this.invasionActive && this.invasionTargetIds.length > 0
         ? buildingById.get(this.invasionTargetIds[0]) ?? null
@@ -5705,8 +5837,9 @@ export class GameEngine {
       }
     }
 
-    for (const c of this.citizens.slice()) {
-      if (!this.citizens.includes(c)) continue;
+    for (let ci = 0; ci < scratchCitizens.length; ci++) {
+      const c = scratchCitizens[ci];
+      if (!this.activeCitizenSet.has(c)) continue;
 
       if (c.attackCooldownSec > 0) c.attackCooldownSec = Math.max(0, c.attackCooldownSec - dtSim);
       if (c.attackAnimTimer > 0) c.attackAnimTimer = Math.max(0, c.attackAnimTimer - dtSim);
@@ -5735,7 +5868,7 @@ export class GameEngine {
           let nearestEnemy: CitizenActor | null = null;
           let nearestEnemyDist = Infinity;
           for (const other of soldiersList) {
-            if (other.nationId === c.nationId || !this.citizens.includes(other)) continue;
+            if (other.nationId === c.nationId || !this.activeCitizenSet.has(other)) continue;
             const d = Math.hypot(
               other.rig.root.position.x - c.rig.root.position.x,
               other.rig.root.position.z - c.rig.root.position.z
@@ -5844,8 +5977,7 @@ export class GameEngine {
         }
 
         const homeBld = c.homeBuildingId ? buildingById.get(c.homeBuildingId) ?? null : null;
-        const soldierCapBld =
-          this.buildings.find((b) => b.nationId === c.nationId && b.type === 'capital' && b.completed) ?? null;
+        const soldierCapBld = this.scratchCapByNation.get(c.nationId) ?? null;
         if (c.nationId === 0 && isSleepHours) {
           c.status = '就寝中';
           if (homeBld) {
@@ -6009,9 +6141,7 @@ export class GameEngine {
           (c.carryingAmount > 0 && c.carryingResource !== null));
       const homeBld = c.homeBuildingId ? buildingById.get(c.homeBuildingId) ?? null : null;
       const workBld = c.workBuildingId ? buildingById.get(c.workBuildingId) ?? null : null;
-      const ownCapBld = this.buildings.find(
-        (b) => b.nationId === c.nationId && b.type === 'capital' && b.completed
-      ) ?? null;
+      const ownCapBld = this.scratchCapByNation.get(c.nationId) ?? null;
 
       if (isSleepHours && !carrierBusyLoading) {
         if (homeBld) {
@@ -6692,7 +6822,7 @@ export class GameEngine {
     }
 
     if (this.selectedBuildingId) {
-      const sb = this.buildings.find((b) => b.id === this.selectedBuildingId);
+      const sb = this.buildingByIdMap.get(this.selectedBuildingId);
       if (sb) {
         const bc = this.getBuildingWorldCenter(sb);
         this.buildingSelRing.visible = true;
@@ -6714,6 +6844,29 @@ export class GameEngine {
   private updateLighting(): void {
     const cal = this.getCalendar();
     const h = this.screen === 'title' ? 9.5 : cal.hour + cal.minute / 60;
+    const hourMoved = Math.abs(h - this.lastLitHour) >= 0.002;
+    const seasonChanged = cal.season !== this.lastLitSeason;
+    const camMoved =
+      Math.abs(this.camTarget.x - this.lastLitCamX) >= 0.2 ||
+      Math.abs(this.camTarget.z - this.lastLitCamZ) >= 0.2;
+
+    if (!hourMoved && !seasonChanged && !camMoved) return;
+
+    const sunArc = Math.sin(((h - 6) / 12) * Math.PI);
+    const sunAngle = ((h - 6) / 24) * Math.PI * 2;
+    this.sunLight.position.set(
+      this.camTarget.x + Math.cos(sunAngle) * 70,
+      Math.max(28, 30 + Math.max(0, sunArc) * 65),
+      this.camTarget.z + Math.sin(sunAngle) * 55 + 22
+    );
+    this.sunLight.target.position.copy(this.camTarget);
+    this.sunLight.target.updateMatrixWorld();
+    this.lastLitCamX = this.camTarget.x;
+    this.lastLitCamZ = this.camTarget.z;
+
+    if (!hourMoved && !seasonChanged) return;
+    this.lastLitHour = h;
+    this.lastLitSeason = cal.season;
 
     const daySky =
       cal.season === '春'
@@ -6752,16 +6905,6 @@ export class GameEngine {
     _skyTargetColor.setHex(k0.sky).lerp(_colorTmp.setHex(k1.sky), t);
     _sunColorTmp.setHex(k0.sun).lerp(_colorTmp.setHex(k1.sun), t);
 
-    const sunArc = Math.sin(((h - 6) / 12) * Math.PI);
-    const sunAngle = ((h - 6) / 24) * Math.PI * 2;
-    this.sunLight.position.set(
-      this.camTarget.x + Math.cos(sunAngle) * 70,
-      Math.max(28, 30 + Math.max(0, sunArc) * 65),
-      this.camTarget.z + Math.sin(sunAngle) * 55 + 22
-    );
-    this.sunLight.target.position.copy(this.camTarget);
-    this.sunLight.target.updateMatrixWorld();
-
     (this.scene.background as THREE.Color).copy(_skyTargetColor);
     (this.scene.fog as THREE.FogExp2).color.copy(_skyTargetColor);
 
@@ -6781,23 +6924,14 @@ export class GameEngine {
 
     const bldTint = tintW * 0.72;
     const mats = this.sharedMats;
-    const tintable = [
-      mats.stone, mats.stoneDark, mats.plaster, mats.vermilion, mats.darkWood,
-      mats.timber, mats.roofTile, mats.roofTrim, mats.straw, mats.paddyWater,
-      mats.riceCrop, mats.dirt, mats.gravel, mats.bamboo, mats.pineLeaf,
-      mats.skin, mats.armorDark,
-    ];
-    for (const m of tintable) {
-      m.emissive.copy(_skyTargetColor);
-      m.emissiveIntensity = bldTint;
+    const tintable = mats.getTintableMaterials();
+    for (let i = 0; i < tintable.length; i++) {
+      tintable[i].emissive.copy(_skyTargetColor);
+      tintable[i].emissiveIntensity = bldTint;
     }
 
     mats.lanternGlow.emissiveIntensity = h >= 18 || h <= 6 ? 1.45 : 0.65;
-
-    const humanTint = tintW * 0.78;
-    for (const c of this.citizens) {
-      c.rig.setAtmosphereTint(_skyTargetColor, humanTint);
-    }
+    setSharedHumanAtmosphereTint(_skyTargetColor, tintW * 0.78);
   }
 
   private updateCameraTransform(dtReal: number): void {
@@ -6917,7 +7051,7 @@ export class GameEngine {
     if (hits.length === 0) return null;
     const bid = hits[0].object.userData.buildingId as string | undefined;
     if (!bid) return null;
-    const b = this.buildings.find((x) => x.id === bid);
+    const b = this.buildingByIdMap.get(bid);
     return b ? { building: b, dist: hits[0].distance } : null;
   }
 
@@ -6944,6 +7078,7 @@ export class GameEngine {
     const h = this.container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h);
     this.updateCameraTransform(0.016);
+    this.labelsDirty = true;
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -7226,7 +7361,7 @@ export class GameEngine {
     }
 
     this.invasionTargetIds.forEach((tid, idx) => {
-      const b = this.buildings.find((x) => x.id === tid);
+      const b = this.buildingByIdMap.get(tid);
       if (!b) return;
       const wx = b.originX + b.size / 2 - halfMap;
       const wz = b.originZ + b.size / 2 - halfMap;
@@ -7466,6 +7601,7 @@ export class GameEngine {
     if (!force && !this.snapshotDirty && now - this.lastSnapshotEmit < 180) return;
     this.lastSnapshotEmit = now;
     this.snapshotDirty = false;
+    if (force) this.labelsDirty = true;
 
     const cal = this.getCalendar();
     const caps = this.getStorageCaps();
@@ -7502,7 +7638,7 @@ export class GameEngine {
       ? this.citizens.find((c) => c.id === this.selectedCitizenId) ?? null
       : null;
     const selBld = this.selectedBuildingId
-      ? this.buildings.find((b) => b.id === this.selectedBuildingId) ?? null
+      ? this.buildingByIdMap.get(this.selectedBuildingId) ?? null
       : null;
 
     const jobInfo = this.getJobCounts();
@@ -7510,7 +7646,10 @@ export class GameEngine {
     const deployedSoldiers = this.getDeployedPlayerSoldiersCount();
 
     const targets: InvasionTargetItem[] = this.invasionTargetIds
-      .map((id) => this.buildings.find((b) => b.id === id && b.nationId !== 0))
+      .map((id) => {
+        const b = this.buildingByIdMap.get(id);
+        return b && b.nationId !== 0 ? b : undefined;
+      })
       .filter((b): b is BuildingInstance => Boolean(b))
       .map((b) => {
         const nat = this.nations.find((n) => n.id === b.nationId);
@@ -7655,44 +7794,63 @@ export class GameEngine {
           message: `警戒：${attacker.name}の部隊（${atkSoldiers.length}名）が自国へ侵略中！`,
         };
       })(),
-      nationReports: this.nations.map((n) => {
-        const territoryTiles = this.map
-          ? this.map.tiles.reduce((acc, t) => acc + (t.nationId === n.id ? 1 : 0), 0)
-          : 0;
-        const nPop = this.citizens.filter((c) => c.nationId === n.id).length;
-        const nSol = this.citizens.filter((c) => c.nationId === n.id && c.job === 'soldier').length;
-        const res = n.isPlayer
-          ? {
-              gold: Math.floor(this.resources.gold),
-              food: Math.floor(this.resources.food),
-              wood: Math.floor(this.resources.wood),
-              stone: Math.floor(this.resources.stone),
+      nationReports: (() => {
+        const terrCounts = new Map<number, number>();
+        if (this.map) {
+          const tiles = this.map.tiles;
+          for (let i = 0; i < tiles.length; i++) {
+            const nid = tiles[i].nationId;
+            if (nid !== null) {
+              terrCounts.set(nid, (terrCounts.get(nid) ?? 0) + 1);
             }
-          : {
-              gold: Math.floor(n.resources?.gold ?? 0),
-              food: Math.floor(n.resources?.food ?? 0),
-              wood: Math.floor(n.resources?.wood ?? 0),
-              stone: Math.floor(n.resources?.stone ?? 0),
-            };
-        return {
-          id: n.id,
-          name: n.name,
-          borderColor: n.borderColor,
-          isPlayer: n.isPlayer,
-          defeated: Boolean(n.defeated),
-          territoryTiles,
-          population: nPop,
-          soldiers: nSol,
-          resources: res,
-          lastActionText: n.lastActionText ?? (n.isPlayer ? 'プレイヤー操作' : '待機'),
-          personality: n.personality,
-          aiStrategySummary: n.aiStrategySummary,
-          aiPlannedActionLabel: n.aiPlannedAction
-            ? GAME_CONFIG.ai.actionLabels[n.aiPlannedAction] ?? n.aiPlannedAction
-            : undefined,
-          aiReason: n.aiReason,
-        };
-      }),
+          }
+        }
+        const popCounts = new Map<number, number>();
+        const solCounts = new Map<number, number>();
+        for (let i = 0; i < this.citizens.length; i++) {
+          const c = this.citizens[i];
+          popCounts.set(c.nationId, (popCounts.get(c.nationId) ?? 0) + 1);
+          if (c.job === 'soldier') {
+            solCounts.set(c.nationId, (solCounts.get(c.nationId) ?? 0) + 1);
+          }
+        }
+        return this.nations.map((n) => {
+          const territoryTiles = terrCounts.get(n.id) ?? 0;
+          const nPop = popCounts.get(n.id) ?? 0;
+          const nSol = solCounts.get(n.id) ?? 0;
+          const res = n.isPlayer
+            ? {
+                gold: Math.floor(this.resources.gold),
+                food: Math.floor(this.resources.food),
+                wood: Math.floor(this.resources.wood),
+                stone: Math.floor(this.resources.stone),
+              }
+            : {
+                gold: Math.floor(n.resources?.gold ?? 0),
+                food: Math.floor(n.resources?.food ?? 0),
+                wood: Math.floor(n.resources?.wood ?? 0),
+                stone: Math.floor(n.resources?.stone ?? 0),
+              };
+          return {
+            id: n.id,
+            name: n.name,
+            borderColor: n.borderColor,
+            isPlayer: n.isPlayer,
+            defeated: Boolean(n.defeated),
+            territoryTiles,
+            population: nPop,
+            soldiers: nSol,
+            resources: res,
+            lastActionText: n.lastActionText ?? (n.isPlayer ? 'プレイヤー操作' : '待機'),
+            personality: n.personality,
+            aiStrategySummary: n.aiStrategySummary,
+            aiPlannedActionLabel: n.aiPlannedAction
+              ? GAME_CONFIG.ai.actionLabels[n.aiPlannedAction] ?? n.aiPlannedAction
+              : undefined,
+            aiReason: n.aiReason,
+          };
+        });
+      })(),
       nations: this.nations.slice(),
       floatingLabels: this.projectFloatingLabels(),
       statusToast: this.statusToast,
@@ -7765,9 +7923,21 @@ export class GameEngine {
 
     this.renderer.render(this.scene, this.camera);
 
-    // カメラ更新後に毎フレームラベル位置を滑らかに通知（宮廷名のカクつき防止）
+    // カメラ更新・シミュレーション進行・状態変更時のみラベル位置を再投影
     if (this.onLabelsFrame && this.screen === 'playing') {
-      this.onLabelsFrame(this.projectFloatingLabels());
+      const camChanged =
+        Math.abs(this.camTarget.x - this.lastLabelCamX) > 1e-4 ||
+        Math.abs(this.camTarget.z - this.lastLabelCamZ) > 1e-4 ||
+        Math.abs(this.azimuth - this.lastLabelAzimuth) > 1e-4 ||
+        Math.abs(this.frustumSize - this.lastLabelFrustum) > 1e-4;
+      if (camChanged || this.speedIndex > 0 || this.labelsDirty) {
+        this.lastLabelCamX = this.camTarget.x;
+        this.lastLabelCamZ = this.camTarget.z;
+        this.lastLabelAzimuth = this.azimuth;
+        this.lastLabelFrustum = this.frustumSize;
+        this.labelsDirty = false;
+        this.onLabelsFrame(this.projectFloatingLabels());
+      }
     }
     this.emitSnapshot(false);
 

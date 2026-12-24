@@ -1,14 +1,13 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getBarracksCourtyardLocalSpots } from './buildingFootprints';
 import type { BuildingType } from './config';
 
 /**
  * 和風・中華風を足して2で割ったドット調立体（ボクセル・ブロック組み合わせ）の建築物・人物モデル群
- * - 反り屋根（ upturned eaves ）、瓦（ slate tiles ）、朱色の柱（ vermilion pillars ）、
- *   白壁（ white plaster ）、石垣（ stone foundation ）、松・竹のアクセント
+ * - 仕様書8最適化：建物ごとの静的ボクセルをマテリアル別に結合（mergeGeometries）し、国旗/屋根アクセントマテリアルも共有キャッシュ化
  */
 
-// 共通ピクセル風CanvasTexture生成（外部画像ゼロ）
 function createVoxelNoiseTexture(baseHex: string, variance: number, tileSize = 16): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = tileSize;
@@ -63,6 +62,9 @@ export interface SharedVoxelMaterials {
   lanternGlow: THREE.MeshStandardMaterial;
   skin: THREE.MeshStandardMaterial;
   armorDark: THREE.MeshStandardMaterial;
+  getBannerMaterial: (hex: number) => THREE.MeshStandardMaterial;
+  getRoofAccentMaterial: (hex: number) => THREE.MeshStandardMaterial;
+  getTintableMaterials: () => THREE.MeshStandardMaterial[];
   dispose: () => void;
 }
 
@@ -83,7 +85,7 @@ export function createSharedVoxelMaterials(): SharedVoxelMaterials {
     });
   };
 
-  const mats: Omit<SharedVoxelMaterials, 'dispose'> = {
+  const baseMats = {
     stone: makeMat('#8d8b84', { roughness: 0.9, variance: 26 }),
     stoneDark: makeMat('#66645e', { roughness: 0.92, variance: 22 }),
     plaster: makeMat('#f0ece0', { roughness: 0.85, variance: 12 }),
@@ -110,46 +112,155 @@ export function createSharedVoxelMaterials(): SharedVoxelMaterials {
     armorDark: makeMat('#2c3038', { roughness: 0.42, metalness: 0.45, variance: 12 }),
   };
 
+  const bannerCache = new Map<number, THREE.MeshStandardMaterial>();
+  const roofAccentCache = new Map<number, THREE.MeshStandardMaterial>();
+  const tintableList: THREE.MeshStandardMaterial[] = [
+    baseMats.stone,
+    baseMats.stoneDark,
+    baseMats.plaster,
+    baseMats.vermilion,
+    baseMats.darkWood,
+    baseMats.timber,
+    baseMats.roofTile,
+    baseMats.roofTrim,
+    baseMats.straw,
+    baseMats.paddyWater,
+    baseMats.riceCrop,
+    baseMats.dirt,
+    baseMats.gravel,
+    baseMats.bamboo,
+    baseMats.pineLeaf,
+    baseMats.skin,
+    baseMats.armorDark,
+  ];
+
+  const getBannerMaterial = (hex: number): THREE.MeshStandardMaterial => {
+    let mat = bannerCache.get(hex);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.72,
+        metalness: 0.05,
+      });
+      bannerCache.set(hex, mat);
+      tintableList.push(mat);
+    }
+    return mat;
+  };
+
+  const getRoofAccentMaterial = (hex: number): THREE.MeshStandardMaterial => {
+    let mat = roofAccentCache.get(hex);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.35,
+        metalness: 0.45,
+      });
+      roofAccentCache.set(hex, mat);
+      tintableList.push(mat);
+    }
+    return mat;
+  };
+
   return {
-    ...mats,
+    ...baseMats,
+    getBannerMaterial,
+    getRoofAccentMaterial,
+    getTintableMaterials: () => tintableList,
     dispose: () => {
       textures.forEach((t) => t.dispose());
-      Object.values(mats).forEach((m) => m.dispose());
+      Object.values(baseMats).forEach((m) => m.dispose());
+      bannerCache.forEach((m) => m.dispose());
+      roofAccentCache.forEach((m) => m.dispose());
+      bannerCache.clear();
+      roofAccentCache.clear();
     },
   };
 }
 
-function addBox(
-  parent: THREE.Group,
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  y: number,
-  z: number,
-  mat: THREE.Material,
-  castShadow = true,
-  receiveShadow = true
-): THREE.Mesh {
-  const geo = new THREE.BoxGeometry(w, h, d);
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(x, y + h / 2, z);
-  mesh.castShadow = castShadow;
-  mesh.receiveShadow = receiveShadow;
-  parent.add(mesh);
-  return mesh;
+/** 建物グループのジオメトリを安全に破棄（マテリアルは共有のため破棄しない） */
+export function disposeGroupGeometries(group: THREE.Object3D): void {
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry) {
+      mesh.geometry.dispose();
+    }
+  });
+}
+
+interface MergeBucket {
+  mat: THREE.Material;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  geos: THREE.BufferGeometry[];
+}
+
+class VoxelBoxCollector {
+  private matIds = new Map<THREE.Material, number>();
+  private nextMatId = 1;
+  private buckets = new Map<string, MergeBucket>();
+
+  public addBox(
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+    castShadow = true,
+    receiveShadow = true,
+    ox = 0,
+    oy = 0,
+    oz = 0
+  ): void {
+    let mid = this.matIds.get(mat);
+    if (!mid) {
+      mid = this.nextMatId++;
+      this.matIds.set(mat, mid);
+    }
+    const key = `${mid}_${castShadow ? 1 : 0}_${receiveShadow ? 1 : 0}`;
+    let bucket = this.buckets.get(key);
+    if (!bucket) {
+      bucket = { mat, castShadow, receiveShadow, geos: [] };
+      this.buckets.set(key, bucket);
+    }
+    const geo = new THREE.BoxGeometry(w, h, d);
+    geo.translate(x + ox, y + h * 0.5 + oy, z + oz);
+    bucket.geos.push(geo);
+  }
+
+  public buildInto(group: THREE.Group): void {
+    this.buckets.forEach((bucket) => {
+      if (bucket.geos.length === 0) return;
+      const merged =
+        bucket.geos.length === 1 ? bucket.geos[0] : mergeGeometries(bucket.geos, false);
+      if (bucket.geos.length > 1) {
+        for (const g of bucket.geos) g.dispose();
+      }
+      if (!merged) return;
+      const mesh = new THREE.Mesh(merged, bucket.mat);
+      mesh.castShadow = bucket.castShadow;
+      mesh.receiveShadow = bucket.receiveShadow;
+      group.add(mesh);
+    });
+    this.buckets.clear();
+  }
 }
 
 /** 和中華風の反り瓦屋根をブロックの積層で組む */
 function addCurvedRoof(
-  parent: THREE.Group,
+  collector: VoxelBoxCollector,
   width: number,
   depth: number,
   baseY: number,
   tiers: number,
   roofMat: THREE.Material,
   trimMat: THREE.Material,
-  accentMat?: THREE.Material
+  accentMat?: THREE.Material,
+  ox = 0,
+  oy = 0,
+  oz = 0
 ): number {
   let y = baseY;
   for (let i = 0; i < tiers; i++) {
@@ -157,69 +268,63 @@ function addCurvedRoof(
     const w = Math.max(0.45, width - shrink);
     const d = Math.max(0.45, depth - shrink);
     const th = i === 0 ? 0.16 : 0.22;
-    addBox(parent, w, th, d, 0, y, 0, i === 0 ? trimMat : roofMat);
-    // 反り上がった四隅の軒先アクセント
+    collector.addBox(w, th, d, 0, y, 0, i === 0 ? trimMat : roofMat, true, true, ox, oy, oz);
     if (i === 0) {
       const cw = 0.28;
       const sx = w / 2 - 0.04;
       const sz = d / 2 - 0.04;
-      addBox(parent, cw, 0.14, cw, sx, y + 0.1, sz, roofMat);
-      addBox(parent, cw, 0.14, cw, -sx, y + 0.1, sz, roofMat);
-      addBox(parent, cw, 0.14, cw, sx, y + 0.1, -sz, roofMat);
-      addBox(parent, cw, 0.14, cw, -sx, y + 0.1, -sz, roofMat);
+      collector.addBox(cw, 0.14, cw, sx, y + 0.1, sz, roofMat, true, true, ox, oy, oz);
+      collector.addBox(cw, 0.14, cw, -sx, y + 0.1, sz, roofMat, true, true, ox, oy, oz);
+      collector.addBox(cw, 0.14, cw, sx, y + 0.1, -sz, roofMat, true, true, ox, oy, oz);
+      collector.addBox(cw, 0.14, cw, -sx, y + 0.1, -sz, roofMat, true, true, ox, oy, oz);
       if (accentMat) {
-        addBox(parent, 0.16, 0.18, 0.16, sx + 0.06, y + 0.2, sz + 0.06, accentMat);
-        addBox(parent, 0.16, 0.18, 0.16, -sx - 0.06, y + 0.2, sz + 0.06, accentMat);
-        addBox(parent, 0.16, 0.18, 0.16, sx + 0.06, y + 0.2, -sz - 0.06, accentMat);
-        addBox(parent, 0.16, 0.18, 0.16, -sx - 0.06, y + 0.2, -sz - 0.06, accentMat);
+        collector.addBox(0.16, 0.18, 0.16, sx + 0.06, y + 0.2, sz + 0.06, accentMat, true, true, ox, oy, oz);
+        collector.addBox(0.16, 0.18, 0.16, -sx - 0.06, y + 0.2, sz + 0.06, accentMat, true, true, ox, oy, oz);
+        collector.addBox(0.16, 0.18, 0.16, sx + 0.06, y + 0.2, -sz - 0.06, accentMat, true, true, ox, oy, oz);
+        collector.addBox(0.16, 0.18, 0.16, -sx - 0.06, y + 0.2, -sz - 0.06, accentMat, true, true, ox, oy, oz);
       }
     }
     y += th;
   }
-  // 棟瓦と飾り
   const ridgeW = Math.max(0.6, width - tiers * 0.42);
-  addBox(parent, ridgeW, 0.16, 0.24, 0, y, 0, trimMat);
+  collector.addBox(ridgeW, 0.16, 0.24, 0, y, 0, trimMat, true, true, ox, oy, oz);
   if (accentMat) {
-    addBox(parent, 0.18, 0.26, 0.18, ridgeW / 2, y + 0.08, 0, accentMat);
-    addBox(parent, 0.18, 0.26, 0.18, -ridgeW / 2, y + 0.08, 0, accentMat);
+    collector.addBox(0.18, 0.26, 0.18, ridgeW / 2, y + 0.08, 0, accentMat, true, true, ox, oy, oz);
+    collector.addBox(0.18, 0.26, 0.18, -ridgeW / 2, y + 0.08, 0, accentMat, true, true, ox, oy, oz);
   }
   return y + 0.16;
 }
 
 /** 庭用の小型ブロック松 */
-function addMiniPine(parent: THREE.Group, x: number, y: number, z: number, m: SharedVoxelMaterials): void {
-  addBox(parent, 0.18, 0.55, 0.18, x, y, z, m.darkWood);
-  addBox(parent, 0.72, 0.22, 0.64, x, y + 0.45, z, m.pineLeaf);
-  addBox(parent, 0.52, 0.2, 0.48, x + 0.06, y + 0.64, z - 0.04, m.pineLeaf);
-  addBox(parent, 0.28, 0.18, 0.28, x, y + 0.82, z, m.pineLeaf);
+function addMiniPine(collector: VoxelBoxCollector, x: number, y: number, z: number, m: SharedVoxelMaterials): void {
+  collector.addBox(0.18, 0.55, 0.18, x, y, z, m.darkWood, true, true);
+  collector.addBox(0.72, 0.22, 0.64, x, y + 0.45, z, m.pineLeaf, true, true);
+  collector.addBox(0.52, 0.2, 0.48, x + 0.06, y + 0.64, z - 0.04, m.pineLeaf, false, true);
+  collector.addBox(0.28, 0.18, 0.28, x, y + 0.82, z, m.pineLeaf, false, true);
 }
 
 /** 石灯籠 */
-function addStoneLantern(parent: THREE.Group, x: number, y: number, z: number, m: SharedVoxelMaterials): void {
-  addBox(parent, 0.24, 0.12, 0.24, x, y, z, m.stoneDark);
-  addBox(parent, 0.12, 0.28, 0.12, x, y + 0.12, z, m.stone);
-  addBox(parent, 0.22, 0.18, 0.22, x, y + 0.4, z, m.lanternGlow, false, false);
-  addBox(parent, 0.34, 0.1, 0.34, x, y + 0.58, z, m.stoneDark);
+function addStoneLantern(collector: VoxelBoxCollector, x: number, y: number, z: number, m: SharedVoxelMaterials): void {
+  collector.addBox(0.24, 0.12, 0.24, x, y, z, m.stoneDark, true, true);
+  collector.addBox(0.12, 0.28, 0.12, x, y + 0.12, z, m.stone, true, true);
+  collector.addBox(0.22, 0.18, 0.22, x, y + 0.4, z, m.lanternGlow, false, false);
+  collector.addBox(0.34, 0.1, 0.34, x, y + 0.58, z, m.stoneDark, true, true);
 }
 
 /** 国旗バナー */
 function addNationBanner(
-  parent: THREE.Group,
+  collector: VoxelBoxCollector,
   x: number,
   y: number,
   z: number,
   bannerHex: number,
   m: SharedVoxelMaterials
 ): void {
-  addBox(parent, 0.09, 2.2, 0.09, x, y, z, m.darkWood);
-  addBox(parent, 0.14, 0.14, 0.14, x, y + 2.2, z, m.gold);
-  const flagMat = new THREE.MeshStandardMaterial({
-    color: bannerHex,
-    roughness: 0.72,
-    metalness: 0.05,
-  });
-  addBox(parent, 0.62, 0.85, 0.07, x + 0.34, y + 1.25, z, flagMat);
-  addBox(parent, 0.68, 0.06, 0.09, x + 0.34, y + 2.08, z, m.gold);
+  collector.addBox(0.09, 2.2, 0.09, x, y, z, m.darkWood, true, true);
+  collector.addBox(0.14, 0.14, 0.14, x, y + 2.2, z, m.gold, true, true);
+  const flagMat = m.getBannerMaterial(bannerHex);
+  collector.addBox(0.62, 0.85, 0.07, x + 0.34, y + 1.25, z, flagMat, true, true);
+  collector.addBox(0.68, 0.06, 0.09, x + 0.34, y + 2.08, z, m.gold, true, true);
 }
 
 /**
@@ -232,267 +337,221 @@ export function buildVoxelBuilding(
   roofAccentHex = 0xd4a438
 ): { group: THREE.Group; soldierSpots?: Array<{ x: number; y: number; z: number }> } {
   const group = new THREE.Group();
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: roofAccentHex,
-    roughness: 0.35,
-    metalness: 0.45,
-  });
+  const c = new VoxelBoxCollector();
+  const accentMat = m.getRoofAccentMaterial(roofAccentHex);
+  let soldierSpots: Array<{ x: number; y: number; z: number }> | undefined;
 
   if (type === 'capital') {
-    // === 首都（宮廷）5×5 : 庭に囲まれた壮麗な和中華宮殿 ===
-    // 石垣の土台（庭含む）
-    addBox(group, 4.9, 0.24, 4.9, 0, 0, 0, m.stone);
-    addBox(group, 4.4, 0.08, 4.4, 0, 0.24, 0, m.gravel);
+    c.addBox(4.9, 0.24, 4.9, 0, 0, 0, m.stone);
+    c.addBox(4.4, 0.08, 4.4, 0, 0.24, 0, m.gravel);
 
-    // 周囲の低い白壁と朱色の笠木（中庭の囲い）
     const wallH = 0.42;
-    addBox(group, 4.6, wallH, 0.2, 0, 0.24, -2.2, m.plaster);
-    addBox(group, 4.6, 0.1, 0.28, 0, 0.24 + wallH, -2.2, m.roofTile);
-    addBox(group, 0.2, wallH, 4.6, -2.2, 0.24, 0, m.plaster);
-    addBox(group, 0.28, 0.1, 4.6, -2.2, 0.24 + wallH, 0, m.roofTile);
-    addBox(group, 0.2, wallH, 4.6, 2.2, 0.24, 0, m.plaster);
-    addBox(group, 0.28, 0.1, 4.6, 2.2, 0.24 + wallH, 0, m.roofTile);
-    // 前面は門を開ける
-    addBox(group, 1.5, wallH, 0.2, -1.55, 0.24, 2.2, m.plaster);
-    addBox(group, 1.56, 0.1, 0.28, -1.55, 0.24 + wallH, 2.2, m.roofTile);
-    addBox(group, 1.5, wallH, 0.2, 1.55, 0.24, 2.2, m.plaster);
-    addBox(group, 1.56, 0.1, 0.28, 1.55, 0.24 + wallH, 2.2, m.roofTile);
-    // 朱色の正門（鳥居・牌楼風）
-    addBox(group, 0.18, 1.15, 0.18, -0.72, 0.24, 2.2, m.vermilion);
-    addBox(group, 0.18, 1.15, 0.18, 0.72, 0.24, 2.2, m.vermilion);
-    addBox(group, 1.95, 0.16, 0.28, 0, 1.24, 2.2, m.vermilion);
-    addBox(group, 2.15, 0.14, 0.42, 0, 1.4, 2.2, m.roofTile);
+    c.addBox(4.6, wallH, 0.2, 0, 0.24, -2.2, m.plaster);
+    c.addBox(4.6, 0.1, 0.28, 0, 0.24 + wallH, -2.2, m.roofTile);
+    c.addBox(0.2, wallH, 4.6, -2.2, 0.24, 0, m.plaster);
+    c.addBox(0.28, 0.1, 4.6, -2.2, 0.24 + wallH, 0, m.roofTile);
+    c.addBox(0.2, wallH, 4.6, 2.2, 0.24, 0, m.plaster);
+    c.addBox(0.28, 0.1, 4.6, 2.2, 0.24 + wallH, 0, m.roofTile);
+    c.addBox(1.5, wallH, 0.2, -1.55, 0.24, 2.2, m.plaster);
+    c.addBox(1.56, 0.1, 0.28, -1.55, 0.24 + wallH, 2.2, m.roofTile);
+    c.addBox(1.5, wallH, 0.2, 1.55, 0.24, 2.2, m.plaster);
+    c.addBox(1.56, 0.1, 0.28, 1.55, 0.24 + wallH, 2.2, m.roofTile);
+    c.addBox(0.18, 1.15, 0.18, -0.72, 0.24, 2.2, m.vermilion);
+    c.addBox(0.18, 1.15, 0.18, 0.72, 0.24, 2.2, m.vermilion);
+    c.addBox(1.95, 0.16, 0.28, 0, 1.24, 2.2, m.vermilion);
+    c.addBox(2.15, 0.14, 0.42, 0, 1.4, 2.2, m.roofTile);
 
-    // 参道（石畳）
-    addBox(group, 1.0, 0.04, 1.9, 0, 0.32, 1.25, m.stoneDark, false, true);
-    // 扉の前の道（荷運び専用の積込・荷下場：正門外側 z=+3.0）
-    addBox(group, 0.96, 0.04, 0.96, 0, 0.01, 3.0, m.stoneDark, false, true);
-    addBox(group, 0.08, 0.07, 0.96, -0.44, 0.01, 3.0, m.stone, false, true);
-    addBox(group, 0.08, 0.07, 0.96, 0.44, 0.01, 3.0, m.stone, false, true);
+    c.addBox(1.0, 0.04, 1.9, 0, 0.32, 1.25, m.stoneDark, false, true);
+    c.addBox(0.96, 0.04, 0.96, 0, 0.01, 3.0, m.stoneDark, false, true);
+    c.addBox(0.08, 0.07, 0.96, -0.44, 0.01, 3.0, m.stone, false, true);
+    c.addBox(0.08, 0.07, 0.96, 0.44, 0.01, 3.0, m.stone, false, true);
 
-    // 宮廷本殿の石垣基壇
-    addBox(group, 2.9, 0.38, 2.5, 0, 0.32, -0.25, m.stoneDark);
+    c.addBox(2.9, 0.38, 2.5, 0, 0.32, -0.25, m.stoneDark);
 
-    // 1層目：白壁 + 朱色の柱
-    const palace = new THREE.Group();
-    palace.position.set(0, 0, -0.25);
-    group.add(palace);
-
-    addBox(palace, 2.4, 1.05, 1.95, 0, 0.7, 0, m.plaster);
+    // 本殿（offset z = -0.25）
+    const pz = -0.25;
+    c.addBox(2.4, 1.05, 1.95, 0, 0.7, 0, m.plaster, true, true, 0, 0, pz);
     for (const px of [-1.22, -0.45, 0.45, 1.22]) {
-      addBox(palace, 0.16, 1.05, 0.16, px, 0.7, 0.96, m.vermilion);
-      addBox(palace, 0.16, 1.05, 0.16, px, 0.7, -0.96, m.vermilion);
+      c.addBox(0.16, 1.05, 0.16, px, 0.7, 0.96, m.vermilion, true, true, 0, 0, pz);
+      c.addBox(0.16, 1.05, 0.16, px, 0.7, -0.96, m.vermilion, true, true, 0, 0, pz);
     }
-    addBox(palace, 0.65, 0.72, 0.1, 0, 0.7, 0.98, m.darkWood); // 扉
+    c.addBox(0.65, 0.72, 0.1, 0, 0.7, 0.98, m.darkWood, true, true, 0, 0, pz);
+    addCurvedRoof(c, 3.6, 3.1, 1.72, 3, m.roofTile, m.roofTrim, accentMat, 0, 0, pz);
 
-    // 1層目の反り屋根
-    addCurvedRoof(palace, 3.6, 3.1, 1.72, 3, m.roofTile, m.roofTrim, accentMat);
-
-    // 2層目（天守・重層楼閣）
-    addBox(palace, 1.6, 0.85, 1.35, 0, 2.2, 0, m.plaster);
+    c.addBox(1.6, 0.85, 1.35, 0, 2.2, 0, m.plaster, true, true, 0, 0, pz);
     for (const px of [-0.82, 0.82]) {
-      for (const pz of [-0.68, 0.68]) {
-        addBox(palace, 0.14, 0.85, 0.14, px, 2.2, pz, m.vermilion);
+      for (const qz of [-0.68, 0.68]) {
+        c.addBox(0.14, 0.85, 0.14, px, 2.2, qz, m.vermilion, true, true, 0, 0, pz);
       }
     }
-    addBox(palace, 0.55, 0.35, 0.08, 0, 2.45, 0.68, m.lanternGlow, false, false);
-    const topY = addCurvedRoof(palace, 2.75, 2.4, 3.0, 3, m.roofTile, m.roofTrim, accentMat);
-    // 黄金の宝珠
-    addBox(palace, 0.24, 0.28, 0.24, 0, topY, 0, m.gold);
-    addBox(palace, 0.12, 0.34, 0.12, 0, topY + 0.26, 0, m.gold);
+    c.addBox(0.55, 0.35, 0.08, 0, 2.45, 0.68, m.lanternGlow, false, false, 0, 0, pz);
+    const topY = addCurvedRoof(c, 2.75, 2.4, 3.0, 3, m.roofTile, m.roofTrim, accentMat, 0, 0, pz);
+    c.addBox(0.24, 0.28, 0.24, 0, topY, 0, m.gold, true, true, 0, 0, pz);
+    c.addBox(0.12, 0.34, 0.12, 0, topY + 0.26, 0, m.gold, true, true, 0, 0, pz);
 
-    // 庭の松・灯籠・国旗バナー
-    addMiniPine(group, -1.65, 0.32, 1.45, m);
-    addMiniPine(group, 1.65, 0.32, -1.55, m);
-    addStoneLantern(group, -0.82, 0.32, 1.45, m);
-    addStoneLantern(group, 0.82, 0.32, 1.45, m);
-    addNationBanner(group, -1.8, 0.32, -1.45, bannerHex, m);
+    addMiniPine(c, -1.65, 0.32, 1.45, m);
+    addMiniPine(c, 1.65, 0.32, -1.55, m);
+    addStoneLantern(c, -0.82, 0.32, 1.45, m);
+    addStoneLantern(c, 0.82, 0.32, 1.45, m);
+    addNationBanner(c, -1.8, 0.32, -1.45, bannerHex, m);
   } else if (type === 'farm') {
-    // === 農場 3×3 : 水田・畦道・小さな藁葺き納屋 ===
-    addBox(group, 2.9, 0.14, 2.9, 0, 0, 0, m.dirt);
-    // 田畑区画（3区画）
-    addBox(group, 1.5, 0.1, 1.2, -0.62, 0.14, 0.65, m.paddyWater);
-    addBox(group, 1.4, 0.18, 0.22, -0.62, 0.18, 0.3, m.riceCrop);
-    addBox(group, 1.4, 0.18, 0.22, -0.62, 0.18, 0.68, m.riceCrop);
-    addBox(group, 1.4, 0.18, 0.22, -0.62, 0.18, 1.04, m.riceCrop);
+    c.addBox(2.9, 0.14, 2.9, 0, 0, 0, m.dirt, false, true);
+    c.addBox(1.5, 0.1, 1.2, -0.62, 0.14, 0.65, m.paddyWater, false, true);
+    c.addBox(1.4, 0.18, 0.22, -0.62, 0.18, 0.3, m.riceCrop, false, true);
+    c.addBox(1.4, 0.18, 0.22, -0.62, 0.18, 0.68, m.riceCrop, false, true);
+    c.addBox(1.4, 0.18, 0.22, -0.62, 0.18, 1.04, m.riceCrop, false, true);
 
-    addBox(group, 1.5, 0.1, 1.2, -0.62, 0.14, -0.68, m.paddyWater);
-    addBox(group, 1.4, 0.18, 0.22, -0.62, 0.18, -0.35, m.riceCrop);
-    addBox(group, 1.4, 0.18, 0.22, -0.62, 0.18, -0.72, m.riceCrop);
-    addBox(group, 1.4, 0.18, 0.22, -0.62, 0.18, -1.06, m.riceCrop);
+    c.addBox(1.5, 0.1, 1.2, -0.62, 0.14, -0.68, m.paddyWater, false, true);
+    c.addBox(1.4, 0.18, 0.22, -0.62, 0.18, -0.35, m.riceCrop, false, true);
+    c.addBox(1.4, 0.18, 0.22, -0.62, 0.18, -0.72, m.riceCrop, false, true);
+    c.addBox(1.4, 0.18, 0.22, -0.62, 0.18, -1.06, m.riceCrop, false, true);
 
-    // 藁葺きの小さな納屋
-    const shed = new THREE.Group();
-    shed.position.set(0.76, 0.14, -0.35);
-    group.add(shed);
-    addBox(shed, 1.1, 0.72, 1.25, 0, 0, 0, m.plaster);
-    addBox(shed, 0.1, 0.72, 0.1, -0.54, 0, 0.62, m.darkWood);
-    addBox(shed, 0.1, 0.72, 0.1, 0.54, 0, 0.62, m.darkWood);
-    addBox(shed, 0.1, 0.72, 0.1, -0.54, 0, -0.62, m.darkWood);
-    addBox(shed, 0.1, 0.72, 0.1, 0.54, 0, -0.62, m.darkWood);
-    addBox(shed, 0.38, 0.48, 0.08, 0, 0, 0.64, m.darkWood);
-    addCurvedRoof(shed, 1.5, 1.65, 0.7, 2, m.straw, m.darkWood);
+    // 納屋（offset 0.76, 0.14, -0.35）
+    const sx = 0.76;
+    const sy = 0.14;
+    const sz = -0.35;
+    c.addBox(1.1, 0.72, 1.25, 0, 0, 0, m.plaster, true, true, sx, sy, sz);
+    c.addBox(0.1, 0.72, 0.1, -0.54, 0, 0.62, m.darkWood, true, true, sx, sy, sz);
+    c.addBox(0.1, 0.72, 0.1, 0.54, 0, 0.62, m.darkWood, true, true, sx, sy, sz);
+    c.addBox(0.1, 0.72, 0.1, -0.54, 0, -0.62, m.darkWood, true, true, sx, sy, sz);
+    c.addBox(0.1, 0.72, 0.1, 0.54, 0, -0.62, m.darkWood, true, true, sx, sy, sz);
+    c.addBox(0.38, 0.48, 0.08, 0, 0, 0.64, m.darkWood, true, true, sx, sy, sz);
+    addCurvedRoof(c, 1.5, 1.65, 0.7, 2, m.straw, m.darkWood, undefined, sx, sy, sz);
 
-    // 米俵スタック
-    addBox(group, 0.24, 0.22, 0.42, 0.56, 0.14, 0.78, m.straw);
-    addBox(group, 0.24, 0.22, 0.42, 0.86, 0.14, 0.78, m.straw);
-    addBox(group, 0.24, 0.22, 0.42, 0.71, 0.36, 0.78, m.straw);
+    c.addBox(0.24, 0.22, 0.42, 0.56, 0.14, 0.78, m.straw);
+    c.addBox(0.24, 0.22, 0.42, 0.86, 0.14, 0.78, m.straw);
+    c.addBox(0.24, 0.22, 0.42, 0.71, 0.36, 0.78, m.straw);
   } else if (type === 'lumber') {
-    // === 伐採所 3×3 : 丸太置き場・作業小屋・切り株 ===
-    addBox(group, 2.9, 0.12, 2.9, 0, 0, 0, m.dirt);
-    const cabin = new THREE.Group();
-    cabin.position.set(-0.55, 0.12, -0.55);
-    group.add(cabin);
-    addBox(cabin, 1.4, 0.8, 1.25, 0, 0, 0, m.timber);
-    addBox(cabin, 0.12, 0.8, 0.12, -0.68, 0, 0.6, m.darkWood);
-    addBox(cabin, 0.12, 0.8, 0.12, 0.68, 0, 0.6, m.darkWood);
-    addCurvedRoof(cabin, 1.85, 1.65, 0.78, 2, m.roofTile, m.darkWood);
+    c.addBox(2.9, 0.12, 2.9, 0, 0, 0, m.dirt, false, true);
+    const cx = -0.55;
+    const cy = 0.12;
+    const cz = -0.55;
+    c.addBox(1.4, 0.8, 1.25, 0, 0, 0, m.timber, true, true, cx, cy, cz);
+    c.addBox(0.12, 0.8, 0.12, -0.68, 0, 0.6, m.darkWood, true, true, cx, cy, cz);
+    c.addBox(0.12, 0.8, 0.12, 0.68, 0, 0.6, m.darkWood, true, true, cx, cy, cz);
+    addCurvedRoof(c, 1.85, 1.65, 0.78, 2, m.roofTile, m.darkWood, undefined, cx, cy, cz);
 
-    // 積まれた丸太
     for (let i = 0; i < 3; i++) {
-      addBox(group, 1.35, 0.24, 0.24, 0.58, 0.12, 0.4 + i * 0.26, m.timber);
+      c.addBox(1.35, 0.24, 0.24, 0.58, 0.12, 0.4 + i * 0.26, m.timber);
     }
     for (let i = 0; i < 2; i++) {
-      addBox(group, 1.35, 0.24, 0.24, 0.58, 0.36, 0.53 + i * 0.26, m.darkWood);
+      c.addBox(1.35, 0.24, 0.24, 0.58, 0.36, 0.53 + i * 0.26, m.darkWood);
     }
-    // 切り株と薪割り台
-    addBox(group, 0.36, 0.28, 0.36, -0.82, 0.12, 0.72, m.darkWood);
-    addBox(group, 0.26, 0.2, 0.26, -0.25, 0.12, 0.85, m.timber);
-    // 竹の柵
-    addBox(group, 0.1, 0.75, 0.1, 1.15, 0.12, -1.15, m.bamboo);
-    addBox(group, 0.1, 0.75, 0.1, 1.15, 0.12, -0.25, m.bamboo);
-    addBox(group, 0.08, 0.08, 1.0, 1.15, 0.55, -0.7, m.bamboo);
+    c.addBox(0.36, 0.28, 0.36, -0.82, 0.12, 0.72, m.darkWood);
+    c.addBox(0.26, 0.2, 0.26, -0.25, 0.12, 0.85, m.timber);
+    c.addBox(0.1, 0.75, 0.1, 1.15, 0.12, -1.15, m.bamboo);
+    c.addBox(0.1, 0.75, 0.1, 1.15, 0.12, -0.25, m.bamboo);
+    c.addBox(0.08, 0.08, 1.0, 1.15, 0.55, -0.7, m.bamboo);
   } else if (type === 'quarry') {
-    // === 石切屋 3×3 : 階段状の石切り場・滑車やぐら・作業小屋 ===
-    addBox(group, 2.9, 0.16, 2.9, 0, 0, 0, m.stoneDark);
-    // 切り出し段丘
-    addBox(group, 1.3, 0.7, 1.2, -0.72, 0.16, -0.72, m.stone);
-    addBox(group, 1.0, 0.45, 0.9, -0.86, 0.86, -0.86, m.stone);
-    // 切り出された石材ブロック
-    addBox(group, 0.55, 0.42, 0.55, 0.55, 0.16, 0.68, m.stone);
-    addBox(group, 0.48, 0.36, 0.48, -0.42, 0.16, 0.78, m.gravel);
-    addBox(group, 0.42, 0.32, 0.42, 0.55, 0.58, 0.68, m.stoneDark);
-    // 木製クレーン（やぐら）
-    addBox(group, 0.14, 1.75, 0.14, 0.25, 0.16, -0.35, m.darkWood);
-    addBox(group, 1.25, 0.14, 0.14, -0.2, 1.78, -0.35, m.darkWood);
-    addBox(group, 0.05, 0.7, 0.05, -0.68, 1.08, -0.35, m.straw);
-    // 小さな石工小屋
-    const hut = new THREE.Group();
-    hut.position.set(0.85, 0.16, -0.75);
-    group.add(hut);
-    addBox(hut, 0.95, 0.65, 1.0, 0, 0, 0, m.plaster);
-    addCurvedRoof(hut, 1.35, 1.4, 0.63, 2, m.roofTile, m.roofTrim);
+    c.addBox(2.9, 0.16, 2.9, 0, 0, 0, m.stoneDark, false, true);
+    c.addBox(1.3, 0.7, 1.2, -0.72, 0.16, -0.72, m.stone);
+    c.addBox(1.0, 0.45, 0.9, -0.86, 0.86, -0.86, m.stone);
+    c.addBox(0.55, 0.42, 0.55, 0.55, 0.16, 0.68, m.stone);
+    c.addBox(0.48, 0.36, 0.48, -0.42, 0.16, 0.78, m.gravel);
+    c.addBox(0.42, 0.32, 0.42, 0.55, 0.58, 0.68, m.stoneDark);
+    c.addBox(0.14, 1.75, 0.14, 0.25, 0.16, -0.35, m.darkWood);
+    c.addBox(1.25, 0.14, 0.14, -0.2, 1.78, -0.35, m.darkWood);
+    c.addBox(0.05, 0.7, 0.05, -0.68, 1.08, -0.35, m.straw, false, true);
+
+    const hx = 0.85;
+    const hy = 0.16;
+    const hz = -0.75;
+    c.addBox(0.95, 0.65, 1.0, 0, 0, 0, m.plaster, true, true, hx, hy, hz);
+    addCurvedRoof(c, 1.35, 1.4, 0.63, 2, m.roofTile, m.roofTrim, undefined, hx, hy, hz);
   } else if (type === 'barracks') {
-    // === 兵舎（訓練場）5×5 : 屋根のある武館＋屋根のない訓練用の庭 ===
-    addBox(group, 4.9, 0.18, 4.9, 0, 0, 0, m.stoneDark);
-    // 訓練用の砂利の庭（手前側 Z > 0）
-    addBox(group, 4.4, 0.06, 2.45, 0, 0.18, 1.0, m.dirt, false, true);
-    // 周囲の塀
-    addBox(group, 4.7, 0.55, 0.2, 0, 0.18, -2.25, m.plaster);
-    addBox(group, 4.76, 0.12, 0.28, 0, 0.73, -2.25, m.roofTile);
-    addBox(group, 0.2, 0.55, 4.7, -2.25, 0.18, 0, m.plaster);
-    addBox(group, 0.28, 0.12, 4.76, -2.25, 0.73, 0, m.roofTile);
-    addBox(group, 0.2, 0.55, 4.7, 2.25, 0.18, 0, m.plaster);
-    addBox(group, 0.28, 0.12, 4.76, 2.25, 0.73, 0, m.roofTile);
-    // 正面の門柱
-    addBox(group, 0.24, 1.05, 0.24, -0.9, 0.18, 2.25, m.vermilion);
-    addBox(group, 0.24, 1.05, 0.24, 0.9, 0.18, 2.25, m.vermilion);
-    addBox(group, 1.35, 0.45, 0.18, -1.65, 0.18, 2.25, m.plaster);
-    addBox(group, 1.35, 0.45, 0.18, 1.65, 0.18, 2.25, m.plaster);
+    c.addBox(4.9, 0.18, 4.9, 0, 0, 0, m.stoneDark, false, true);
+    c.addBox(4.4, 0.06, 2.45, 0, 0.18, 1.0, m.dirt, false, true);
+    c.addBox(4.7, 0.55, 0.2, 0, 0.18, -2.25, m.plaster);
+    c.addBox(4.76, 0.12, 0.28, 0, 0.73, -2.25, m.roofTile);
+    c.addBox(0.2, 0.55, 4.7, -2.25, 0.18, 0, m.plaster);
+    c.addBox(0.28, 0.12, 4.76, -2.25, 0.73, 0, m.roofTile);
+    c.addBox(0.2, 0.55, 4.7, 2.25, 0.18, 0, m.plaster);
+    c.addBox(0.28, 0.12, 4.76, 2.25, 0.73, 0, m.roofTile);
+    c.addBox(0.24, 1.05, 0.24, -0.9, 0.18, 2.25, m.vermilion);
+    c.addBox(0.24, 1.05, 0.24, 0.9, 0.18, 2.25, m.vermilion);
+    c.addBox(1.35, 0.45, 0.18, -1.65, 0.18, 2.25, m.plaster);
+    c.addBox(1.35, 0.45, 0.18, 1.65, 0.18, 2.25, m.plaster);
 
-    // 屋根のある建物（奥側 Z < -0.5）
-    const hall = new THREE.Group();
-    hall.position.set(0, 0.18, -1.15);
-    group.add(hall);
-    addBox(hall, 3.6, 1.05, 1.6, 0, 0, 0, m.plaster);
+    const hy = 0.18;
+    const hz = -1.15;
+    c.addBox(3.6, 1.05, 1.6, 0, 0, 0, m.plaster, true, true, 0, hy, hz);
     for (const px of [-1.8, -0.9, 0, 0.9, 1.8]) {
-      addBox(hall, 0.15, 1.05, 0.15, px, 0, 0.8, m.vermilion);
+      c.addBox(0.15, 1.05, 0.15, px, 0, 0.8, m.vermilion, true, true, 0, hy, hz);
     }
-    addBox(hall, 0.8, 0.72, 0.08, 0, 0, 0.82, m.darkWood);
-    addCurvedRoof(hall, 4.35, 2.35, 1.02, 3, m.roofTile, m.roofTrim, accentMat);
+    c.addBox(0.8, 0.72, 0.08, 0, 0, 0.82, m.darkWood, true, true, 0, hy, hz);
+    addCurvedRoof(c, 4.35, 2.35, 1.02, 3, m.roofTile, m.roofTrim, accentMat, 0, hy, hz);
 
-    // 訓練用の的・武器ラック（庭の隅）
-    addBox(group, 0.28, 0.85, 0.28, 1.7, 0.24, 0.45, m.darkWood);
-    addBox(group, 0.36, 0.36, 0.14, 1.7, 0.58, 0.55, m.straw);
-    addBox(group, 0.85, 0.58, 0.16, -1.55, 0.24, 0.32, m.darkWood);
-    addNationBanner(group, -1.85, 0.18, -1.85, bannerHex, m);
+    c.addBox(0.28, 0.85, 0.28, 1.7, 0.24, 0.45, m.darkWood);
+    c.addBox(0.36, 0.36, 0.14, 1.7, 0.58, 0.55, m.straw);
+    c.addBox(0.85, 0.58, 0.16, -1.55, 0.24, 0.32, m.darkWood);
+    addNationBanner(c, -1.85, 0.18, -1.85, bannerHex, m);
 
-    // 完成兵が整列する庭の座標（最大10体・塀と建物から完全離隔）
-    const soldierSpots = getBarracksCourtyardLocalSpots();
-    return { group, soldierSpots };
+    soldierSpots = getBarracksCourtyardLocalSpots();
   } else if (type === 'house') {
-    // === 民家 2×2 : 白壁・格子戸・反り瓦屋根 ===
-    addBox(group, 1.88, 0.16, 1.88, 0, 0, 0, m.stone);
-    addBox(group, 1.38, 0.78, 1.25, 0, 0.16, -0.08, m.plaster);
-    // 木の柱・格子
-    addBox(group, 0.12, 0.78, 0.12, -0.68, 0.16, 0.54, m.darkWood);
-    addBox(group, 0.12, 0.78, 0.12, 0.68, 0.16, 0.54, m.darkWood);
-    addBox(group, 0.12, 0.78, 0.12, -0.68, 0.16, -0.68, m.darkWood);
-    addBox(group, 0.12, 0.78, 0.12, 0.68, 0.16, -0.68, m.darkWood);
-    addBox(group, 0.44, 0.55, 0.08, -0.22, 0.16, 0.56, m.vermilion);
-    addBox(group, 0.34, 0.28, 0.08, 0.32, 0.42, 0.56, m.lanternGlow, false, false);
-    addCurvedRoof(group, 1.98, 1.82, 0.92, 2, m.roofTile, m.roofTrim);
-    // 庭の竹accent
-    addBox(group, 0.09, 0.7, 0.09, 0.78, 0.16, 0.74, m.bamboo);
+    c.addBox(1.88, 0.16, 1.88, 0, 0, 0, m.stone, false, true);
+    c.addBox(1.38, 0.78, 1.25, 0, 0.16, -0.08, m.plaster);
+    c.addBox(0.12, 0.78, 0.12, -0.68, 0.16, 0.54, m.darkWood);
+    c.addBox(0.12, 0.78, 0.12, 0.68, 0.16, 0.54, m.darkWood);
+    c.addBox(0.12, 0.78, 0.12, -0.68, 0.16, -0.68, m.darkWood);
+    c.addBox(0.12, 0.78, 0.12, 0.68, 0.16, -0.68, m.darkWood);
+    c.addBox(0.44, 0.55, 0.08, -0.22, 0.16, 0.56, m.vermilion);
+    c.addBox(0.34, 0.28, 0.08, 0.32, 0.42, 0.56, m.lanternGlow, false, false);
+    addCurvedRoof(c, 1.98, 1.82, 0.92, 2, m.roofTile, m.roofTrim);
+    c.addBox(0.09, 0.7, 0.09, 0.78, 0.16, 0.74, m.bamboo);
   } else if (type === 'warehouse') {
-    // === 倉庫 3×3 : 重厚な土蔵・白壁・黒扉・石基礎 ===
-    addBox(group, 2.86, 0.28, 2.86, 0, 0, 0, m.stone);
-    addBox(group, 2.1, 1.32, 1.95, 0, 0.28, -0.1, m.plaster);
-    // 下部の腰壁（石造風）
-    addBox(group, 2.16, 0.45, 2.02, 0, 0.28, -0.1, m.stoneDark);
-    // 朱色と黒の重厚な両開き扉
-    addBox(group, 0.78, 0.85, 0.12, 0, 0.28, 0.9, m.armorDark);
-    addBox(group, 0.08, 0.85, 0.15, 0, 0.28, 0.9, m.gold);
-    addBox(group, 0.14, 1.32, 0.14, -1.04, 0.28, 0.86, m.darkWood);
-    addBox(group, 0.14, 1.32, 0.14, 1.04, 0.28, 0.86, m.darkWood);
-    addCurvedRoof(group, 2.75, 2.6, 1.56, 3, m.roofTile, m.roofTrim, accentMat);
-    // 荷車・米俵
-    addBox(group, 0.34, 0.26, 0.46, -0.95, 0.28, 1.12, m.straw);
-    addBox(group, 0.42, 0.28, 0.42, 0.95, 0.28, 1.12, m.timber);
+    c.addBox(2.86, 0.28, 2.86, 0, 0, 0, m.stone, false, true);
+    c.addBox(2.1, 1.32, 1.95, 0, 0.28, -0.1, m.plaster);
+    c.addBox(2.16, 0.45, 2.02, 0, 0.28, -0.1, m.stoneDark);
+    c.addBox(0.78, 0.85, 0.12, 0, 0.28, 0.9, m.armorDark);
+    c.addBox(0.08, 0.85, 0.15, 0, 0.28, 0.9, m.gold);
+    c.addBox(0.14, 1.32, 0.14, -1.04, 0.28, 0.86, m.darkWood);
+    c.addBox(0.14, 1.32, 0.14, 1.04, 0.28, 0.86, m.darkWood);
+    addCurvedRoof(c, 2.75, 2.6, 1.56, 3, m.roofTile, m.roofTrim, accentMat);
+    c.addBox(0.34, 0.26, 0.46, -0.95, 0.28, 1.12, m.straw);
+    c.addBox(0.42, 0.28, 0.42, 0.95, 0.28, 1.12, m.timber);
   } else if (type === 'road') {
-    addBox(group, 0.96, 0.08, 0.96, 0, 0, 0, m.gravel, false, true);
+    c.addBox(0.96, 0.08, 0.96, 0, 0, 0, m.gravel, false, true);
   } else if (type === 'bridge') {
-    addBox(group, 0.96, 0.12, 0.96, 0, 0.08, 0, m.timber, false, true);
-    addBox(group, 0.96, 0.24, 0.1, 0, 0.12, -0.44, m.darkWood, false, true);
-    addBox(group, 0.96, 0.24, 0.1, 0, 0.12, 0.44, m.darkWood, false, true);
+    c.addBox(0.96, 0.12, 0.96, 0, 0.08, 0, m.timber, false, true);
+    c.addBox(0.96, 0.24, 0.1, 0, 0.12, -0.44, m.darkWood, false, true);
+    c.addBox(0.96, 0.24, 0.1, 0, 0.12, 0.44, m.darkWood, false, true);
   }
 
-  return { group };
+  c.buildInto(group);
+  return soldierSpots ? { group, soldierSpots } : { group };
 }
 
-/** 建設中の足場モデル（サイズ連動） */
+/** 建設中の足場モデル（サイズ連動・結合最適化） */
 export function buildScaffolding(size: number, m: SharedVoxelMaterials): THREE.Group {
   const g = new THREE.Group();
+  const c = new VoxelBoxCollector();
   const half = size * 0.5 - 0.18;
   const h = size >= 5 ? 2.1 : size >= 3 ? 1.45 : 1.1;
 
-  // 基礎の整地マット
-  addBox(g, size - 0.12, 0.1, size - 0.12, 0, 0, 0, m.dirt, false, true);
+  c.addBox(size - 0.12, 0.1, size - 0.12, 0, 0, 0, m.dirt, false, true);
 
-  // 四隅と中間の竹・木足場柱
-  const step = size >= 5 ? half : half;
   const pts = [
-    [-step, -step],
-    [step, -step],
-    [step, step],
-    [-step, step],
-    [0, -step],
-    [0, step],
-    [-step, 0],
-    [step, 0],
+    [-half, -half],
+    [half, -half],
+    [half, half],
+    [-half, half],
+    [0, -half],
+    [0, half],
+    [-half, 0],
+    [half, 0],
   ];
   for (const [px, pz] of pts) {
-    addBox(g, 0.1, h, 0.1, px, 0.1, pz, m.bamboo);
+    c.addBox(0.1, h, 0.1, px, 0.1, pz, m.bamboo);
   }
-  // 横木・足場板
   for (const ly of [0.55, h * 0.82]) {
-    addBox(g, size - 0.24, 0.08, 0.14, 0, ly, -half, m.timber);
-    addBox(g, size - 0.24, 0.08, 0.14, 0, ly, half, m.timber);
-    addBox(g, 0.14, 0.08, size - 0.24, -half, ly, 0, m.timber);
-    addBox(g, 0.14, 0.08, size - 0.24, half, ly, 0, m.timber);
+    c.addBox(size - 0.24, 0.08, 0.14, 0, ly, -half, m.timber);
+    c.addBox(size - 0.24, 0.08, 0.14, 0, ly, half, m.timber);
+    c.addBox(0.14, 0.08, size - 0.24, -half, ly, 0, m.timber);
+    c.addBox(0.14, 0.08, size - 0.24, half, ly, 0, m.timber);
   }
-  // 中央に積み上げ途中の建材
-  addBox(g, size * 0.45, 0.35, size * 0.45, 0, 0.1, 0, m.stone, true, true);
-  addBox(g, size * 0.32, 0.28, size * 0.32, -0.15, 0.45, 0.1, m.timber, true, true);
+  c.addBox(size * 0.45, 0.35, size * 0.45, 0, 0.1, 0, m.stone, true, true);
+  c.addBox(size * 0.32, 0.28, size * 0.32, -0.15, 0.45, 0.1, m.timber, true, true);
+
+  c.buildInto(g);
   return g;
 }

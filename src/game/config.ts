@@ -1,6 +1,6 @@
 /**
- * 「戦い」仕様書5 — 中央設定ファイル
- * バージョン・マップ・時間・経路・道/橋・資源・建物・職業・武器・兵・敵国・カメラの数値はすべてここで調整できます。
+ * 「戦い」仕様書8 — 中央設定ファイル
+ * バージョン・マップ・時間・経路・道/橋・資源・建物・職業・武器・兵・敵国・AI・カメラの数値はすべてここで調整できます。
  */
 
 export type BiomeType = 'water' | 'swamp' | 'plains' | 'forest' | 'mountain' | 'snow';
@@ -123,7 +123,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.07',
+  version: '0.08',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -374,7 +374,7 @@ export const GAME_CONFIG = {
   },
 
   ai: {
-    model: 'gemini-3.5-flash-lite',
+    model: 'gemini-helium',
     planIntervalDays: 3, // ゲーム内3日ごとに全敵国まとめて計画更新
     eventCooldownMs: 60_000, // 臨時呼び出しは現実1分以上あける
     historyMaxEntries: 50, // 直近50件の呼び出し履歴を保持・保存

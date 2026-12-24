@@ -171,7 +171,7 @@ export function createTerrainVisuals(
   });
   const horizonWater = new THREE.Mesh(horizonWaterGeo, horizonWaterMat);
   horizonWater.position.set(0, GAME_CONFIG.map.seaLevel - 0.12, 0);
-  horizonWater.receiveShadow = true;
+  horizonWater.receiveShadow = false;
   root.add(horizonWater);
 
   const decorGroup = new THREE.Group();
@@ -203,7 +203,7 @@ export function createTerrainVisuals(
   });
   const roadMesh = new THREE.Mesh(new THREE.BufferGeometry(), roadMat);
   roadMesh.receiveShadow = true;
-  roadMesh.castShadow = true;
+  roadMesh.castShadow = false;
   roadMesh.renderOrder = 1;
   roadGroup.add(roadMesh);
 
@@ -380,10 +380,10 @@ export function createTerrainVisuals(
       const mTrunk = new THREE.InstancedMesh(pineTrunkGeo, trunkMat, pines.length);
       const mLeaf1 = new THREE.InstancedMesh(pineLeaf1Geo, pineLeafMat, pines.length);
       const mLeaf2 = new THREE.InstancedMesh(pineLeaf2Geo, pineLeafMat, pines.length);
-      mTrunk.castShadow = true;
+      mTrunk.castShadow = false;
       mLeaf1.castShadow = true;
       mLeaf1.receiveShadow = true;
-      mLeaf2.castShadow = true;
+      mLeaf2.castShadow = false;
       for (let i = 0; i < pines.length; i++) {
         const it = pines[i];
         const t = map.tiles[it.tz * size + it.tx];
@@ -421,7 +421,7 @@ export function createTerrainVisuals(
     if (bamboos.length > 0) {
       const mStem = new THREE.InstancedMesh(bambooGeo, bambooMat, bamboos.length);
       const mTop = new THREE.InstancedMesh(bambooTopGeo, bambooMat, bamboos.length);
-      mStem.castShadow = true;
+      mStem.castShadow = false;
       mTop.castShadow = true;
       for (let i = 0; i < bamboos.length; i++) {
         const it = bamboos[i];
@@ -447,7 +447,7 @@ export function createTerrainVisuals(
 
     if (rocks.length > 0) {
       const mRock = new THREE.InstancedMesh(rockGeo, rockMat, rocks.length);
-      mRock.castShadow = true;
+      mRock.castShadow = false;
       mRock.receiveShadow = true;
       for (let i = 0; i < rocks.length; i++) {
         const it = rocks[i];
@@ -867,16 +867,15 @@ export function createTerrainVisuals(
     rebuildRoads();
   };
 
+  const borderBoxGeo = new THREE.BoxGeometry(1, 0.14, 0.24);
+
   const rebuildBorders = () => {
     while (borderGroup.children.length > 0) {
       const child = borderGroup.children[0] as THREE.Mesh;
-      if (child.geometry) child.geometry.dispose();
       if (child.material instanceof THREE.Material) child.material.dispose();
       borderGroup.remove(child);
     }
 
-    const thickness = 0.24;
-    const stripHeight = 0.14;
     const segsByNation = new Map<number, Array<{ x0: number; z0: number; x1: number; z1: number; y: number }>>();
 
     const pushSeg = (nId: number, x0: number, z0: number, x1: number, z1: number, y: number) => {
@@ -912,7 +911,6 @@ export function createTerrainVisuals(
       }
     }
 
-    const boxGeo = new THREE.BoxGeometry(1, stripHeight, thickness);
     segsByNation.forEach((segs, nId) => {
       const palette = GAME_CONFIG.nations.find((p) => p.id === nId) ?? GAME_CONFIG.nations[0];
       const mat = new THREE.MeshStandardMaterial({
@@ -924,7 +922,7 @@ export function createTerrainVisuals(
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
       });
-      const inst = new THREE.InstancedMesh(boxGeo, mat, segs.length);
+      const inst = new THREE.InstancedMesh(borderBoxGeo, mat, segs.length);
       for (let i = 0; i < segs.length; i++) {
         const s = segs[i];
         const mx = (s.x0 + s.x1) * 0.5;
@@ -1229,9 +1227,9 @@ export function createTerrainVisuals(
       bambooMat.dispose();
       rockMat.dispose();
       reedMat.dispose();
+      borderBoxGeo.dispose();
       borderGroup.children.forEach((c) => {
         const mesh = c as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
         if (mesh.material instanceof THREE.Material) mesh.material.dispose();
       });
     },
