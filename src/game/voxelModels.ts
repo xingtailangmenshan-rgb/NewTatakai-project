@@ -513,43 +513,120 @@ export function buildVoxelBuilding(
     c.addBox(0.96, 0.12, 0.96, 0, 0.08, 0, m.timber, false, true);
     c.addBox(0.96, 0.24, 0.1, 0, 0.12, -0.44, m.darkWood, false, true);
     c.addBox(0.96, 0.24, 0.1, 0, 0.12, 0.44, m.darkWood, false, true);
+  } else if (type === 'wall') {
+    // 1×1 城壁（ベース形状。隣接接続は terrainMesh / engine 側のオートタイルで連結描画）
+    c.addBox(0.98, 0.38, 0.98, 0, 0, 0, m.stoneDark);
+    c.addBox(0.9, 1.05, 0.9, 0, 0.38, 0, m.stone);
+    c.addBox(0.96, 0.18, 0.96, 0, 1.43, 0, m.stoneDark);
+    c.addBox(0.28, 0.22, 0.28, -0.32, 1.61, -0.32, m.stone);
+    c.addBox(0.28, 0.22, 0.28, 0.32, 1.61, -0.32, m.stone);
+    c.addBox(0.28, 0.22, 0.28, -0.32, 1.61, 0.32, m.stone);
+    c.addBox(0.28, 0.22, 0.28, 0.32, 1.61, 0.32, m.stone);
+  } else if (type === 'gate_small') {
+    // 1×1 小城門（左右の石柱＋上部の梁＋開閉可能な門扉）
+    c.addBox(0.26, 1.65, 0.94, -0.37, 0, 0, m.stoneDark);
+    c.addBox(0.26, 1.65, 0.94, 0.37, 0, 0, m.stoneDark);
+    c.addBox(0.98, 0.36, 0.98, 0, 1.65, 0, m.stone);
+    c.addBox(1.12, 0.16, 1.12, 0, 2.01, 0, m.roofTile);
+    c.addBox(0.56, 0.12, 0.12, 0, 2.17, 0, accentMat);
+    // 開閉する門扉をグループに保持
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(-0.24, 0, 0);
+    const doorMesh = new THREE.Mesh(new THREE.BoxGeometry(0.48, 1.38, 0.12), m.darkWood);
+    doorMesh.position.set(0.24, 0.69, 0);
+    doorMesh.castShadow = true;
+    doorMesh.receiveShadow = true;
+    doorPivot.add(doorMesh);
+    group.add(doorPivot);
+    group.userData.gateLeftPivot = doorPivot;
+  } else if (type === 'gate_large') {
+    // 2×1 大城門（両端の石塔＋渡り櫓屋根＋観音開き門扉）
+    c.addBox(0.42, 2.05, 0.98, -0.79, 0, 0, m.stoneDark);
+    c.addBox(0.42, 2.05, 0.98, 0.79, 0, 0, m.stoneDark);
+    c.addBox(2.0, 0.48, 1.0, 0, 2.05, 0, m.stone);
+    c.addBox(1.86, 0.56, 0.86, 0, 2.53, 0, m.plaster);
+    c.addBox(0.14, 0.56, 0.9, -0.55, 2.53, 0, m.vermilion);
+    c.addBox(0.14, 0.56, 0.9, 0.55, 2.53, 0, m.vermilion);
+    addCurvedRoof(c, 2.28, 1.38, 3.09, 2, m.roofTile, m.roofTrim, accentMat);
+
+    // 観音開き門扉
+    const leftPivot = new THREE.Group();
+    leftPivot.position.set(-0.58, 0, 0);
+    const leftLeaf = new THREE.Mesh(new THREE.BoxGeometry(0.58, 1.82, 0.14), m.darkWood);
+    leftLeaf.position.set(0.29, 0.91, 0);
+    leftLeaf.castShadow = true;
+    leftLeaf.receiveShadow = true;
+    const leftBar = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 0.18), m.gold);
+    leftBar.position.set(0.29, 0.92, 0);
+    leftPivot.add(leftLeaf, leftBar);
+
+    const rightPivot = new THREE.Group();
+    rightPivot.position.set(0.58, 0, 0);
+    const rightLeaf = new THREE.Mesh(new THREE.BoxGeometry(0.58, 1.82, 0.14), m.darkWood);
+    rightLeaf.position.set(-0.29, 0.91, 0);
+    rightLeaf.castShadow = true;
+    rightLeaf.receiveShadow = true;
+    const rightBar = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 0.18), m.gold);
+    rightBar.position.set(-0.29, 0.92, 0);
+    rightPivot.add(rightLeaf, rightBar);
+
+    group.add(leftPivot, rightPivot);
+    group.userData.gateLeftPivot = leftPivot;
+    group.userData.gateRightPivot = rightPivot;
   }
 
   c.buildInto(group);
   return soldierSpots ? { group, soldierSpots } : { group };
 }
 
-/** 建設中の足場モデル（サイズ連動・結合最適化） */
-export function buildScaffolding(size: number, m: SharedVoxelMaterials): THREE.Group {
+/** 建設中の足場モデル（サイズ・長方形連動・結合最適化） */
+export function buildScaffolding(size: number, m: SharedVoxelMaterials, sizeZOverride?: number): THREE.Group {
+  const sx = size;
+  const sz = sizeZOverride ?? size;
   const g = new THREE.Group();
   const c = new VoxelBoxCollector();
-  const half = size * 0.5 - 0.18;
-  const h = size >= 5 ? 2.1 : size >= 3 ? 1.45 : 1.1;
+  const hx = sx * 0.5 - 0.16;
+  const hz = sz * 0.5 - 0.16;
+  const maxS = Math.max(sx, sz);
+  const h = maxS >= 5 ? 2.1 : maxS >= 3 ? 1.45 : 1.1;
 
-  c.addBox(size - 0.12, 0.1, size - 0.12, 0, 0, 0, m.dirt, false, true);
+  c.addBox(Math.max(0.4, sx - 0.12), 0.1, Math.max(0.4, sz - 0.12), 0, 0, 0, m.dirt, false, true);
 
   const pts = [
-    [-half, -half],
-    [half, -half],
-    [half, half],
-    [-half, half],
-    [0, -half],
-    [0, half],
-    [-half, 0],
-    [half, 0],
+    [-hx, -hz],
+    [hx, -hz],
+    [hx, hz],
+    [-hx, hz],
   ];
+  if (sx >= 2) pts.push([0, -hz], [0, hz]);
+  if (sz >= 2) pts.push([-hx, 0], [hx, 0]);
   for (const [px, pz] of pts) {
     c.addBox(0.1, h, 0.1, px, 0.1, pz, m.bamboo);
   }
   for (const ly of [0.55, h * 0.82]) {
-    c.addBox(size - 0.24, 0.08, 0.14, 0, ly, -half, m.timber);
-    c.addBox(size - 0.24, 0.08, 0.14, 0, ly, half, m.timber);
-    c.addBox(0.14, 0.08, size - 0.24, -half, ly, 0, m.timber);
-    c.addBox(0.14, 0.08, size - 0.24, half, ly, 0, m.timber);
+    c.addBox(Math.max(0.4, sx - 0.24), 0.08, 0.14, 0, ly, -hz, m.timber);
+    c.addBox(Math.max(0.4, sx - 0.24), 0.08, 0.14, 0, ly, hz, m.timber);
+    c.addBox(0.14, 0.08, Math.max(0.4, sz - 0.24), -hx, ly, 0, m.timber);
+    c.addBox(0.14, 0.08, Math.max(0.4, sz - 0.24), hx, ly, 0, m.timber);
   }
-  c.addBox(size * 0.45, 0.35, size * 0.45, 0, 0.1, 0, m.stone, true, true);
-  c.addBox(size * 0.32, 0.28, size * 0.32, -0.15, 0.45, 0.1, m.timber, true, true);
+  c.addBox(sx * 0.45, 0.35, sz * 0.45, 0, 0.1, 0, m.stone, true, true);
+  c.addBox(sx * 0.32, 0.28, sz * 0.32, -0.1, 0.45, 0.08, m.timber, true, true);
 
   c.buildInto(g);
   return g;
+}
+
+/** 城門の開閉状態をアニメーション（フレーム呼び出し可） */
+export function updateGateDoorVisual(group: THREE.Group, isOpen: boolean, dt: number): void {
+  const left = group.userData.gateLeftPivot as THREE.Group | undefined;
+  const right = group.userData.gateRightPivot as THREE.Group | undefined;
+  const lerpK = Math.min(1, dt * 8);
+  if (left) {
+    const targetRot = isOpen ? Math.PI * 0.46 : 0;
+    left.rotation.y += (targetRot - left.rotation.y) * lerpK;
+  }
+  if (right) {
+    const targetRot = isOpen ? -Math.PI * 0.46 : 0;
+    right.rotation.y += (targetRot - right.rotation.y) * lerpK;
+  }
 }

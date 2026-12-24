@@ -1,6 +1,6 @@
-import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WeaponType, type CitizenStatus } from './config';
+import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
 import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
-import type { AiCallHistoryEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
+import type { AiCallHistoryEntry, EnemyActionLogEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
 /**
  * 仕様書5：IndexedDB セーブ／ロード基盤（手動3枠）
@@ -18,6 +18,7 @@ export interface SavedTileDelta {
   biome: BiomeType;
   surface: SurfaceType;
   isRiver: boolean;
+  waterKind?: WaterKind;
   slope: number;
   buildable: boolean;
   buildingId: string | null;
@@ -39,6 +40,9 @@ export interface SavedDecorState {
   removed: boolean;
   removedAtHours: number | null;
   removedByLumberId: string | null;
+  variant?: 'green' | 'sakura'; // 仕様書11：木の種類を生成時に確定・保存
+  remainingAmount?: number; // 仕様書11：岩1つの残り石量（初期30）
+  regrowAtHours?: number | null; // 仕様書11：木14日後／岩20日後
 }
 
 export interface SavedBuilding {
@@ -48,6 +52,8 @@ export interface SavedBuilding {
   originX: number;
   originZ: number;
   size: number;
+  sizeX?: number;
+  sizeZ?: number;
   rotation: number; // 0, 1, 2, 3 (×90°)
   baseHeight: number;
   hp: number;
@@ -61,6 +67,9 @@ export interface SavedBuilding {
   activeTreeId: number | null;
   activeTreeProgressHours: number;
   regrowthTimerHours: number;
+  paidCost?: Partial<ResourceAmount>;
+  wasFreeBuild?: boolean;
+  gateOpen?: boolean;
 }
 
 export interface SavedCitizen {
@@ -164,6 +173,8 @@ export interface SavedGameData {
   peaceProposals?: PeaceProposal[];
   squads?: SquadState[];
   chronicle?: WarChronicleEntry[];
+  enemyActionLogs?: EnemyActionLogEntry[];
+  enemyActionLogSeq?: number;
   camera: {
     targetX: number;
     targetY: number;

@@ -370,11 +370,12 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
           height[i] = 2.0;
         } else {
           const mt = (lt - 0.72) / 0.28;
-          let h = 2.0 + Math.pow(mt, 1.45) * (MAX_ELEVATION - 2.0);
-          if (h > 4.0) {
-            const altT = Math.min(1.0, (h - 4.0) / Math.max(1.0, MAX_ELEVATION - 4.0));
-            const gentleCrag = perlin2D(tsx, tsz, 24, seed + 701) * 2.0 - 1.0;
-            h = Math.max(3.5, Math.min(MAX_ELEVATION, h + gentleCrag * 0.65 * altT));
+          // 仕様書11：山はさらに緩やかに（中腹は広く緩やか、頂上のみ急峻）
+          let h = 2.0 + Math.pow(mt, 1.85) * (MAX_ELEVATION - 2.0);
+          if (h > 4.2) {
+            const altT = Math.min(1.0, (h - 4.2) / Math.max(1.0, MAX_ELEVATION - 4.2));
+            const gentleCrag = perlin2D(tsx, tsz, 28, seed + 701) * 2.0 - 1.0;
+            h = Math.max(3.5, Math.min(MAX_ELEVATION, h + gentleCrag * 0.48 * altT));
           }
           height[i] = snapHalf(h);
         }
@@ -495,7 +496,50 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       cz = bestZ;
     }
 
-    if (path.length >= cfg.riverMinLength) {
+    // 仕様書11：すべての川は高い所から低い所へ流れ、必ず海につながる
+    const lastPt = path[path.length - 1];
+    let reachesSea = Boolean(lastPt && (height[lastPt.z * MAP_SIZE + lastPt.x] <= 0.0 || isRiverMask[lastPt.z * MAP_SIZE + lastPt.x] === 1));
+    if (!reachesSea && lastPt && path.length >= 6) {
+      // 最寄りの海または既存川へ向かって下りながら接続
+      let sx = lastPt.x;
+      let sz = lastPt.z;
+      for (let ext = 0; ext < 90; ext++) {
+        let targetX = -1;
+        let targetZ = -1;
+        let bestDist = Infinity;
+        for (let z = 0; z < MAP_SIZE; z++) {
+          for (let x = 0; x < MAP_SIZE; x++) {
+            const idx = z * MAP_SIZE + x;
+            if (height[idx] <= 0.0 || isRiverMask[idx] === 1) {
+              const d = Math.abs(x - sx) + Math.abs(z - sz);
+              if (d < bestDist) {
+                bestDist = d;
+                targetX = x;
+                targetZ = z;
+              }
+            }
+          }
+        }
+        if (targetX < 0 || bestDist <= 1) {
+          reachesSea = targetX >= 0;
+          break;
+        }
+        if (Math.abs(targetX - sx) >= Math.abs(targetZ - sz)) {
+          sx += Math.sign(targetX - sx);
+        } else {
+          sz += Math.sign(targetZ - sz);
+        }
+        if (!inBounds(sx, sz, MAP_SIZE)) break;
+        path.push({ x: sx, z: sz });
+        const sIdx = sz * MAP_SIZE + sx;
+        if (height[sIdx] <= 0.0 || isRiverMask[sIdx] === 1) {
+          reachesSea = true;
+          break;
+        }
+      }
+    }
+
+    if (reachesSea && path.length >= cfg.riverMinLength) {
       rivers.push(path);
       const startH = Math.max(SEA_LEVEL + 0.5, height[path[0].z * MAP_SIZE + path[0].x]);
       let prevLevel = height[path[0].z * MAP_SIZE + path[0].x];
@@ -648,6 +692,38 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     }
   }
 
+  // 海だけの距離（oceanDist）をBFSで算出（砂浜バイオーム用：4〜8マス）
+  const oceanDist = new Uint16Array(total).fill(65535);
+  const odQueue = new Int32Array(total);
+  let odHead = 0;
+  let odTail = 0;
+  for (let i = 0; i < total; i++) {
+    if (isOceanMask[i] === 1) {
+      oceanDist[i] = 0;
+      odQueue[odTail++] = i;
+    }
+  }
+  while (odHead < odTail) {
+    const idx = odQueue[odHead++];
+    const cx = idx % MAP_SIZE;
+    const cz = (idx / MAP_SIZE) | 0;
+    const nd = oceanDist[idx] + 1;
+    const nbs = [
+      [cx + 1, cz],
+      [cx - 1, cz],
+      [cx, cz + 1],
+      [cx, cz - 1],
+    ];
+    for (const [nx, nz] of nbs) {
+      if (!inBounds(nx, nz, MAP_SIZE)) continue;
+      const nIdx = nz * MAP_SIZE + nx;
+      if (oceanDist[nIdx] > nd) {
+        oceanDist[nIdx] = nd;
+        odQueue[odTail++] = nIdx;
+      }
+    }
+  }
+
   // =====================================================================
   // STEP 3: バイオーム（地質・植生）の厳格な標高帯割り当て
   // =====================================================================
@@ -656,6 +732,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     water: 0,
     swamp: 0,
     plains: 0,
+    sand: 0,
     forest: 0,
     mountain: 0,
     snow: 0,
@@ -667,37 +744,49 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       const h = height[idx];
       const sl = slope[idx];
       const wd = waterDist[idx];
+      const od = oceanDist[idx];
       const m = moistField[idx];
       const p = plainsField[idx];
       const isRiver = isRiverMask[idx] === 1;
+      const isSea = isOceanMask[idx] === 1 && !isRiver;
 
       let biome: BiomeType;
       let surface: SurfaceType;
       let buildable = false;
 
-      if (h <= 0.0 || isRiver) {
+      if (isSea || isRiver || h <= 0.0) {
         biome = 'water';
         surface = 'water';
         buildable = false;
       } else if (h >= cfg.snowMinHeight) {
         biome = 'snow';
         surface = 'snow';
-        buildable = sl === 0;
+        buildable = false; // 頂上付近は急峻で建設不可
       } else if (h >= cfg.mountainMinHeight) {
         biome = 'mountain';
         surface = 'rock';
-        buildable = sl === 0;
+        // 仕様書11：中腹はぎりぎり置ける緩やかさ、頂上は急で置けない
+        buildable = h <= cfg.mountainMinHeight + 1.5 && sl <= 0.5;
       } else if (forcedSwamp[idx] === 1 || (h >= SEA_LEVEL && h <= cfg.swampMaxHeight && wd <= 4 && sl <= 0.5 && m > 0.56)) {
         biome = 'swamp';
         surface = 'swamp';
-        buildable = false; // このゲームの仕様：沼地は建設不可
+        buildable = false;
       } else if (h >= 0.5 && h <= 6.0 && m > 0.48 && p < 0.62) {
         biome = 'forest';
         surface = 'forest';
         buildable = sl === 0;
       } else {
-        biome = 'plains';
-        surface = 'plains';
+        // 仕様書11：海から4〜8マス以内の平地は砂のバイオーム
+        const sandRadius =
+          cfg.sandDistanceMin +
+          Math.floor(perlin2D(x * 1.4, z * 1.4, 18, seed + 887) * (cfg.sandDistanceMax - cfg.sandDistanceMin + 1));
+        if (od <= sandRadius && h <= 1.5) {
+          biome = 'sand';
+          surface = 'sand';
+        } else {
+          biome = 'plains';
+          surface = 'plains';
+        }
         buildable = sl === 0;
       }
 
@@ -713,6 +802,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         biome,
         surface,
         isRiver,
+        waterKind: isRiver ? 'river' : isSea || h <= 0.0 ? 'sea' : 'none',
         isFord: false, // 仕様書5：浅瀬の徒歩渡河を廃止
         moisture: m,
         buildingId: null,
@@ -724,14 +814,13 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     }
   }
 
-  // 海岸線の砂地（SAND）化 & 河川周辺の森林（FOREST）強制適用
+  // 河川周辺の森林（FOREST）適用
   for (let z = 0; z < MAP_SIZE; z++) {
     for (let x = 0; x < MAP_SIZE; x++) {
       const idx = z * MAP_SIZE + x;
       const t = tiles[idx];
       if (t.biome === 'water' || t.isRiver) continue;
 
-      let adjOcean = false;
       let adjRiver = false;
       for (const [dx, dz] of [
         [1, 0],
@@ -743,13 +832,10 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         const nz = z + dz;
         if (!inBounds(nx, nz, MAP_SIZE)) continue;
         const nIdx = nz * MAP_SIZE + nx;
-        if (isOceanMask[nIdx]) adjOcean = true;
         if (isRiverMask[nIdx]) adjRiver = true;
       }
 
-      if (adjOcean && t.height <= 1.0 && t.slope <= 0.5 && t.biome === 'plains') {
-        t.surface = 'sand';
-      } else if (adjRiver && t.biome === 'plains') {
+      if (adjRiver && t.biome === 'plains') {
         biomeCounts.plains--;
         t.biome = 'forest';
         t.surface = 'forest';
@@ -758,11 +844,12 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     }
   }
 
-  // 6種類すべてのバイオームが現れているか確認
+  // 全バイオーム確認
   const minRequired: Record<BiomeType, number> = {
     water: 100,
     swamp: 15,
-    plains: 500,
+    plains: 400,
+    sand: 15,
     forest: 250,
     mountain: 80,
     snow: 10,
@@ -840,6 +927,7 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
     water: 0,
     swamp: 0,
     plains: 0,
+    sand: 0,
     forest: 0,
     mountain: 0,
     snow: 0,
@@ -873,6 +961,9 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
       } else if (h <= 1.0 && x > 68 && z > 66) {
         biome = 'swamp';
         surface = 'swamp';
+      } else if (h <= 1.5 && Math.hypot(x - 86, z - 84) < 22) {
+        biome = 'sand';
+        surface = 'sand';
       } else if (m > 0.56) {
         biome = 'forest';
         surface = 'forest';
@@ -886,10 +977,11 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
         waterHeight: h <= 0 ? cfg.seaLevel : 0,
         riverFlow: 0,
         slope: 0,
-        buildable: biome !== 'water' && biome !== 'swamp',
+        buildable: biome !== 'water' && biome !== 'swamp' && biome !== 'snow',
         biome,
         surface,
         isRiver: false,
+        waterKind: h <= 0 ? 'sea' : 'none',
         isFord: false,
         moisture: m,
         buildingId: null,
@@ -913,6 +1005,7 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
       if (inBounds(rx, wz, MAP_SIZE)) {
         const t = tiles[wz * MAP_SIZE + rx];
         t.isRiver = true;
+        t.waterKind = 'river';
         t.isFord = false;
         t.biome = 'water';
         t.surface = 'water';

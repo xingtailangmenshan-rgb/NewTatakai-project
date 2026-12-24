@@ -3,12 +3,15 @@ import type {
   BiomeType,
   BuildingType,
   CitizenStatus,
+  EnemyActionKind,
   FormationType,
   HumanJob,
   ResourceAmount,
   ResourceKey,
   RoadKind,
+  RulePersonality,
   SurfaceType,
+  WaterKind,
   WeaponType,
 } from './config';
 import type {
@@ -36,6 +39,7 @@ export interface TileData {
   biome: BiomeType;
   surface: SurfaceType;
   isRiver: boolean;
+  waterKind?: WaterKind; // 仕様書11：海と川の判定を厳密に区別
   isFord: boolean; // 仕様書5：徒歩通行には使わない（互換保持のみ、常にfalse）
   moisture: number;
   buildingId: string | null;
@@ -62,6 +66,8 @@ export interface BuildingInstance {
   originX: number;
   originZ: number;
   size: number;
+  sizeX?: number; // rotation=0時の横幅（省略時はsize）
+  sizeZ?: number; // rotation=0時の奥行（省略時はsize）
   rotation: number; // 0, 1, 2, 3 (×90°、出入口の向き)
   baseHeight: number;
   hp: number;
@@ -74,7 +80,10 @@ export interface BuildingInstance {
   storedAmount: number;
   activeTreeId: number | null;
   activeTreeProgressHours: number;
-  regrowthTimerHours: number; // 伐採所の木の再生タイマー（2時間で1本）
+  regrowthTimerHours: number; // 伐採所の木の再生タイマー
+  paidCost?: Partial<ResourceAmount>; // 取り消し時の全額返金用
+  wasFreeBuild?: boolean; // 無料枠で建てたか（取り消し時に権利を戻す）
+  gateOpen?: boolean; // 城門の現在の開閉状態
   soldierSpots?: Array<{ x: number; y: number; z: number }>;
 }
 
@@ -115,6 +124,40 @@ export interface NationState {
   aiPlannedTargetNationId?: number | null;
   aiReason?: string;
   lastRallyDay?: number;
+  // 仕様書11：ルール方式の敵国・無料権利追跡
+  rulePersonality?: RulePersonality;
+  freeCapitalUsed?: boolean;
+  freeLumberUsed?: boolean;
+  lastDeployedDay?: number;
+  retreatCooldownUntilDay?: number;
+  lastBuildingDestroyedDay?: number;
+  defendingActive?: boolean;
+  seenEnemySoldiers?: Record<number, { count: number; day: number }>;
+}
+
+export interface EnemyActionLogEntry {
+  id: number;
+  inGameDateText: string;
+  dayIndex: number;
+  nationId: number;
+  nationName: string;
+  nationColor: string;
+  personality: RulePersonality;
+  action: EnemyActionKind;
+  reason: string;
+}
+
+export interface GroundTileInfoSnapshot {
+  tx: number;
+  tz: number;
+  biome: BiomeType;
+  biomeName: string;
+  elevation: number;
+  waterKind: WaterKind;
+  ownerNationId: number;
+  ownerName: string;
+  ownerColor: string;
+  buildable: boolean;
 }
 
 export interface ImmigrantQueueItem {
@@ -137,6 +180,8 @@ export interface PlacementValidation {
   originX: number;
   originZ: number;
   size: number;
+  sizeX?: number;
+  sizeZ?: number;
   baseHeight: number;
   rotation: number;
 }
@@ -186,6 +231,8 @@ export interface CitizenSnapshot {
   status: CitizenStatus;
   hasHome: boolean;
   homeName: string | null;
+  spottedActive?: boolean;
+  spotterActive?: boolean;
   jobDetails: Array<{ label: string; value: string }>;
 }
 
@@ -304,6 +351,9 @@ export interface GameSnapshot {
   roadBatch: RoadBatchSummary | null;
   selectedCitizen: CitizenSnapshot | null;
   selectedBuilding: SelectedBuildingSnapshot | null;
+  selectedGround: GroundTileInfoSnapshot | null;
+  freeCapitalAvailable: boolean;
+  freeLumberAvailable: boolean;
   invasion: InvasionSnapshot;
   battle: BattleSnapshot | null;
   enemyCapitalsRemaining: number;
@@ -328,6 +378,7 @@ export interface GameSnapshot {
     resources: ResourceAmount;
     lastActionText: string;
     personality?: AiPersonality;
+    rulePersonality?: RulePersonality;
     commanderName?: string;
     commanderTrait?: CommanderTrait;
     aiStrategySummary?: string;
@@ -346,6 +397,7 @@ export interface GameSnapshot {
   peaceProposals: PeaceProposal[];
   squads: SquadState[];
   chronicle: WarChronicleEntry[];
+  enemyActionLogs: EnemyActionLogEntry[];
   floatingLabels: FloatingLabel[];
   statusToast: { message: string; kind: 'info' | 'success' | 'error'; id: number } | null;
   muted: boolean;

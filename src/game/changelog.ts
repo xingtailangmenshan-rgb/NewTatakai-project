@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: '0.16',
+    date: '指示書16',
+    title: 'バージョン0.16への更新・更新履歴の重複キー修正',
+    items: [
+      'バージョンを0.16に更新し、更新履歴（Changelog）で発生していた重複キーエラー（0.11）を解消',
+      'ルール方式の敵国・城壁＆城門・視界発見システム・建築メニュー刷新、および音声合成・効果音・環境音・BGMシステムの安定動作',
+    ],
+  },
+  {
     version: '0.15',
     date: '指示書15',
     title: '未対応だった効果音4種・ゲーム中BGM一覧統合の実装完了',

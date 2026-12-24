@@ -167,13 +167,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       </div>
 
       <div className="ui-panel pointer-events-auto relative z-10 flex w-full max-w-sm flex-col items-center">
-        {/* アイコンと題字 */}
+        {/* 題字（中央上のicon.pngは仕様書11により削除） */}
         <div className="mb-6 flex flex-col items-center text-center">
-          <img
-            src="/assets/aistudio/icon_961ddd8d.png"
-            alt="戦いアイコン"
-            className="mb-3 h-20 w-20 object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.65)] select-none"
-          />
           <h1
             className="font-display title-voxel-shadow select-none text-7xl font-black tracking-[0.22em] text-[#f7f1e3] sm:text-8xl"
             style={{ paddingLeft: '0.22em' }}

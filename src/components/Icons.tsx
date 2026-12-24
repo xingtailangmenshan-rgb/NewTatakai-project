@@ -166,5 +166,37 @@ export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }>
           <path d="M4 9.5h24M6 9.5v4M12 9.5v4M20 9.5v4M26 9.5v4" stroke="#6e4722" strokeWidth="1.8" strokeLinecap="round" />
         </svg>
       );
+    case 'wall':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="10" width="26" height="17" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.5" />
+          <path d="M3 15.5h26M3 21h26M11 10v5.5M21 10v5.5M7 15.5V21M16 15.5V21M25 15.5V21" stroke="#4f4d47" strokeWidth="1.3" />
+          <rect x="3" y="7" width="6" height="3.5" fill="#9a9890" stroke="#2e2d2a" strokeWidth="1.2" />
+          <rect x="13" y="7" width="6" height="3.5" fill="#9a9890" stroke="#2e2d2a" strokeWidth="1.2" />
+          <rect x="23" y="7" width="6" height="3.5" fill="#9a9890" stroke="#2e2d2a" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'gate_small':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="7" width="7" height="20" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.4" />
+          <rect x="22" y="7" width="7" height="20" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.4" />
+          <rect x="10" y="9" width="12" height="18" fill="#5c4026" stroke="#2b1c10" strokeWidth="1.4" />
+          <path d="M10 15h12M10 21h12M16 9v18" stroke="#3c2817" strokeWidth="1.2" />
+          <rect x="2" y="5" width="28" height="4" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+        </svg>
+      );
+    case 'gate_large':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="1.5" y="7" width="5.5" height="20" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.3" />
+          <rect x="25" y="7" width="5.5" height="20" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.3" />
+          <rect x="7" y="10" width="9" height="17" fill="#6b4829" stroke="#2b1c10" strokeWidth="1.3" />
+          <rect x="16" y="10" width="9" height="17" fill="#5c3d22" stroke="#2b1c10" strokeWidth="1.3" />
+          <circle cx="14.5" cy="18.5" r="1.2" fill="#eab308" />
+          <circle cx="17.5" cy="18.5" r="1.2" fill="#eab308" />
+          <rect x="1" y="5" width="30" height="4.5" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+        </svg>
+      );
   }
 };

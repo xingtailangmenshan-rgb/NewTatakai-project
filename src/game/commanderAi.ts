@@ -211,6 +211,7 @@ export interface WarState {
   nationB: number;
   startedAtHours: number;
   initiatorNationId: number;
+  startedByNationId?: number;
   lastUpdateHours: number;
   battlesCount: number;
   buildingsDestroyed: number;

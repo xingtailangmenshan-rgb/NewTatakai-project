@@ -39,6 +39,7 @@ const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
     water: new THREE.Color(0x3f849d),
     swamp: new THREE.Color(0x62774f),
     plains: new THREE.Color(0x90b35e),
+    sand: new THREE.Color(0xdcc994),
     forest: new THREE.Color(0x5b8a48),
     mountain: new THREE.Color(0x807f79),
     snow: new THREE.Color(0xeaf0f5),
@@ -47,6 +48,7 @@ const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
     water: new THREE.Color(0x337694),
     swamp: new THREE.Color(0x556b43),
     plains: new THREE.Color(0x7ca34b),
+    sand: new THREE.Color(0xe1cd93),
     forest: new THREE.Color(0x4a7b3b),
     mountain: new THREE.Color(0x7c7b75),
     snow: new THREE.Color(0xdfe6ed),
@@ -55,6 +57,7 @@ const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
     water: new THREE.Color(0x3b6e87),
     swamp: new THREE.Color(0x6d6c45),
     plains: new THREE.Color(0xafa056),
+    sand: new THREE.Color(0xd3bd8b),
     forest: new THREE.Color(0x8b6a3a),
     mountain: new THREE.Color(0x7f7972),
     snow: new THREE.Color(0xe6eaee),
@@ -63,6 +66,7 @@ const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
     water: new THREE.Color(0x3d677e),
     swamp: new THREE.Color(0x5b6457),
     plains: new THREE.Color(0x9da696),
+    sand: new THREE.Color(0xc8c0aa),
     forest: new THREE.Color(0x4c6855),
     mountain: new THREE.Color(0x8b9098),
     snow: new THREE.Color(0xf2f6fa),
@@ -92,7 +96,7 @@ export interface TerrainVisuals {
   rebuildTerrain: (season: string) => void;
   rebuildRoads: () => void;
   rebuildBorders: () => void;
-  clearDecorInRect: (originX: number, originZ: number, size: number) => void;
+  clearDecorInRect: (originX: number, originZ: number, spanX: number, spanZ?: number) => void;
   findNearestTree: (
     originX: number,
     originZ: number,
@@ -110,12 +114,16 @@ export interface TerrainVisuals {
   countTreesInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
   countRocksInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
   getDecorById: (id: number) => DecorInfo | null;
+  getRockRemaining: (id: number) => number;
+  mineRockById: (id: number, takeAmount: number, currentGameHours: number) => { taken: number; depleted: boolean };
   removeTreeById: (id: number, lumberId?: string | null, removedAtHours?: number) => boolean;
   regrowOneTreeForLumber: (lumberId: string) => boolean;
+  regrowExpiredDecor: (currentGameHours: number) => boolean;
   getTreeObstaclesNear: (wx: number, wz: number, radius: number) => Array<{ wx: number; wz: number }>;
   getDecorStateSnapshot: () => SavedDecorState[];
   restoreDecorState: (saved: SavedDecorState[]) => void;
   setGridVisible: (visible: boolean) => void;
+  animateWater: (timeSec: number) => void;
   setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
 }
@@ -249,11 +257,12 @@ export function createTerrainVisuals(
       if (t.biome === 'forest') {
         const count = rng() < 0.65 ? 1 : 2;
         for (let k = 0; k < count; k++) {
+          const kind = rng() < 0.62 ? 'pine' : 'bamboo';
           registerDecor({
             id: nextDecorId++,
             tx: x,
             tz: z,
-            kind: rng() < 0.62 ? 'pine' : 'bamboo',
+            kind,
             ox: (rng() - 0.5) * 0.52,
             oz: (rng() - 0.5) * 0.52,
             scale: 0.85 + rng() * 0.32,
@@ -262,10 +271,13 @@ export function createTerrainVisuals(
             removed: false,
             removedAtHours: null,
             removedByLumberId: null,
+            // 仕様書11：木の種類（桜・緑）を生成時に固定して保存
+            variant: kind === 'pine' && rng() < 1 / 13 ? 'sakura' : 'green',
           });
         }
         t.hasDecor = true;
       } else if (t.biome === 'mountain' && rng() < 0.44) {
+        // 仕様書11：石は山の岩肌の岩だけから得る（1つ30個）
         registerDecor({
           id: nextDecorId++,
           tx: x,
@@ -279,14 +291,16 @@ export function createTerrainVisuals(
           removed: false,
           removedAtHours: null,
           removedByLumberId: null,
+          remainingAmount: GAME_CONFIG.economy.rockYield,
         });
         t.hasDecor = true;
       } else if (t.biome === 'plains' && rng() < 0.032) {
+        const kind = rng() < 0.6 ? 'pine' : 'bamboo';
         registerDecor({
           id: nextDecorId++,
           tx: x,
           tz: z,
-          kind: rng() < 0.6 ? 'pine' : 'bamboo',
+          kind,
           ox: (rng() - 0.5) * 0.4,
           oz: (rng() - 0.5) * 0.4,
           scale: 0.8 + rng() * 0.25,
@@ -295,22 +309,7 @@ export function createTerrainVisuals(
           removed: false,
           removedAtHours: null,
           removedByLumberId: null,
-        });
-        t.hasDecor = true;
-      } else if (t.biome === 'plains' && rng() < 0.022) {
-        registerDecor({
-          id: nextDecorId++,
-          tx: x,
-          tz: z,
-          kind: 'rock',
-          ox: (rng() - 0.5) * 0.35,
-          oz: (rng() - 0.5) * 0.35,
-          scale: 0.72 + rng() * 0.4,
-          rot: rng() * Math.PI * 2,
-          tint: 0.88 + rng() * 0.2,
-          removed: false,
-          removedAtHours: null,
-          removedByLumberId: null,
+          variant: kind === 'pine' && rng() < 1 / 13 ? 'sakura' : 'green',
         });
         t.hasDecor = true;
       } else if (t.biome === 'swamp' && rng() < 0.28) {
@@ -396,9 +395,11 @@ export function createTerrainVisuals(
         mTrunk.setMatrixAt(i, _dummy.matrix);
         mLeaf1.setMatrixAt(i, _dummy.matrix);
         mLeaf2.setMatrixAt(i, _dummy.matrix);
-        if (season === '春' && i % 13 === 0) {
+        // 仕様書11：木を切っても桜と緑が入れ替わらないよう、生成時に固定した種類（variant / id）を使う
+        const isSakura = it.variant ? it.variant === 'sakura' : it.id % 13 === 0;
+        if (season === '春' && isSakura) {
           _color.setHex(0xeba6b8).multiplyScalar(it.tint);
-        } else if (season === '秋' && i % 4 === 0) {
+        } else if (season === '秋' && it.id % 4 === 0) {
           _color.setHex(0xc44c2e).multiplyScalar(it.tint);
         } else {
           _color.copy(leafBase).multiplyScalar(it.tint);
@@ -580,7 +581,7 @@ export function createTerrainVisuals(
         const edgeHex = isBridge ? 0x5c3e22 : 0x6f675b;
         const railHex = 0x4b311a;
 
-        // 橋脚（水域・河川底まで伸びる支柱）
+        // 橋脚（水域・河川底まで伸びる支柱）& 陸地との段差を階段状に連結
         if (isBridge) {
           const pierBottom = Math.min(0, t.height - 0.5);
           const pierH = Math.max(0.2, deckY - pierBottom);
@@ -588,6 +589,36 @@ export function createTerrainVisuals(
           pushBox(wx + 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
           pushBox(wx - 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
           pushBox(wx + 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
+
+          // 仕様書11：橋と地面・道の接続部分に高さ差があれば階段状に繋ぐ
+          const cardinalDirs: Array<[number, number]> = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ];
+          for (const [dx, dz] of cardinalDirs) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+            const nt = map.tiles[nz * size + nx];
+            if (nt.road === 'bridge' || nt.biome === 'water' || nt.isRiver) continue;
+            const landY = nt.road === 'road' ? nt.height + 0.04 : nt.height;
+            const diff = landY - deckY;
+            if (Math.abs(diff) > 0.08) {
+              const stepCount = Math.max(2, Math.min(5, Math.ceil(Math.abs(diff) / 0.16)));
+              for (let s = 0; s < stepCount; s++) {
+                const frac = (s + 0.5) / stepCount;
+                const sy = deckY + diff * frac;
+                const sx = wx + dx * (0.42 + frac * 0.22);
+                const sz = wz + dz * (0.42 + frac * 0.22);
+                const sw = dx !== 0 ? 0.2 : 0.78;
+                const sd = dz !== 0 ? 0.2 : 0.78;
+                const sh = Math.max(0.09, Math.abs(diff) / stepCount + 0.06);
+                pushBox(sx, Math.min(deckY, sy) - 0.04, sz, sw, sh + Math.max(0, sy - deckY) * 0.3, sd, 0x8d7250);
+              }
+            }
+          }
         }
 
         // 4つの角（各0.5×0.5）ごとに「隣の2辺」と「斜め1マス」を見て絵を決定
@@ -941,19 +972,21 @@ export function createTerrainVisuals(
     });
   };
 
-  const clearDecorInRect = (originX: number, originZ: number, rectSize: number) => {
+  const clearDecorInRect = (originX: number, originZ: number, spanX: number, spanZ?: number) => {
+    const sZ = spanZ ?? spanX;
     let changed = false;
     for (const d of decorItems) {
       if (
         !d.removed &&
         d.tx >= originX &&
-        d.tx < originX + rectSize &&
+        d.tx < originX + spanX &&
         d.tz >= originZ &&
-        d.tz < originZ + rectSize
+        d.tz < originZ + sZ
       ) {
         d.removed = true;
         d.removedAtHours = null;
         d.removedByLumberId = null;
+        d.regrowAtHours = null;
         changed = true;
       }
     }
@@ -1076,12 +1109,41 @@ export function createTerrainVisuals(
     };
   };
 
+  const getRockRemaining = (id: number): number => {
+    const d = decorById.get(id);
+    if (!d || d.removed || d.kind !== 'rock') return 0;
+    return d.remainingAmount ?? GAME_CONFIG.economy.rockYield;
+  };
+
+  const mineRockById = (
+    id: number,
+    takeAmount: number,
+    currentGameHours: number
+  ): { taken: number; depleted: boolean } => {
+    const d = decorById.get(id);
+    if (!d || d.removed || d.kind !== 'rock') return { taken: 0, depleted: true };
+    const rem = d.remainingAmount ?? GAME_CONFIG.economy.rockYield;
+    const taken = Math.max(0, Math.min(rem, takeAmount));
+    const nextRem = rem - taken;
+    d.remainingAmount = nextRem;
+    if (nextRem <= 0) {
+      d.removed = true;
+      d.removedAtHours = currentGameHours;
+      d.regrowAtHours = currentGameHours + GAME_CONFIG.economy.rockRegrowthHours;
+      rebuildDecor(lastSeason);
+      return { taken, depleted: true };
+    }
+    return { taken, depleted: false };
+  };
+
   const removeTreeById = (id: number, lumberId: string | null = null, removedAtHours = 0): boolean => {
     const d = decorById.get(id);
     if (!d || d.removed || (d.kind !== 'pine' && d.kind !== 'bamboo')) return false;
     d.removed = true;
     d.removedByLumberId = lumberId;
     d.removedAtHours = removedAtHours;
+    // 仕様書11：切った木は14日後に再生
+    d.regrowAtHours = removedAtHours + GAME_CONFIG.economy.treeRegrowthHours;
     rebuildDecor(lastSeason);
     return true;
   };
@@ -1090,7 +1152,6 @@ export function createTerrainVisuals(
     let oldest: SavedDecorState | null = null;
     for (const d of decorItems) {
       if (d.removed && d.removedByLumberId === lumberId && (d.kind === 'pine' || d.kind === 'bamboo')) {
-        // 建物が上に建てられていないかチェック
         const t = map.tiles[d.tz * size + d.tx];
         if (t.buildingId !== null) continue;
         if (!oldest || (d.removedAtHours ?? 0) < (oldest.removedAtHours ?? 0)) {
@@ -1102,8 +1163,31 @@ export function createTerrainVisuals(
     oldest.removed = false;
     oldest.removedAtHours = null;
     oldest.removedByLumberId = null;
+    oldest.regrowAtHours = null;
     rebuildDecor(lastSeason);
     return true;
+  };
+
+  const regrowExpiredDecor = (currentGameHours: number): boolean => {
+    let changed = false;
+    for (const d of decorItems) {
+      if (!d.removed || d.regrowAtHours === null || d.regrowAtHours === undefined) continue;
+      if (currentGameHours < d.regrowAtHours) continue;
+      const t = map.tiles[d.tz * size + d.tx];
+      if (t.buildingId !== null) continue;
+      d.removed = false;
+      d.removedAtHours = null;
+      d.removedByLumberId = null;
+      d.regrowAtHours = null;
+      if (d.kind === 'rock') {
+        d.remainingAmount = GAME_CONFIG.economy.rockYield;
+      }
+      changed = true;
+    }
+    if (changed) {
+      rebuildDecor(lastSeason);
+    }
+    return changed;
   };
 
   const getTreeObstaclesNear = (
@@ -1177,6 +1261,13 @@ export function createTerrainVisuals(
     reedMat.emissiveIntensity = weight * 0.85;
   };
 
+  const animateWater = (timeSec: number) => {
+    // 仕様書11：タイトル画面等で生きている水面に見えるよう微細な波の揺らぎを加える
+    waterMesh.position.y = Math.sin(timeSec * 1.15) * 0.025;
+    horizonWater.position.y = GAME_CONFIG.map.seaLevel - 0.12 + Math.sin(timeSec * 0.9 + 0.7) * 0.02;
+    waterMat.opacity = 0.7 + Math.sin(timeSec * 1.4) * 0.04;
+  };
+
   rebuildTerrain(initialSeason);
 
   return {
@@ -1196,12 +1287,16 @@ export function createTerrainVisuals(
     countTreesInRadius,
     countRocksInRadius,
     getDecorById,
+    getRockRemaining,
+    mineRockById,
     removeTreeById,
     regrowOneTreeForLumber,
+    regrowExpiredDecor,
     getTreeObstaclesNear,
     getDecorStateSnapshot,
     restoreDecorState,
     setGridVisible,
+    animateWater,
     setAtmosphereTint,
     dispose: () => {
       terrainMesh.geometry.dispose();

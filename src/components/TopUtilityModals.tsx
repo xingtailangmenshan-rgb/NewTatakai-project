@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import type { SavedGameData } from '../game/saveDb';
-import type { AiCallHistoryEntry, LastAiCallStatus } from '../game/types';
+import type { AiCallHistoryEntry, EnemyActionLogEntry, LastAiCallStatus } from '../game/types';
 import { AiHistoryModal } from './AiHistoryModal';
 import { HelpModal } from './HelpModal';
 import { SaveLoadModal } from './SaveLoadModal';
@@ -48,9 +48,11 @@ interface TopUtilityControlsProps {
   onExportSave?: () => SavedGameData | null;
   onImportSave?: (data: SavedGameData) => void;
   aiCallHistory?: AiCallHistoryEntry[];
+  enemyActionLogs?: EnemyActionLogEntry[];
   lastAiCallStatus?: LastAiCallStatus | null;
   aiCallInFlight?: boolean;
   nationColorMap?: Record<number, string>;
+  onOverlayOpenChange?: (open: boolean) => void;
 }
 
 const SPEED_OPTIONS = [
@@ -75,12 +77,18 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
   onExportSave,
   onImportSave,
   aiCallHistory = [],
+  enemyActionLogs = [],
   lastAiCallStatus = null,
   aiCallInFlight = false,
   nationColorMap = {},
+  onOverlayOpenChange,
 }) => {
   const [openModal, setOpenModal] = useState<UtilityModalKind>(null);
   const [copiedSeed, setCopiedSeed] = useState(false);
+
+  useEffect(() => {
+    onOverlayOpenChange?.(openModal !== null);
+  }, [openModal, onOverlayOpenChange]);
 
   useEffect(() => {
     if (
@@ -221,6 +229,7 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
       {openModal === 'aiHistory' && (
         <AiHistoryModal
           history={aiCallHistory}
+          enemyActionLogs={enemyActionLogs}
           lastStatus={lastAiCallStatus}
           inFlight={aiCallInFlight}
           nationColorMap={nationColorMap}
@@ -377,30 +386,10 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                   >
                     <span className="flex items-center gap-2">
                       <Bot className="h-4 w-4 text-[#d4af6a]" />
-                      <span>呼び出し履歴</span>
+                      <span>敵の行動記録（調査用）</span>
                     </span>
-                    <span
-                      className={`text-[10px] ${
-                        aiCallInFlight
-                          ? 'text-[#f5cb5c]'
-                          : lastAiCallStatus?.status === 'success'
-                            ? 'text-[#8be388]'
-                            : lastAiCallStatus?.status === 'partial'
-                              ? 'text-[#f7cc6f]'
-                              : lastAiCallStatus?.status === 'failed'
-                                ? 'text-[#f5978e]'
-                                : 'text-[#a89f8e]'
-                      }`}
-                    >
-                      {aiCallInFlight
-                        ? '更新中…'
-                        : lastAiCallStatus?.status === 'success'
-                          ? `成功 (${aiCallHistory.length})`
-                          : lastAiCallStatus?.status === 'partial'
-                            ? `一部無効 (${aiCallHistory.length})`
-                            : lastAiCallStatus?.status === 'failed'
-                              ? `失敗 (${aiCallHistory.length})`
-                              : `${aiCallHistory.length}件`}
+                    <span className="text-[10px] text-[#a89f8e] tabular-nums">
+                      {enemyActionLogs.length}件
                     </span>
                   </button>
                 )}

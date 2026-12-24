@@ -22,6 +22,7 @@ import {
 import {
   GAME_CONFIG,
   type AssignableJob,
+  type BuildingCategory,
   type BuildingType,
   type CitizenStatus,
   type FormationType,
@@ -40,7 +41,7 @@ import {
 } from '../game/commanderAi';
 import { gameAudio } from '../game/audio';
 import type { SavedGameData } from '../game/saveDb';
-import type { CitizenSnapshot, GameSnapshot } from '../game/types';
+import type { CitizenSnapshot, GameSnapshot, GroundTileInfoSnapshot } from '../game/types';
 import { BuildingInfoPanel } from './BuildingInfoPanel';
 import {
   BuildingGlyph,
@@ -110,6 +111,9 @@ interface GameHUDProps {
   onResetCamera: () => void;
   onCloseCitizen: () => void;
   onCloseBuilding: () => void;
+  onCloseGround: () => void;
+  onSetOverlayPaused: (paused: boolean) => void;
+  onRuleProposePeace: (enemyNationId: number) => void;
   onReturnTitle: () => void;
   onExportSave: () => SavedGameData | null;
   onImportSave: (data: SavedGameData) => void;
@@ -273,6 +277,14 @@ const CitizenStatusPanel: React.FC<{
                 {citizen.status}
               </dd>
             </div>
+            {(citizen.spottedActive || citizen.spotterActive) && (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="shrink-0 text-[#a89f8e]">視認</dt>
+                <dd className="font-bold text-white">
+                  {citizen.spottedActive ? '発見されている' : '敵を発見中'}
+                </dd>
+              </div>
+            )}
           </dl>
         </div>
 
@@ -290,6 +302,64 @@ const CitizenStatusPanel: React.FC<{
           </dl>
         </div>
       </div>
+    </aside>
+  );
+};
+
+const GroundInfoPanel: React.FC<{
+  ground: GroundTileInfoSnapshot;
+  onClose: () => void;
+}> = ({ ground, onClose }) => {
+  const waterText =
+    ground.waterKind === 'sea' ? '海' : ground.waterKind === 'river' ? '川' : null;
+  return (
+    <aside className="ui-panel pointer-events-auto fixed top-16 right-3 z-20 w-[236px] border border-[#594f40] bg-[#1c1a17]/95 text-[#f3efe6] shadow-[0_12px_28px_rgba(0,0,0,0.52)]">
+      <div className="flex items-center justify-between border-b border-[#342f26] px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <span
+            className="inline-block h-2.5 w-2.5 shrink-0"
+            style={{ backgroundColor: ground.ownerColor }}
+          />
+          <h3 className="text-xs font-bold tracking-wider text-[#f5e7c4]">地面情報</h3>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="閉じる"
+          className="flex h-6 w-6 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <dl className="flex flex-col gap-1.5 p-3 text-[11px]">
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">バイオーム</dt>
+          <dd className="font-bold text-[#f7f1e3]">
+            {ground.biomeName}
+            {waterText ? `（${waterText}）` : ''}
+          </dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">標高</dt>
+          <dd className="font-bold text-[#f7f1e3] tabular-nums">{ground.elevation.toFixed(1)}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">所有国</dt>
+          <dd className="flex items-center gap-1.5 font-bold text-[#f7f1e3]">
+            <span
+              className="inline-block h-2 w-2 shrink-0"
+              style={{ backgroundColor: ground.ownerColor }}
+            />
+            <span>{ground.ownerName}</span>
+          </dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">建築</dt>
+          <dd className={`font-bold ${ground.buildable ? 'text-[#8be388]' : 'text-[#f5978e]'}`}>
+            {ground.buildable ? '建築可能' : '建築不可'}
+          </dd>
+        </div>
+      </dl>
     </aside>
   );
 };
@@ -414,14 +484,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onResetCamera,
   onCloseCitizen,
   onCloseBuilding,
+  onCloseGround,
+  onSetOverlayPaused,
+  onRuleProposePeace,
   onReturnTitle,
   onExportSave,
   onImportSave,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
+  const [buildCategory, setBuildCategory] = useState<BuildingCategory>('civil');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [showNationDebug, setShowNationDebug] = useState(false);
   const [defeatLoadOpen, setDefeatLoadOpen] = useState(false);
+
+  useEffect(() => {
+    onSetOverlayPaused(defeatLoadOpen);
+  }, [defeatLoadOpen, onSetOverlayPaused]);
 
   // 仕様書9：部隊編成・外交フォーム状態
   const [newSquadSize, setNewSquadSize] = useState(3);
@@ -459,14 +537,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !snap.activeBuildType && !snap.invasion.planningMode && activeTab !== null) {
-        gameAudio.play('ui_cancel', 'GameHUD.tsx（Escapeタブ閉じる）');
-        setActiveTab(null);
+      if (e.key === 'Escape' && !snap.activeBuildType && !snap.invasion.planningMode) {
+        if (activeTab !== null) {
+          gameAudio.play('ui_cancel', 'GameHUD.tsx（Escapeタブ閉じる）');
+          setActiveTab(null);
+        } else if (snap.selectedGround) {
+          gameAudio.play('ui_cancel', 'GameHUD.tsx（Escape地面情報閉じる）');
+          onCloseGround();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeTab, snap.activeBuildType, snap.invasion.planningMode]);
+  }, [activeTab, snap.activeBuildType, snap.invasion.planningMode, snap.selectedGround, onCloseGround]);
 
   const toggleTab = (tab: Exclude<DockTab, null>) => {
     setActiveTab((prev) => {
@@ -690,9 +773,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onExportSave={onExportSave}
           onImportSave={onImportSave}
           aiCallHistory={snap.aiCallHistory}
+          enemyActionLogs={snap.enemyActionLogs}
           lastAiCallStatus={snap.lastAiCallStatus}
           aiCallInFlight={snap.aiCallInFlight}
           nationColorMap={Object.fromEntries(snap.nationReports.map((nr) => [nr.id, nr.borderColor]))}
+          onOverlayOpenChange={onSetOverlayPaused}
         />
       </header>
 
@@ -716,6 +801,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onInviteImmigrant={onInviteImmigrant}
           onClose={onCloseBuilding}
         />
+      )}
+      {!snap.selectedCitizen && !snap.selectedBuilding && snap.selectedGround && (
+        <GroundInfoPanel ground={snap.selectedGround} onClose={onCloseGround} />
       )}
 
       {/* === 上部中央通知（調査凡例・決戦バナー・侵略警告・建設バー・侵略選択バー・トースト） === */}
@@ -1105,57 +1193,138 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
 
-            {/* 1. 建築パネル（横スクロール・上アイコン／下名前・0.5秒長押し説明） */}
+            {/* 1. 建築パネル（仕様書11：5分類切替＋大きめカード横スクロール・無料／赤字資源の赤枠強調） */}
             {activeTab === 'build' && (
-              <div className="game-scroll flex flex-nowrap items-stretch gap-2 overflow-x-auto px-3 py-2.5">
-                {GAME_CONFIG.buildingOrder.map((bType) => {
-                  const cfg = GAME_CONFIG.buildings[bType];
-                  if (cfg.unique && snap.hasCapital) return null;
+              <div className="flex flex-col">
+                <div className="flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-[#342f26] bg-[#24211c] px-3 py-1.5">
+                  {GAME_CONFIG.buildingCategories.map((cat) => {
+                    const active = buildCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          gameAudio.play('ui_confirm', `GameHUD.tsx（建築分類:${cat.label}）`);
+                          setBuildCategory(cat.id);
+                        }}
+                        className={`shrink-0 cursor-pointer border px-3 py-1 text-xs font-bold transition-colors ${
+                          active
+                            ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                            : 'border-[#3a342b] bg-[#1a1815] text-[#c7beae] hover:border-[#8f7a53] hover:text-white'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="game-scroll flex flex-nowrap items-stretch gap-3 overflow-x-auto px-3 py-3">
+                  {(
+                    GAME_CONFIG.buildingCategories.find((c) => c.id === buildCategory)?.types ?? []
+                  ).map((bType) => {
+                    const cfg = GAME_CONFIG.buildings[bType];
+                    if (cfg.unique && snap.hasCapital) return null;
 
-                  const locked = Boolean(cfg.requiresCapital && !snap.hasCapital);
-                  const woodCost = cfg.cost.wood ?? 0;
-                  const canAfford = snap.resources.wood >= woodCost;
-                  const selected = snap.activeBuildType === bType;
-                  const inspected = inspectedBuildType === bType;
+                    const locked = Boolean(cfg.requiresCapital && !snap.hasCapital);
+                    const isFree =
+                      (bType === 'capital' && Boolean(snap.freeCapitalAvailable)) ||
+                      (bType === 'lumber' && Boolean(snap.freeLumberAvailable)) ||
+                      ((cfg.cost.wood ?? 0) === 0 && (cfg.cost.stone ?? 0) === 0 && (cfg.cost.gold ?? 0) === 0 && (cfg.cost.food ?? 0) === 0);
 
-                  return (
-                    <button
-                      key={bType}
-                      type="button"
-                      disabled={locked}
-                      onPointerDown={() => handleBuildPointerDown(bType)}
-                      onPointerUp={handleBuildPointerUpOrLeave}
-                      onPointerLeave={handleBuildPointerUpOrLeave}
-                      onPointerCancel={handleBuildPointerUpOrLeave}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setInspectedBuildType(bType);
-                      }}
-                      onClick={() => handleBuildClick(bType, locked)}
-                      className={`flex w-[86px] shrink-0 cursor-pointer select-none flex-col items-center justify-between gap-1.5 border px-2 py-2.5 text-center transition-colors ${
-                        selected || inspected
-                          ? 'border-[#eab308] bg-[#362f1f]'
-                          : 'border-[#383228] bg-[#26231e] hover:border-[#8f7a53] hover:bg-[#2f2b24]'
-                      } disabled:cursor-not-allowed disabled:opacity-40`}
-                    >
-                      <div className="flex h-11 w-11 items-center justify-center border border-[#3d372c] bg-[#191714]">
-                        <BuildingGlyph type={bType} className="h-8 w-8" />
-                      </div>
-                      <div className="w-full">
-                        <div className="truncate text-[11px] font-bold text-[#f7f1e3]">
-                          {cfg.shortName}
+                    const costWood = isFree ? 0 : (cfg.cost.wood ?? 0);
+                    const costStone = isFree ? 0 : (cfg.cost.stone ?? 0);
+                    const costGold = isFree ? 0 : (cfg.cost.gold ?? 0);
+                    const costFood = isFree ? 0 : (cfg.cost.food ?? 0);
+
+                    const canAfford =
+                      isFree ||
+                      (snap.resources.wood >= costWood &&
+                        snap.resources.stone >= costStone &&
+                        snap.resources.gold >= costGold &&
+                        snap.resources.food >= costFood);
+
+                    const producesDeficit =
+                      (bType === 'farm' && snap.dailyNet.food < 0) ||
+                      (bType === 'lumber' && snap.dailyNet.wood < 0) ||
+                      (bType === 'quarry' && snap.dailyNet.stone < 0);
+
+                    const highlightRed = !locked && (isFree || producesDeficit);
+                    const selected = snap.activeBuildType === bType;
+                    const inspected = inspectedBuildType === bType;
+
+                    return (
+                      <button
+                        key={bType}
+                        type="button"
+                        disabled={locked}
+                        onPointerDown={() => handleBuildPointerDown(bType)}
+                        onPointerUp={handleBuildPointerUpOrLeave}
+                        onPointerLeave={handleBuildPointerUpOrLeave}
+                        onPointerCancel={handleBuildPointerUpOrLeave}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setInspectedBuildType(bType);
+                        }}
+                        onClick={() => handleBuildClick(bType, locked)}
+                        className={`flex min-w-[144px] w-[148px] shrink-0 cursor-pointer select-none flex-col items-center justify-between gap-2 border-2 px-3 py-3 text-center transition-colors ${
+                          selected || inspected
+                            ? 'border-[#eab308] bg-[#362f1f]'
+                            : highlightRed
+                              ? 'border-[#ef4444] bg-[#2e1f1e] hover:bg-[#3b2523]'
+                              : 'border-[#383228] bg-[#26231e] hover:border-[#8f7a53] hover:bg-[#2f2b24]'
+                        } disabled:cursor-not-allowed disabled:opacity-40`}
+                      >
+                        <div className="flex h-14 w-14 items-center justify-center border border-[#3d372c] bg-[#191714]">
+                          <BuildingGlyph type={bType} className="h-10 w-10" />
                         </div>
-                        <div
-                          className={`mt-0.5 text-[10px] tabular-nums ${
-                            canAfford ? 'text-[#d8be90]' : 'text-[#f07c70]'
-                          }`}
-                        >
-                          木{woodCost}
+                        <div className="w-full">
+                          <div className="truncate text-sm font-bold text-[#f7f1e3]">
+                            {cfg.name}
+                          </div>
+                          {isFree ? (
+                            <div className="mt-1 text-xs font-bold text-[#fca5a5]">無料</div>
+                          ) : (
+                            <div
+                              className={`mt-1 flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold tabular-nums ${
+                                canAfford ? 'text-[#e8d2a6]' : 'text-[#f07c70]'
+                              }`}
+                            >
+                              {costWood > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <WoodIcon className="h-3.5 w-3.5" />
+                                  {costWood}
+                                </span>
+                              )}
+                              {costStone > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <StoneIcon className="h-3.5 w-3.5" />
+                                  {costStone}
+                                </span>
+                              )}
+                              {costGold > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <GoldIcon className="h-3.5 w-3.5" />
+                                  {costGold}
+                                </span>
+                              )}
+                              {costFood > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <RiceBaleIcon className="h-3.5 w-3.5" />
+                                  {costFood}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {producesDeficit && (
+                            <div className="mt-1 text-[10px] font-bold text-[#fca5a5]">
+                              収支赤字を補う
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    </button>
-                  );
-                })}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -1749,6 +1918,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                       className="cursor-pointer border border-[#5cc997] bg-[#1f5940] px-2 py-0.5 font-bold text-white"
                                     >
                                       送信
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onRuleProposePeace(enemy.id);
+                                        setPeaceTargetId(null);
+                                      }}
+                                      className="cursor-pointer border border-[#d4af6a] bg-[#362f1f] px-2 py-0.5 font-bold text-[#f5e7c4]"
+                                    >
+                                      条件講和
                                     </button>
                                   </div>
                                 )}

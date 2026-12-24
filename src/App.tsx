@@ -106,6 +106,9 @@ export default function App() {
           onResetCamera={() => engineRef.current?.resetCameraView()}
           onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
           onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
+          onCloseGround={() => engineRef.current?.clearSelectedGround()}
+          onSetOverlayPaused={(paused) => engineRef.current?.setOverlayPaused(paused)}
+          onRuleProposePeace={(enemyNationId) => engineRef.current?.proposePeaceToNation(enemyNationId)}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onExportSave={() => engineRef.current?.exportSaveData() ?? null}
           onImportSave={(data) => engineRef.current?.importSaveData(data)}

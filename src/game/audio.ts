@@ -796,11 +796,12 @@ class GameAudioEngine {
 
     // ズームによる風ブーストをなめらかに戻す
     this.zoomWindBoost = Math.max(0, this.zoomWindBoost - dtReal * 0.9);
-    const baseWind = spatialTargets.isPlaying ? 0.16 : 0.12;
-    this.targetAmbient.wind = Math.min(1, baseWind + this.zoomWindBoost);
-    this.targetAmbient.birds = spatialTargets.birds;
-    this.targetAmbient.river = spatialTargets.river;
-    this.targetAmbient.waves = spatialTargets.waves;
+    const isPlaying = spatialTargets.isPlaying;
+    const baseWind = isPlaying ? 0.16 : 0;
+    this.targetAmbient.wind = isPlaying ? Math.min(1, baseWind + this.zoomWindBoost) : 0;
+    this.targetAmbient.birds = isPlaying ? spatialTargets.birds : 0;
+    this.targetAmbient.river = isPlaying ? spatialTargets.river : 0;
+    this.targetAmbient.waves = isPlaying ? spatialTargets.waves : 0;
 
     // プレビュー中なら該当環境音を一時的に85%へ
     const previewActive = this.ambientPreviewId && nowMs < this.ambientPreviewUntilMs ? this.ambientPreviewId : null;

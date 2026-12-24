@@ -9,7 +9,7 @@ import type { HumanJob, WeaponType } from './config';
  *   ドローコールとマテリアル生成数を約80%以上削減しつつ、全関節モーション・外観を完全維持
  */
 
-export const HEAD_MAX_YAW_RAD = THREE.MathUtils.degToRad(80);
+export const HEAD_MAX_YAW_RAD = THREE.MathUtils.degToRad(60);
 
 export interface HumanJoints {
   body: THREE.Group;
