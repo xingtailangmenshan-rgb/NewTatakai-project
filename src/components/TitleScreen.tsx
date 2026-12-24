@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
-import { Compass, HelpCircle, History, Menu, Settings, Volume2, VolumeX, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Compass, HelpCircle, History, Menu, Settings, X } from 'lucide-react';
+import { gameAudio } from '../game/audio';
 import { GAME_CONFIG } from '../game/config';
 import type { SavedGameData } from '../game/saveDb';
 import { ChangelogModal } from './ChangelogModal';
 import { HelpModal } from './HelpModal';
 import { SaveLoadModal } from './SaveLoadModal';
+import { AudioSettingsSection, SoundStudioModal } from './SoundStudioModal';
 
 interface TitleScreenProps {
   muted: boolean;
@@ -35,17 +37,109 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [mode, setMode] = useState<'main' | 'seed'>('main');
   const [seedInput, setSeedInput] = useState('');
-  const [openModal, setOpenModal] = useState<'load' | 'menu' | 'settings' | 'help' | 'changelog' | null>(null);
+  const [openModal, setOpenModal] = useState<
+    'load' | 'menu' | 'settings' | 'help' | 'changelog' | 'soundStudio' | null
+  >(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [hasInteracted, setHasInteracted] = useState(false);
+
+  // タイトルBGM音量（BGM設定＋角笛ダッキング＋ミュート）を同期
+  useEffect(() => {
+    const syncVolume = () => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      audio.volume = gameAudio.getEffectiveBgmVolume();
+    };
+    syncVolume();
+    return gameAudio.subscribe(syncVolume);
+  }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.muted = muted;
+    audio.volume = gameAudio.getEffectiveBgmVolume();
+    if (muted) {
+      audio.pause();
+    } else if (hasInteracted) {
+      audio.play().catch(() => {});
+    }
+  }, [muted, hasInteracted]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const handleInteraction = () => {
+      gameAudio.unlock();
+      if (!hasInteracted) {
+        setHasInteracted(true);
+      }
+      if (!muted && audio.paused) {
+        audio.volume = gameAudio.getEffectiveBgmVolume();
+        audio.play().catch(() => {});
+      }
+    };
+
+    window.addEventListener('pointerdown', handleInteraction, { once: true });
+    window.addEventListener('keydown', handleInteraction, { once: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', handleInteraction);
+      window.removeEventListener('keydown', handleInteraction);
+      audio.pause();
+    };
+  }, [hasInteracted, muted]);
+
+  useEffect(() => {
+    if (!openModal && mode === 'main') return;
+    if (openModal === 'load' || openModal === 'help' || openModal === 'changelog' || openModal === 'soundStudio') {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (openModal) {
+          gameAudio.play('ui_cancel', 'TitleScreen(Escape)');
+          setOpenModal(null);
+        } else if (mode === 'seed') {
+          gameAudio.play('ui_cancel', 'TitleScreen(Escape)');
+          setMode('main');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openModal, mode]);
 
   const handleSeedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = seedInput.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      gameAudio.play('ui_invalid', 'TitleScreen.handleSeedSubmit(空欄)');
+      return;
+    }
     onStartWithSeed(trimmed);
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-4">
+    <div
+      className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-center px-4"
+      onPointerDown={() => {
+        gameAudio.unlock();
+        if (!hasInteracted) setHasInteracted(true);
+      }}
+      onKeyDown={() => {
+        gameAudio.unlock();
+        if (!hasInteracted) setHasInteracted(true);
+      }}
+    >
+      <audio
+        ref={audioRef}
+        src="/assets/aistudio/bgm_title_536e5292.mp3"
+        loop
+        preload="auto"
+      />
       {/* 薄いグラデーションスクリムで文字の視認性を確保（背景の3D世界はそのまま見える） */}
       <div
         className="pointer-events-none absolute inset-0"
@@ -59,7 +153,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <div className="ui-panel pointer-events-auto fixed top-3 right-3 z-30">
         <button
           type="button"
-          onClick={() => setOpenModal('changelog')}
+          onClick={() => {
+            gameAudio.unlock();
+            gameAudio.play('ui_confirm', 'TitleScreen(更新履歴)');
+            setOpenModal('changelog');
+          }}
           title="更新履歴"
           aria-label="更新履歴"
           className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4134] bg-[#26231e]/95 text-[#f5cb5c] shadow-md transition-colors hover:border-[#d4af6a] hover:bg-[#362f1f] hover:text-[#fffaf0]"
@@ -69,8 +167,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       </div>
 
       <div className="ui-panel pointer-events-auto relative z-10 flex w-full max-w-sm flex-col items-center">
-        {/* 題字 */}
-        <div className="mb-8 flex flex-col items-center text-center">
+        {/* アイコンと題字 */}
+        <div className="mb-6 flex flex-col items-center text-center">
+          <img
+            src="/assets/aistudio/icon_961ddd8d.png"
+            alt="戦いアイコン"
+            className="mb-3 h-20 w-20 object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.65)] select-none"
+          />
           <h1
             className="font-display title-voxel-shadow select-none text-7xl font-black tracking-[0.22em] text-[#f7f1e3] sm:text-8xl"
             style={{ paddingLeft: '0.22em' }}
@@ -91,28 +194,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setOpenModal('load')}
+              onClick={() => {
+                gameAudio.unlock();
+                gameAudio.play('ui_confirm', 'TitleScreen(ロード)');
+                setOpenModal('load');
+              }}
               className="mc-btn h-12 w-full cursor-pointer text-base font-bold tracking-[0.14em] text-[#f3efe6]"
             >
               ロード
             </button>
             <button
               type="button"
-              onClick={() => setMode('seed')}
+              onClick={() => {
+                gameAudio.unlock();
+                gameAudio.play('ui_confirm', 'TitleScreen(シード値)');
+                setMode('seed');
+              }}
               className="mc-btn h-12 w-full cursor-pointer text-base font-bold tracking-[0.14em] text-[#f3efe6]"
             >
               シード値
             </button>
             <button
               type="button"
-              onClick={() => setOpenModal('menu')}
+              onClick={() => {
+                gameAudio.unlock();
+                gameAudio.play('ui_confirm', 'TitleScreen(メニュー)');
+                setOpenModal('menu');
+              }}
               className="mc-btn h-12 w-full cursor-pointer text-base font-bold tracking-[0.14em] text-[#f3efe6]"
             >
               メニュー
             </button>
             <button
               type="button"
-              onClick={() => setOpenModal('settings')}
+              onClick={() => {
+                gameAudio.unlock();
+                gameAudio.play('ui_confirm', 'TitleScreen(設定)');
+                setOpenModal('settings');
+              }}
               className="mc-btn h-12 w-full cursor-pointer text-base font-bold tracking-[0.14em] text-[#f3efe6]"
             >
               設定
@@ -145,7 +264,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setMode('main')}
+              onClick={() => {
+                gameAudio.play('ui_cancel', 'TitleScreen(シード値戻る)');
+                setMode('main');
+              }}
               className="mc-btn h-11 w-full cursor-pointer text-sm font-bold tracking-[0.12em] text-[#e6dfd1]"
             >
               戻る
@@ -163,23 +285,43 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {openModal === 'load' && (
         <SaveLoadModal
           mode="load"
-          onClose={() => setOpenModal(null)}
+          onClose={() => {
+            gameAudio.play('ui_cancel', 'TitleScreen(ロード閉じる)');
+            setOpenModal(null);
+          }}
           onImportSave={onImportSave}
         />
       )}
 
       {openModal === 'changelog' && (
-        <ChangelogModal onClose={() => setOpenModal(null)} />
+        <ChangelogModal
+          onClose={() => {
+            gameAudio.play('ui_cancel', 'TitleScreen(更新履歴閉じる)');
+            setOpenModal(null);
+          }}
+        />
       )}
 
       {openModal === 'help' && (
-        <HelpModal onClose={() => setOpenModal(null)} />
+        <HelpModal
+          onClose={() => {
+            gameAudio.play('ui_cancel', 'TitleScreen(ヘルプ閉じる)');
+            setOpenModal(null);
+          }}
+        />
+      )}
+
+      {openModal === 'soundStudio' && (
+        <SoundStudioModal onClose={() => setOpenModal('settings')} />
       )}
 
       {openModal === 'menu' && (
         <div
           className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/58 px-4"
-          onClick={() => setOpenModal(null)}
+          onClick={() => {
+            gameAudio.play('ui_cancel', 'TitleScreen(メニュー閉じる)');
+            setOpenModal(null);
+          }}
         >
           <div
             className="ui-panel w-full max-w-sm border border-[#594f40] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_18px_42px_rgba(0,0,0,0.72)]"
@@ -192,7 +334,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setOpenModal(null)}
+                onClick={() => {
+                  gameAudio.play('ui_cancel', 'TitleScreen(メニュー閉じる)');
+                  setOpenModal(null);
+                }}
                 aria-label="閉じる"
                 className="flex h-7 w-7 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
               >
@@ -202,7 +347,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="flex flex-col gap-2.5 p-4">
               <button
                 type="button"
-                onClick={() => setOpenModal('help')}
+                onClick={() => {
+                  gameAudio.play('ui_confirm', 'TitleScreen(ヘルプ)');
+                  setOpenModal('help');
+                }}
                 className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
               >
                 <HelpCircle className="h-4 w-4 text-[#d4af6a]" />
@@ -210,7 +358,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setOpenModal('changelog')}
+                onClick={() => {
+                  gameAudio.play('ui_confirm', 'TitleScreen(更新履歴)');
+                  setOpenModal('changelog');
+                }}
                 className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
               >
                 <History className="h-4 w-4 text-[#d4af6a]" />
@@ -239,7 +390,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setOpenModal(null)}
+                onClick={() => {
+                  gameAudio.play('ui_cancel', 'TitleScreen(メニュー閉じる)');
+                  setOpenModal(null);
+                }}
                 className="mc-btn mc-btn-primary h-10 w-full cursor-pointer text-xs font-bold text-[#fffaf0]"
               >
                 閉じる
@@ -252,10 +406,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {openModal === 'settings' && (
         <div
           className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/58 px-4"
-          onClick={() => setOpenModal(null)}
+          onClick={() => {
+            gameAudio.play('ui_cancel', 'TitleScreen(設定閉じる)');
+            setOpenModal(null);
+          }}
         >
           <div
-            className="ui-panel w-full max-w-sm border border-[#594f40] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_18px_42px_rgba(0,0,0,0.72)]"
+            className="ui-panel max-h-[90vh] w-full max-w-sm overflow-y-auto border border-[#594f40] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_18px_42px_rgba(0,0,0,0.72)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2.5">
@@ -265,7 +422,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setOpenModal(null)}
+                onClick={() => {
+                  gameAudio.play('ui_cancel', 'TitleScreen(設定閉じる)');
+                  setOpenModal(null);
+                }}
                 aria-label="閉じる"
                 className="flex h-7 w-7 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
               >
@@ -273,33 +433,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
             </div>
             <div className="flex flex-col gap-4 p-4">
-              <div className="flex items-center justify-between gap-3 border border-[#353027] bg-[#24211c] px-3 py-2.5">
-                <div>
-                  <div className="text-xs font-bold text-[#f7f1e3]">効果音</div>
-                  <div className="text-[11px] text-[#a79e8d]">操作音・完成音のオン／オフ</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onToggleMute}
-                  className={`flex h-9 min-w-[92px] cursor-pointer items-center justify-center gap-1.5 border px-3 text-xs font-bold transition-colors ${
-                    muted
-                      ? 'border-[#4a4236] bg-[#1a1815] text-[#a9a08f] hover:border-[#8f7a53]'
-                      : 'border-[#d4af6a] bg-[#362f1f] text-[#fffaf0]'
-                  }`}
-                >
-                  {muted ? (
-                    <>
-                      <VolumeX className="h-3.5 w-3.5" />
-                      <span>オフ</span>
-                    </>
-                  ) : (
-                    <>
-                      <Volume2 className="h-3.5 w-3.5" />
-                      <span>オン</span>
-                    </>
-                  )}
-                </button>
-              </div>
+              <AudioSettingsSection
+                muted={muted}
+                onToggleMute={onToggleMute}
+                onOpenStudio={() => setOpenModal('soundStudio')}
+              />
 
               <div className="border border-[#353027] bg-[#24211c] p-3">
                 <div className="text-xs font-bold text-[#f7f1e3]">時間の進み方</div>

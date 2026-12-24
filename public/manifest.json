@@ -1,0 +1,15 @@
+{
+  "name": "戦い",
+  "short_name": "戦い",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1c1a17",
+  "theme_color": "#26231e",
+  "icons": [
+    {
+      "src": "/assets/aistudio/icon_961ddd8d.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

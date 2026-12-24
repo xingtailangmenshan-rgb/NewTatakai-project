@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Megaphone, X } from 'lucide-react';
+import { gameAudio } from '../game/audio';
 import { GAME_CONFIG, type ResourceKey, type WeaponType } from '../game/config';
 import type { ImmigrantQueueItem, SelectedBuildingSnapshot, TrainingItem } from '../game/types';
 import { PopulationIcon, SoldierIcon } from './Icons';
@@ -82,7 +83,10 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
         </div>
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            gameAudio.play('ui_cancel', 'BuildingInfoPanel.tsx（建物パネル閉じる）');
+            onClose();
+          }}
           aria-label="建物情報を閉じる"
           className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
         >
@@ -273,7 +277,10 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                   <button
                     key={wt}
                     type="button"
-                    onClick={() => setSelectedWeapon(wt)}
+                    onClick={() => {
+                      gameAudio.play('ui_confirm', `BuildingInfoPanel.tsx（武器選択:${wt}）`);
+                      setSelectedWeapon(wt);
+                    }}
                     className={`cursor-pointer border py-1.5 text-center text-xs font-bold transition-colors ${
                       active
                         ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'

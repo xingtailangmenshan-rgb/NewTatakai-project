@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { FolderOpen, Save, Trash2, X } from 'lucide-react';
+import { gameAudio } from '../game/audio';
 import {
   deleteSaveSlot,
   listSaveSlotSummaries,
@@ -59,8 +60,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (confirmOverwriteSlot !== null) {
+          gameAudio.play('ui_cancel', 'SaveLoadModal(上書き確認Escape)');
           setConfirmOverwriteSlot(null);
         } else {
+          gameAudio.play('ui_cancel', 'SaveLoadModal(Escape)');
           onClose();
         }
       }
@@ -73,6 +76,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     if (!onExportSave) return;
     const data = onExportSave();
     if (!data) {
+      gameAudio.play('ui_invalid', 'SaveLoadModal(保存不可)');
       setFeedback({ text: '現在のゲーム状態を保存できません。', isError: true });
       return;
     }
@@ -82,9 +86,11 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     try {
       await saveGameToSlot(slotId, data);
       await refresh();
+      gameAudio.play('sys_save_load', `SaveLoadModal(セーブ完了:枠${slotId})`);
       setFeedback({ text: `スロット${slotId}に保存しました。`, isError: false });
       onNotify?.(`スロット${slotId}にセーブしました`, 'success');
     } catch {
+      gameAudio.play('ui_invalid', 'SaveLoadModal(セーブ失敗)');
       setFeedback({ text: '保存に失敗しました。ブラウザの保存領域を確認してください。', isError: true });
     } finally {
       setBusySlot(null);
@@ -94,6 +100,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
   const handleSaveClick = (slot: SaveSlotSummary) => {
     if (busySlot !== null) return;
     if (!slot.empty) {
+      gameAudio.play('ui_confirm', `SaveLoadModal(上書き確認:枠${slot.slotId})`);
       setConfirmOverwriteSlot(slot.slotId);
     } else {
       void executeSave(slot.slotId);
@@ -107,12 +114,14 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     try {
       const data = await loadGameFromSlot(slot.slotId);
       if (!data) {
+        gameAudio.play('ui_invalid', 'SaveLoadModal(データ未検出)');
         setFeedback({ text: 'セーブデータが見つかりませんでした。', isError: true });
         return;
       }
       onImportSave(data);
       onClose();
     } catch {
+      gameAudio.play('ui_invalid', 'SaveLoadModal(ロード失敗)');
       setFeedback({ text: 'データの読み込みに失敗しました。', isError: true });
     } finally {
       setBusySlot(null);
@@ -126,8 +135,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     try {
       await deleteSaveSlot(slotId);
       await refresh();
+      gameAudio.play('sys_save_load', `SaveLoadModal(削除完了:枠${slotId})`);
       setFeedback({ text: `スロット${slotId}を削除しました。`, isError: false });
     } catch {
+      gameAudio.play('ui_invalid', 'SaveLoadModal(削除失敗)');
       setFeedback({ text: '削除に失敗しました。', isError: true });
     } finally {
       setBusySlot(null);

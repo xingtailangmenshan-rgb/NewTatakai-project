@@ -38,6 +38,7 @@ import {
   SQUAD_ORDER_TYPES,
   type SquadOrderType,
 } from '../game/commanderAi';
+import { gameAudio } from '../game/audio';
 import type { SavedGameData } from '../game/saveDb';
 import type { CitizenSnapshot, GameSnapshot } from '../game/types';
 import { BuildingInfoPanel } from './BuildingInfoPanel';
@@ -207,7 +208,10 @@ const CitizenStatusPanel: React.FC<{
         </div>
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            gameAudio.play('ui_cancel', 'GameHUD.tsx（人物パネル閉じる）');
+            onClose();
+          }}
           aria-label="ステータスを閉じる"
           className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
         >
@@ -289,6 +293,90 @@ const CitizenStatusPanel: React.FC<{
     </aside>
   );
 };
+
+function GameBgmPlayer({ snap }: { snap: GameSnapshot }) {
+  const peaceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const warAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [hasInteracted, setHasInteracted] = useState(false);
+
+  const isAtWar = snap.wars.some((w) => w.nationA === 0 || w.nationB === 0);
+
+  useEffect(() => {
+    const syncVolume = () => {
+      const vol = gameAudio.getEffectiveBgmVolume();
+      if (peaceAudioRef.current) peaceAudioRef.current.volume = vol;
+      if (warAudioRef.current) warAudioRef.current.volume = vol;
+    };
+    syncVolume();
+    return gameAudio.subscribe(syncVolume);
+  }, []);
+
+  useEffect(() => {
+    const peaceAudio = peaceAudioRef.current;
+    const warAudio = warAudioRef.current;
+    if (!peaceAudio || !warAudio) return;
+
+    const vol = gameAudio.getEffectiveBgmVolume();
+    peaceAudio.muted = snap.muted;
+    warAudio.muted = snap.muted;
+    peaceAudio.volume = vol;
+    warAudio.volume = vol;
+
+    if (snap.muted || !hasInteracted) {
+      peaceAudio.pause();
+      warAudio.pause();
+      return;
+    }
+
+    if (isAtWar) {
+      peaceAudio.pause();
+      peaceAudio.currentTime = 0;
+      if (warAudio.paused) {
+        warAudio.play().catch(() => {});
+      }
+    } else {
+      warAudio.pause();
+      warAudio.currentTime = 0;
+      if (peaceAudio.paused) {
+        peaceAudio.play().catch(() => {});
+      }
+    }
+  }, [snap.muted, isAtWar, hasInteracted]);
+
+  useEffect(() => {
+    const handleInteraction = () => {
+      gameAudio.unlock();
+      if (!hasInteracted) setHasInteracted(true);
+    };
+
+    window.addEventListener('pointerdown', handleInteraction, { once: true });
+    window.addEventListener('keydown', handleInteraction, { once: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', handleInteraction);
+      window.removeEventListener('keydown', handleInteraction);
+      if (peaceAudioRef.current) peaceAudioRef.current.pause();
+      if (warAudioRef.current) warAudioRef.current.pause();
+    };
+  }, [hasInteracted]);
+
+  return (
+    <>
+      <audio
+        ref={peaceAudioRef}
+        src="/assets/aistudio/bgm_peace_a5bbff1e.mp3"
+        loop
+        preload="auto"
+      />
+      <audio
+        ref={warAudioRef}
+        src="/assets/aistudio/bgm_war_283414c6.mp3"
+        loop
+        preload="auto"
+      />
+    </>
+  );
+}
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   snap,
@@ -372,6 +460,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !snap.activeBuildType && !snap.invasion.planningMode && activeTab !== null) {
+        gameAudio.play('ui_cancel', 'GameHUD.tsx（Escapeタブ閉じる）');
         setActiveTab(null);
       }
     };
@@ -380,7 +469,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   }, [activeTab, snap.activeBuildType, snap.invasion.planningMode]);
 
   const toggleTab = (tab: Exclude<DockTab, null>) => {
-    setActiveTab((prev) => (prev === tab ? null : tab));
+    setActiveTab((prev) => {
+      const closing = prev === tab;
+      gameAudio.play(closing ? 'ui_cancel' : 'ui_confirm', `GameHUD.tsx（タブ:${tab}）`);
+      return closing ? null : tab;
+    });
   };
 
   const handleBuildPointerDown = (bType: BuildingType) => {
@@ -426,7 +519,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const inspectedCfg = inspectedBuildType ? GAME_CONFIG.buildings[inspectedBuildType] : null;
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between">
+    <div
+      className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between"
+      onPointerDown={() => gameAudio.unlock()}
+      onKeyDown={() => gameAudio.unlock()}
+    >
+      <GameBgmPlayer snap={snap} />
       {/* === 上部バー === */}
       <header className="pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 px-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]">
         <div className="flex min-w-0 items-center gap-3 overflow-x-auto">
@@ -954,7 +1052,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setInspectedBuildType(null)}
+                onClick={() => {
+                  gameAudio.play('ui_cancel', 'GameHUD.tsx（建物説明閉じる）');
+                  setInspectedBuildType(null);
+                }}
                 aria-label="説明を閉じる"
                 className="flex h-6 w-6 cursor-pointer items-center justify-center text-[#b4aa98] hover:text-white"
               >
@@ -993,7 +1094,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveTab(null)}
+                onClick={() => {
+                  gameAudio.play('ui_cancel', 'GameHUD.tsx（パネル閉じる）');
+                  setActiveTab(null);
+                }}
                 aria-label="閉じる"
                 className="flex h-7 w-7 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
               >
@@ -1556,9 +1660,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                         </span>
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            setPeaceTargetId(isProposingHere ? null : enemy.id)
-                                          }
+                                          onClick={() => {
+                                            gameAudio.play(
+                                              isProposingHere ? 'ui_cancel' : 'ui_confirm',
+                                              'GameHUD.tsx（講和提案）'
+                                            );
+                                            setPeaceTargetId(isProposingHere ? null : enemy.id);
+                                          }}
                                           className="cursor-pointer border border-[#4f9f7b] bg-[#193329] px-2 py-0.5 text-[10px] font-bold text-[#9de3c7] hover:bg-[#234739]"
                                         >
                                           講和提案
@@ -1674,7 +1782,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     </h3>
                     <button
                       type="button"
-                      onClick={() => setShowNationDebug((v) => !v)}
+                      onClick={() => {
+                        gameAudio.play('ui_confirm', 'GameHUD.tsx（デバッグ表示切替）');
+                        setShowNationDebug((v) => !v);
+                      }}
                       className={`flex cursor-pointer items-center gap-1 border px-2 py-0.5 text-[10px] font-bold transition-colors ${
                         showNationDebug
                           ? 'border-[#d4af6a] bg-[#362f1f] text-[#f5cb5c]'
@@ -2036,7 +2147,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="mt-7 flex w-full flex-col gap-2.5">
               <button
                 type="button"
-                onClick={() => setDefeatLoadOpen(true)}
+                onClick={() => {
+                  gameAudio.play('ui_confirm', 'GameHUD.tsx（敗北画面ロード開く）');
+                  setDefeatLoadOpen(true);
+                }}
                 className="mc-btn h-11 w-full cursor-pointer border border-[#d4af6a] bg-[#362f1f] text-sm font-bold tracking-[0.1em] text-[#fffaf0] hover:bg-[#463d28]"
               >
                 ロード
@@ -2056,7 +2170,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {defeatLoadOpen && (
         <SaveLoadModal
           mode="load"
-          onClose={() => setDefeatLoadOpen(false)}
+          onClose={() => {
+            gameAudio.play('ui_cancel', 'GameHUD.tsx（敗北画面ロード閉じる）');
+            setDefeatLoadOpen(false);
+          }}
           onImportSave={(data) => {
             setDefeatLoadOpen(false);
             onImportSave(data);

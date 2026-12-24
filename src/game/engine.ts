@@ -444,6 +444,10 @@ export class GameEngine {
   private elapsedSec = 0;
   private lastSnapshotEmit = 0;
   private snapshotDirty = true;
+  private ambientSampleTimer = 0;
+  private cachedAmbientSpatial = { birds: 0, river: 0, waves: 0 };
+  private lastBuildProgressSoundMs = 0;
+  private lastWorkerHarvestSoundMs = 0;
 
   // イベントハンドラ参照
   private boundResize: () => void;
@@ -607,10 +611,12 @@ export class GameEngine {
 
     this.touchManager = initTouchGestureManager(dom, {
       onTap: (clientX, clientY) => {
+        gameAudio.unlock();
         if (this.screen !== 'playing') return;
         this.handlePrimaryTap(clientX, clientY);
       },
       onPan: (dx, dy) => {
+        gameAudio.unlock();
         const h = this.container.clientHeight || window.innerHeight;
         const worldPerPx = this.frustumSize / h;
         const rightX = Math.cos(this.azimuth);
@@ -628,6 +634,8 @@ export class GameEngine {
         }
       },
       onZoom: (factor) => {
+        gameAudio.unlock();
+        gameAudio.notifyZoomActivity(Math.min(0.72, Math.max(0.28, Math.abs(factor - 1) * 18)));
         this.frustumDesired = THREE.MathUtils.clamp(
           this.frustumDesired * factor,
           GAME_CONFIG.camera.minFrustumSize,
@@ -649,7 +657,8 @@ export class GameEngine {
   // === 外部UI API ===
 
   public startNewGame(customSeed?: string): void {
-    gameAudio.playClick();
+    gameAudio.unlock();
+    gameAudio.play('ui_confirm', 'GameEngine.startNewGame');
     const seed =
       customSeed && customSeed.trim().length > 0 ? customSeed.trim() : randomSeedString();
     this.loadWorld(seed, 'playing');
@@ -664,7 +673,7 @@ export class GameEngine {
   }
 
   public returnToTitle(): void {
-    gameAudio.playClick();
+    gameAudio.play('ui_cancel', 'GameEngine.returnToTitle');
     this.activeBuildType = null;
     this.buildRotation = 0;
     this.lockedPlacement = null;
@@ -702,7 +711,7 @@ export class GameEngine {
     } else {
       this.clearInspectionOverlay();
     }
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.toggleInspectionOverlay');
     this.emitSnapshot(true);
   }
 
@@ -711,12 +720,12 @@ export class GameEngine {
     const clamped = Math.max(0, Math.min(GAME_CONFIG.time.speeds.length - 1, idx));
     if (clamped > 0 && !this.hasPlayerCapital()) {
       this.showToast('宮廷を置くまで時間は進められません。', 'info');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.setSpeedIndex(宮廷未建)');
       return;
     }
     this.speedIndex = clamped;
     if (clamped > 0) this.lastNonZeroSpeedIndex = clamped;
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.setSpeedIndex');
     this.emitSnapshot(true);
   }
 
@@ -724,6 +733,7 @@ export class GameEngine {
     if (this.screen !== 'playing' || this.victory) return;
     if (!this.hasPlayerCapital()) {
       this.showToast('宮廷を置くまで時間は停止しています。', 'info');
+      gameAudio.play('ui_invalid', 'GameEngine.togglePause(宮廷未建)');
       return;
     }
     if (this.speedIndex === 0) {
@@ -732,13 +742,14 @@ export class GameEngine {
       this.lastNonZeroSpeedIndex = this.speedIndex;
       this.speedIndex = 0;
     }
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.togglePause');
     this.emitSnapshot(true);
   }
 
-  public selectBuildType(type: BuildingType | null): void {
+  public selectBuildType(type: BuildingType | null, silent = false): void {
     if (this.screen !== 'playing' || this.victory) return;
     if (type === null) {
+      const hadBuild = this.activeBuildType !== null;
       this.activeBuildType = null;
       this.buildRotation = 0;
       this.lockedPlacement = null;
@@ -747,6 +758,9 @@ export class GameEngine {
       this.clearRoadBatch();
       this.clearPreview();
       this.terrainVisuals?.setGridVisible(false);
+      if (!silent && hadBuild) {
+        gameAudio.play('ui_cancel', 'GameEngine.selectBuildType(null)');
+      }
       this.emitSnapshot(true);
       return;
     }
@@ -754,10 +768,10 @@ export class GameEngine {
     if (cfg.unique && this.hasPlayerCapital()) return;
     if (cfg.requiresCapital && !this.hasPlayerCapital()) {
       this.showToast('先に首都（宮廷）を建設してください。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.selectBuildType(宮廷未建)');
       return;
     }
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.selectBuildType');
     this.invasionPlanningMode = false;
     this.selectedBuildingId = null;
     this.selectedCitizenId = null;
@@ -788,7 +802,7 @@ export class GameEngine {
       this.hoverPlacement = { ...this.hoverPlacement, rotation: this.buildRotation };
       this.updatePreviewVisual(this.hoverPlacement);
     }
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.rotateBuildPreview');
     this.emitSnapshot(true);
   }
 
@@ -802,7 +816,11 @@ export class GameEngine {
     if (!this.lockedPlacement) return;
     if (!this.lockedPlacement.valid) {
       this.showToast(this.lockedPlacement.reason ?? 'ここには建設できません。', 'error');
-      gameAudio.playError();
+      if (!this.canAfford(this.activeBuildType)) {
+        gameAudio.play('econ_insufficient', 'GameEngine.confirmLockedPlacement(資源不足)');
+      } else {
+        gameAudio.play('ui_invalid', 'GameEngine.confirmLockedPlacement(建設不可)');
+      }
       return;
     }
     this.placeBuilding(
@@ -841,7 +859,7 @@ export class GameEngine {
     this.lockedPlacement = val;
     this.hoverPlacement = val;
     this.updatePreviewVisual(val);
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.nudgeLockedPlacement');
     this.emitSnapshot(true);
   }
 
@@ -860,7 +878,7 @@ export class GameEngine {
           const totalMil = this.getPlayerRecruitCount() + this.getPlayerSoldiersCount();
           if (totalMil >= this.getMaxSoldiers()) {
             this.showToast('最大兵力に達しています（雑兵＋兵士）。兵舎を増設してください。', 'error');
-            gameAudio.playError();
+            gameAudio.play('ui_invalid', 'GameEngine.adjustJobCount(最大兵力到達)');
             return;
           }
         }
@@ -885,7 +903,7 @@ export class GameEngine {
       }
       if (remaining === delta) {
         this.showToast('割り振れる住民（無職）がいません。', 'error');
-        gameAudio.playError();
+        gameAudio.play('ui_invalid', 'GameEngine.adjustJobCount(無職不足)');
         return;
       }
     } else {
@@ -917,7 +935,7 @@ export class GameEngine {
     }
 
     this.syncCitizenHomesAndJobs();
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.adjustJobCount');
     this.emitSnapshot(true);
   }
 
@@ -927,20 +945,20 @@ export class GameEngine {
     const capBld = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital' && b.completed);
     if (!capBld) {
       this.showToast('完成した宮廷が必要です。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.inviteImmigrant(宮廷未建)');
       return;
     }
     const pop = this.getPlayerPopulationCount();
     const housingCap = this.getHousingCap();
     if (pop + this.immigrantQueue.length >= housingCap) {
       this.showToast('居住可能人口に空きがありません。民家を建ててください。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.inviteImmigrant(居住上限)');
       return;
     }
     const cost = GAME_CONFIG.economy.immigrantFoodCost;
     if (this.resources.food < cost) {
       this.showToast(`食糧が足りません（必要：${cost}）。`, 'error');
-      gameAudio.playError();
+      gameAudio.play('econ_insufficient', 'GameEngine.inviteImmigrant(食糧不足)');
       return;
     }
     this.resources.food -= cost;
@@ -949,7 +967,7 @@ export class GameEngine {
       remainingHours: GAME_CONFIG.economy.immigrantHours,
       totalHours: GAME_CONFIG.economy.immigrantHours,
     });
-    gameAudio.playPlace();
+    gameAudio.play('build_start', 'GameEngine.inviteImmigrant');
     this.showToast('移住者を招きました（1時間後に到着）。', 'info');
     this.emitSnapshot(true);
   }
@@ -967,19 +985,19 @@ export class GameEngine {
 
     if (!barrack) {
       this.showToast('完成した兵舎が必要です。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.queueSoldierTraining(兵舎未建)');
       return;
     }
     const foodCost = GAME_CONFIG.military.foodCost;
     if (this.resources.food < foodCost) {
       this.showToast(`食糧が足りません（必要：${foodCost}）。`, 'error');
-      gameAudio.playError();
+      gameAudio.play('econ_insufficient', 'GameEngine.queueSoldierTraining(食糧不足)');
       return;
     }
     const recruitCount = this.getPlayerRecruitCount();
     if (recruitCount <= this.trainingQueue.length) {
       this.showToast('訓練できる雑兵がいません。職業から「兵士」に割り振ってください。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.queueSoldierTraining(雑兵不足)');
       return;
     }
 
@@ -991,7 +1009,7 @@ export class GameEngine {
       remainingHours: GAME_CONFIG.military.trainHours,
       totalHours: GAME_CONFIG.military.trainHours,
     });
-    gameAudio.playPlace();
+    gameAudio.play('build_start', 'GameEngine.queueSoldierTraining');
     this.showToast(`${GAME_CONFIG.weapons[weapon].name}兵1名の訓練を開始しました。`, 'info');
     this.emitSnapshot(true);
   }
@@ -1008,7 +1026,7 @@ export class GameEngine {
     );
     if (soldiers.length === 0) {
       this.showToast('召集できる待機中の兵士がいません。', 'info');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.rallySoldiersAtBarracks(兵士なし)');
       return;
     }
     const door = this.getBuildingDoorWorld(barrack);
@@ -1043,7 +1061,7 @@ export class GameEngine {
         s.rig.root.position.set(door.wx, barrack.baseHeight, door.wz);
       }
     });
-    gameAudio.playComplete(false);
+    gameAudio.play('build_complete', 'GameEngine.rallySoldiersAtBarracks');
     this.showToast(`兵士${soldiers.length}名を召集しました（30分間整列）。`, 'success');
     this.emitSnapshot(true);
   }
@@ -1054,12 +1072,12 @@ export class GameEngine {
     if (this.screen !== 'playing' || this.victory) return;
     this.invasionPlanningMode = enabled;
     if (enabled) {
-      if (this.activeBuildType) this.selectBuildType(null);
+      if (this.activeBuildType) this.selectBuildType(null, true);
       this.selectedCitizenId = null;
       this.selectedBuildingId = null;
       this.showToast('敵の建物をクリックして侵略対象に追加してください。', 'info');
     }
-    gameAudio.playClick();
+    gameAudio.play(enabled ? 'ui_confirm' : 'ui_cancel', 'GameEngine.setInvasionPlanningMode');
     this.emitSnapshot(true);
   }
 
@@ -1069,7 +1087,7 @@ export class GameEngine {
     const idx = this.invasionTargetIds.indexOf(buildingId);
     if (idx >= 0) this.invasionTargetIds.splice(idx, 1);
     else this.invasionTargetIds.push(buildingId);
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.toggleInvasionTarget');
     this.emitSnapshot(true);
   }
 
@@ -1085,13 +1103,13 @@ export class GameEngine {
     }
     const [item] = this.invasionTargetIds.splice(fromIdx, 1);
     this.invasionTargetIds.splice(toIdx, 0, item);
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.reorderInvasionTargets');
     this.emitSnapshot(true);
   }
 
   public clearInvasionTargets(): void {
     this.invasionTargetIds = [];
-    gameAudio.playClick();
+    gameAudio.play('ui_cancel', 'GameEngine.clearInvasionTargets');
     this.emitSnapshot(true);
   }
 
@@ -1103,7 +1121,7 @@ export class GameEngine {
 
   public setAttackFormation(formation: FormationType): void {
     this.attackFormation = formation;
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.setAttackFormation');
     this.emitSnapshot(true);
   }
 
@@ -1113,7 +1131,7 @@ export class GameEngine {
       this.activeBattle.defenderFormation = formation;
       this.recomputeBattleSlots(this.activeBattle);
     }
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.setDefenseFormation');
     this.emitSnapshot(true);
   }
 
@@ -1121,7 +1139,7 @@ export class GameEngine {
     if (!this.activeBattle || this.activeBattle.phase !== 'forming') return;
     if (this.activeBattle.attackerNationId !== 0 && this.activeBattle.defenderNationId !== 0) return;
     this.activeBattle.phase = 'engaging';
-    gameAudio.playComplete(true);
+    gameAudio.play('mil_deploy', 'GameEngine.chargeBattle');
     this.showToast('全軍突撃！決戦が始まりました！', 'info');
     this.emitSnapshot(true);
   }
@@ -1133,7 +1151,7 @@ export class GameEngine {
     );
     if (this.invasionTargetIds.length === 0) {
       this.showToast('侵略対象の敵建物を1つ以上選んでください。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.launchInvasion(目標未選択)');
       return;
     }
     // 仕様書7：出陣できるのは訓練を終えた「兵士」だけ（雑兵は不可）
@@ -1142,14 +1160,14 @@ export class GameEngine {
     );
     if (idleSoldiers.length === 0) {
       this.showToast('出陣できる訓練済みの兵士がいません。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.launchInvasion(兵士不足)');
       return;
     }
     const firstTgt = this.buildings.find((b) => b.id === this.invasionTargetIds[0]);
     if (firstTgt && hasTrucePair(this.truces, 0, firstTgt.nationId, this.totalGameHours)) {
       const targetNation = this.nations.find((n) => n.id === firstTgt.nationId);
       this.showToast(`${targetNation?.name ?? '相手国'}とは停戦中のため攻撃できません。`, 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.launchInvasion(停戦中)');
       return;
     }
     if (firstTgt) {
@@ -1165,7 +1183,7 @@ export class GameEngine {
       );
       if (!routeCheck.reachable) {
         this.showToast('目標地点へ到達できません。橋を架けてください。', 'error');
-        gameAudio.playError();
+        gameAudio.play('ui_invalid', 'GameEngine.launchInvasion(到達不能)');
         return;
       }
     }
@@ -1184,7 +1202,7 @@ export class GameEngine {
     }
     this.invasionActive = true;
     this.invasionPlanningMode = false;
-    gameAudio.playComplete(true);
+    gameAudio.play('mil_deploy', 'GameEngine.launchInvasion');
     if (firstTgt) {
       const targetNation = this.nations.find((n) => n.id === firstTgt.nationId);
       // 仕様書9：開戦登録＋部隊Aへ侵攻命令（決戦は相手守備軍が経路に立っている時のみ自動発生）
@@ -1226,13 +1244,13 @@ export class GameEngine {
       }
     }
     this.invasionActive = false;
-    gameAudio.playClick();
+    gameAudio.play('ui_cancel', 'GameEngine.retreatInvasion');
     this.showToast('全軍に撤退を命じました。', 'info');
     this.emitSnapshot(true);
   }
 
   public toggleMute(): void {
-    gameAudio.muted = !gameAudio.muted;
+    gameAudio.setMuted(!gameAudio.muted);
     this.emitSnapshot(true);
   }
 
@@ -1254,7 +1272,7 @@ export class GameEngine {
 
   public setRealSecondsPerGameHour(seconds: number): void {
     this.realSecondsPerGameHour = Math.max(5, Math.min(120, seconds));
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.setRealSecondsPerGameHour');
     this.emitSnapshot(true);
   }
 
@@ -1263,7 +1281,7 @@ export class GameEngine {
     this.frustumDesired =
       this.screen === 'title' ? GAME_CONFIG.camera.titleFrustumSize : GAME_CONFIG.camera.initialFrustumSize;
     if (this.hasPlayerCapital()) this.focusPlayerCapital();
-    else gameAudio.playClick();
+    else gameAudio.play('ui_confirm', 'GameEngine.resetCameraView');
   }
 
   public focusPlayerCapital(): void {
@@ -1272,13 +1290,13 @@ export class GameEngine {
     const half = this.map.size / 2;
     this.camTargetDesired.x = cap.originX + cap.size / 2 - half;
     this.camTargetDesired.z = cap.originZ + cap.size / 2 - half;
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.focusPlayerCapital');
   }
 
   public focusWorldPos(wx: number, wz: number): void {
     this.camTargetDesired.x = wx;
     this.camTargetDesired.z = wz;
-    gameAudio.playClick();
+    gameAudio.play('ui_confirm', 'GameEngine.focusWorldPos');
   }
 
   // === セーブ／ロード エクスポート・インポート（仕様書5：IndexedDB） ===
@@ -1680,6 +1698,7 @@ export class GameEngine {
     this.frustumDesired = data.camera.frustumSize;
     this.updateCameraTransform(1);
     this.updateLighting();
+    gameAudio.play('sys_save_load', 'GameEngine.importSaveData（ロード完了）');
     this.showToast(`セーブデータを読み込みました（${data.year}年${data.month}月${data.day}日）。`, 'success');
     this.emitSnapshot(true);
   }
@@ -2035,14 +2054,14 @@ export class GameEngine {
     const validItems = Array.from(this.roadBatch.values()).filter((x) => x.valid);
     if (validItems.length === 0) {
       this.showToast('置けるマスがありません。', 'error');
-      gameAudio.playError();
+      gameAudio.play('ui_invalid', 'GameEngine.confirmRoadBatch(配置可能なし)');
       return;
     }
     const costPer = GAME_CONFIG.buildings[type].cost.wood ?? 1;
     const totalCost = validItems.length * costPer;
     if (this.resources.wood < totalCost) {
       this.showToast(`木が足りません（必要：${totalCost}）。`, 'error');
-      gameAudio.playError();
+      gameAudio.play('econ_insufficient', 'GameEngine.confirmRoadBatch(木不足)');
       return;
     }
     this.resources.wood -= totalCost;
@@ -2060,7 +2079,7 @@ export class GameEngine {
         this.clearCitizenRoute(c);
       }
     }
-    gameAudio.playPlace();
+    gameAudio.play('build_start', 'GameEngine.confirmRoadBatch');
     this.showToast(`${GAME_CONFIG.buildings[type].name}を${validItems.length}マス建設しました（木-${totalCost}）。`, 'success');
     this.emitSnapshot(true);
   }
@@ -2411,10 +2430,11 @@ export class GameEngine {
       this.lastAiPlayerSoldiersSnapshot = 0;
       this.recordWorldEvent('各国が宮廷を築き、初期配置が完了した');
       void this.requestAiStrategicPlan('定期更新', 'ゲーム開始時の初期方針を策定', 0);
-      gameAudio.playComplete(true);
+      gameAudio.play('build_complete', 'GameEngine.placeBuilding(capital)');
+      gameAudio.play('milestone_territory', 'GameEngine.placeBuilding(capital)');
       this.showToast('宮廷を築き、周辺4か国が現れました。時間が動き出します。', 'success');
     } else {
-      gameAudio.playPlace();
+      gameAudio.play('build_start', 'GameEngine.placeBuilding');
       this.showToast(`${cfg.name}の建設を開始しました。`, 'info');
       this.lockedPlacement = null;
       if (!this.canAfford(type)) {
@@ -4143,7 +4163,11 @@ export class GameEngine {
         this.invasionActive = false;
         this.invasionPlanningMode = false;
         this.clearActiveBattle();
-        gameAudio.playError();
+        const bc = this.getBuildingWorldCenter(b);
+        gameAudio.play('build_destroy', 'GameEngine.destroyBuilding(自国宮廷)', {
+          isOffscreen: this.isWorldPosOffscreen(bc.wx, bc.wz),
+        });
+        gameAudio.play('milestone_defeat', 'GameEngine.destroyBuilding(敗北)');
         this.showToast(`自国の宮廷が${atkNat?.name ?? '敵国'}に破壊されました… 敗北です。`, 'error');
         this.emitSnapshot(true);
         return;
@@ -4235,7 +4259,13 @@ export class GameEngine {
 
       this.terrainVisuals?.rebuildBorders();
       this.syncCitizenHomesAndJobs();
-      gameAudio.playComplete(true);
+      const capCenter = this.getBuildingWorldCenter(b);
+      gameAudio.play('build_destroy', 'GameEngine.destroyBuilding(敵宮廷)', {
+        isOffscreen: this.isWorldPosOffscreen(capCenter.wx, capCenter.wz),
+      });
+      if (attackerNationId === 0) {
+        gameAudio.play('milestone_territory', 'GameEngine.destroyBuilding(領土獲得)');
+      }
       this.showToast(
         `${defNat?.name ?? '他国'}が滅亡しました！領土・建物・住民は${atkNat?.name ?? '勝者'}に帰属します。`,
         'success'
@@ -4248,6 +4278,7 @@ export class GameEngine {
         this.speedIndex = 0;
         this.invasionActive = false;
         this.invasionPlanningMode = false;
+        gameAudio.play('milestone_victory', 'GameEngine.destroyBuilding(勝利)');
         this.emitSnapshot(true);
         return;
       }
@@ -4258,7 +4289,10 @@ export class GameEngine {
       );
       this.endWarsForDefeatedNation(defeatedNationId, atkNat?.name ?? '勝者', defNat?.name ?? '他国');
     } else {
-      gameAudio.playError();
+      const bc = this.getBuildingWorldCenter(b);
+      gameAudio.play('build_destroy', 'GameEngine.destroyBuilding', {
+        isOffscreen: this.isWorldPosOffscreen(bc.wx, bc.wz),
+      });
       const destroyedOwner = this.nations.find((n) => n.id === defeatedNationId);
       const bName = GAME_CONFIG.buildings[b.type].name;
       this.showToast(`${bName}が破壊されました。`, 'info');
@@ -4343,7 +4377,7 @@ export class GameEngine {
         this.invasionActive = false;
         this.invasionPlanningMode = false;
         this.invasionTargetIds = [];
-        gameAudio.playError();
+        gameAudio.play('ui_invalid', 'GameEngine.removeDeadSoldier(部隊全滅)');
         this.showToast('攻撃部隊が全滅し、侵略が終了しました。', 'error');
       }
     } else if (deadNationId !== 0 && wasDeployed) {
@@ -4389,6 +4423,16 @@ export class GameEngine {
     attacker.attackAnimTimer = 0.36;
 
     if (targetSoldier) {
+      gameAudio.play(
+        attacker.weaponType === 'bow' ? 'mil_bow' : 'mil_melee',
+        'GameEngine.performSoldierAttack',
+        {
+          isOffscreen: this.isWorldPosOffscreen(
+            attacker.rig.root.position.x,
+            attacker.rig.root.position.z
+          ),
+        }
+      );
       if (attacker.weaponType === 'bow') {
         this.spawnArrowFx(
           attacker.rig.root.position.x,
@@ -4410,6 +4454,16 @@ export class GameEngine {
       if (targetSoldier.hp <= 0) this.removeDeadSoldier(targetSoldier);
       this.snapshotDirty = true;
     } else if (targetBuilding) {
+      gameAudio.play(
+        attacker.weaponType === 'bow' ? 'mil_bow' : 'mil_melee',
+        'GameEngine.performSoldierAttack(建物攻撃)',
+        {
+          isOffscreen: this.isWorldPosOffscreen(
+            attacker.rig.root.position.x,
+            attacker.rig.root.position.z
+          ),
+        }
+      );
       const bc = this.getBuildingWorldCenter(targetBuilding);
       if (attacker.weaponType === 'bow') {
         this.spawnArrowFx(
@@ -4779,7 +4833,7 @@ export class GameEngine {
     });
 
     if (chosen.targetNation.id === 0) {
-      gameAudio.playError();
+      gameAudio.play('mil_raid_horn', 'GameEngine.tryAiLaunchInvasion(敵襲来)');
       this.showToast(
         `警告：${nation.name}（${nation.commanderName ?? '敵将'}）が自国へ${sendCount}名で開戦・侵攻しました！`,
         'error'
@@ -5034,7 +5088,7 @@ export class GameEngine {
       }
       if (anyInRange || aiAtkTrigger || aiDefTrigger || b.standoffHours >= GAME_CONFIG.military.battleStandoffMaxHours) {
         b.phase = 'engaging';
-        gameAudio.playComplete(true);
+        gameAudio.play('mil_deploy', 'GameEngine.stepActiveBattle(決戦開始)');
         this.showToast('両軍が開戦しました！', 'info');
         this.snapshotDirty = true;
       }
@@ -5475,12 +5529,13 @@ export class GameEngine {
       `${this.nationNameById(fromNationId)}が${this.nationNameById(toNationId)}へ講和を提案（停戦${clampedDays}日）`
     );
     if (toNationId === 0) {
-      gameAudio.playComplete(false);
+      gameAudio.play('ui_confirm', 'GameEngine.proposePeace(講和受信)');
       this.showToast(
         `${this.nationNameById(fromNationId)}から講和提案が届きました！（停戦${clampedDays}日）`,
         'info'
       );
     } else if (fromNationId === 0) {
+      gameAudio.play('ui_confirm', 'GameEngine.proposePeace(講和送信)');
       this.showToast(
         `${this.nationNameById(toNationId)}へ講和を提案しました（停戦${clampedDays}日）。`,
         'info'
@@ -5574,7 +5629,7 @@ export class GameEngine {
     const natB = this.nations.find((n) => n.id === b);
     if (natA) this.recordNationEvent(natA, `${this.nationNameById(b)}と講和（停戦${truceDays}日）`);
     if (natB) this.recordNationEvent(natB, `${this.nationNameById(a)}と講和（停戦${truceDays}日）`);
-    gameAudio.playComplete(true);
+    gameAudio.play('build_complete', 'GameEngine.acceptPeaceProposal');
     this.showToast(msg, 'success');
     this.snapshotDirty = true;
     return true;
@@ -5586,6 +5641,7 @@ export class GameEngine {
     const prop = this.peaceProposals[idx];
     this.peaceProposals.splice(idx, 1);
     const msg = `${this.nationNameById(prop.toNationId)}が${this.nationNameById(prop.fromNationId)}の講和提案を拒絶しました。`;
+    gameAudio.play('ui_cancel', 'GameEngine.rejectPeaceProposal');
     this.showToast(msg, 'info');
     this.queueWarUpdateEvent(msg);
     this.snapshotDirty = true;
@@ -5665,6 +5721,7 @@ export class GameEngine {
     const existingForPlayer = this.squads.filter((s) => s.nationId === 0);
     if (!existingForPlayer.some((s) => s.id === id) && existingForPlayer.length >= GAME_CONFIG.ai.squadMaxCount) {
       this.showToast(`部隊は最大${GAME_CONFIG.ai.squadMaxCount}部隊までです。`, 'error');
+      gameAudio.play('ui_invalid', 'GameEngine.createPlayerSquad(部隊上限)');
       return false;
     }
     const freeSoldiers = this.citizens.filter(
@@ -5672,6 +5729,7 @@ export class GameEngine {
     );
     if (freeSoldiers.length === 0) {
       this.showToast('編成できる訓練済みの兵士がいません。', 'error');
+      gameAudio.play('ui_invalid', 'GameEngine.createPlayerSquad(兵士なし)');
       return false;
     }
     const minReq = freeSoldiers.length < GAME_CONFIG.ai.squadMinSize ? freeSoldiers.length : GAME_CONFIG.ai.squadMinSize;
@@ -5689,17 +5747,20 @@ export class GameEngine {
       targetWx = oc.wx;
       targetWz = oc.wz;
     }
+    let isAttackOrder = false;
     if (targetNationId !== null && targetNationId !== 0) {
       const tNat = this.nations.find((n) => n.id === targetNationId && !n.defeated);
       const tCap = this.buildings.find((b) => b.nationId === targetNationId && b.type === 'capital');
       if (tNat && tCap) {
         if (hasTrucePair(this.truces, 0, targetNationId, this.totalGameHours) && order !== 'wait' && order !== 'defend') {
           this.showToast(`${tNat.name}とは停戦中のため攻撃命令は出せません。`, 'error');
+          gameAudio.play('ui_invalid', 'GameEngine.createPlayerSquad(停戦中)');
           return false;
         }
         if (['advance', 'plunder', 'raze', 'battle', 'siege', 'feint', 'pursue', 'counter'].includes(order)) {
           this.declareWar(0, targetNationId);
           this.invasionActive = true;
+          isAttackOrder = true;
         }
         const preferred =
           order === 'raze' || order === 'plunder'
@@ -5734,7 +5795,7 @@ export class GameEngine {
       formation,
       retreatAt,
     });
-    gameAudio.playClick();
+    gameAudio.play(isAttackOrder ? 'mil_deploy' : 'ui_confirm', 'GameEngine.createPlayerSquad');
     this.showToast(`部隊${id}（${picked.length}名）に「${SQUAD_ORDER_LABELS[order]}」を命じました。`, 'success');
     this.emitSnapshot(true);
     return true;
@@ -5756,6 +5817,7 @@ export class GameEngine {
     if (formation) sq.formation = formation;
     if (retreatAt !== undefined) sq.retreatAt = clampRetreatAt(retreatAt, sq.retreatAt);
 
+    let isAttackOrder = false;
     if (targetNationId !== null && targetNationId !== 0) {
       const tNat = this.nations.find((n) => n.id === targetNationId && !n.defeated);
       const tCap = this.buildings.find((b) => b.nationId === targetNationId && b.type === 'capital');
@@ -5763,10 +5825,12 @@ export class GameEngine {
         if (['advance', 'plunder', 'raze', 'battle', 'siege', 'feint', 'pursue', 'counter'].includes(order)) {
           if (hasTrucePair(this.truces, 0, targetNationId, this.totalGameHours)) {
             this.showToast(`${tNat.name}とは停戦中です。`, 'error');
+            gameAudio.play('ui_invalid', 'GameEngine.updatePlayerSquadOrder(停戦中)');
             return false;
           }
           this.declareWar(0, targetNationId);
           this.invasionActive = true;
+          isAttackOrder = true;
         }
         const preferred =
           order === 'raze' || order === 'plunder'
@@ -5801,7 +5865,7 @@ export class GameEngine {
       c.isDeployed = !['defend', 'wait', 'retreat'].includes(order);
       this.clearCitizenRoute(c);
     }
-    gameAudio.playClick();
+    gameAudio.play(isAttackOrder ? 'mil_deploy' : 'ui_confirm', 'GameEngine.updatePlayerSquadOrder');
     this.showToast(`部隊${sq.id}の命令を「${SQUAD_ORDER_LABELS[order]}」に更新しました。`, 'info');
     this.emitSnapshot(true);
     return true;
@@ -5821,6 +5885,7 @@ export class GameEngine {
       }
     }
     this.squads.splice(idx, 1);
+    gameAudio.play('ui_cancel', 'GameEngine.disbandPlayerSquad');
     this.showToast(`部隊${squadId}を解散しました。`, 'info');
     this.emitSnapshot(true);
   }
@@ -5829,11 +5894,12 @@ export class GameEngine {
     if (targetNationId === 0) return;
     if (hasTrucePair(this.truces, 0, targetNationId, this.totalGameHours)) {
       this.showToast('停戦期間中のため開戦できません。', 'error');
+      gameAudio.play('ui_invalid', 'GameEngine.declarePlayerWar(停戦中)');
       return;
     }
     const w = this.declareWar(0, targetNationId);
     if (w) {
-      gameAudio.playError();
+      gameAudio.play('mil_deploy', 'GameEngine.declarePlayerWar');
       this.showToast(`${this.nationNameById(targetNationId)}へ開戦を布告しました！`, 'info');
     }
     this.emitSnapshot(true);
@@ -5942,6 +6008,9 @@ export class GameEngine {
             seenSoldiers++;
             if (sq?.concealed && minD <= revealRadius) {
               sq.concealed = false;
+              gameAudio.play('mil_scout_ambush', 'GameEngine.updateNationIntel（伏兵発見）', {
+                isOffscreen: this.isWorldPosOffscreen(cx, cz),
+              });
               this.showToast(`${tgt.name}の伏兵が発見されました！`, 'info');
             }
           }
@@ -6018,15 +6087,24 @@ export class GameEngine {
       if (dist <= GAME_CONFIG.ai.intelVisionRadius * 0.9 || c.scoutTimerHours <= 0) {
         this.refreshIntelForPair(c.nationId, c.scoutTargetNationId, '偵察');
         // 偵察時は周囲の伏兵を発見する
+        let foundAmbush = false;
         for (const sq of this.squads) {
           if (sq.nationId === c.scoutTargetNationId && sq.concealed) {
             sq.concealed = false;
+            foundAmbush = true;
             this.addChronicle(
               '偵察',
               `${this.nationNameById(c.nationId)}の斥候が${this.nationNameById(sq.nationId)}の伏兵を発見！`,
               '#38bdf8'
             );
           }
+        }
+        if (foundAmbush || c.nationId === 0) {
+          gameAudio.play(
+            'mil_scout_ambush',
+            foundAmbush ? 'GameEngine.stepScouts（伏兵発見）' : 'GameEngine.stepScouts（偵察完了）',
+            { isOffscreen: this.isWorldPosOffscreen(c.rig.root.position.x, c.rig.root.position.z) }
+          );
         }
         const obs = this.nations.find((n) => n.id === c.nationId);
         if (obs) {
@@ -7091,6 +7169,9 @@ export class GameEngine {
       if (enemyInWeaponRange && sq.order === 'ambush') {
         sq.concealed = false;
         sq.order = 'intercept';
+        gameAudio.play('mil_scout_ambush', 'GameEngine.stepSquads（伏兵発動）', {
+          isOffscreen: this.isWorldPosOffscreen(cx, cz),
+        });
         continue;
       }
 
@@ -7865,6 +7946,7 @@ export class GameEngine {
     const caps = this.getStorageCaps();
 
     // 1. 建設進行 & 宮廷直接生産 & 伐採所の木の再生（2時間に1本）
+    let firstPlayerConstructing: BuildingInstance | null = null;
     for (const b of this.buildings) {
       if (b.nationId !== 0) continue;
       if (!b.completed) {
@@ -7897,9 +7979,11 @@ export class GameEngine {
             this.clearCitizenRoute(c);
           }
           this.syncCitizenHomesAndJobs();
-          gameAudio.playComplete(false);
+          gameAudio.play('build_complete', 'GameEngine.stepSimulation(建物完成)');
           this.showToast(`${GAME_CONFIG.buildings[b.type].name}が完成しました。`, 'success');
           this.snapshotDirty = true;
+        } else if (!firstPlayerConstructing) {
+          firstPlayerConstructing = b;
         }
         continue;
       }
@@ -7925,6 +8009,17 @@ export class GameEngine {
           b.regrowthTimerHours -= GAME_CONFIG.economy.treeRegrowthHours;
           this.terrainVisuals.regrowOneTreeForLumber(b.id);
         }
+      }
+    }
+
+    if (firstPlayerConstructing) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastBuildProgressSoundMs >= 1150) {
+        this.lastBuildProgressSoundMs = nowMs;
+        const bc = this.getBuildingWorldCenter(firstPlayerConstructing);
+        gameAudio.play('build_progress', 'GameEngine.stepSimulation(建設中)', {
+          isOffscreen: this.isWorldPosOffscreen(bc.wx, bc.wz),
+        });
       }
     }
 
@@ -7968,6 +8063,9 @@ export class GameEngine {
         }
       }
     }
+
+    let firstPlayerWorkingOnscreen: CitizenActor | null = null;
+    let firstPlayerWorkingAny: CitizenActor | null = null;
 
     for (let ci = 0; ci < scratchCitizens.length; ci++) {
       const c = scratchCitizens[ci];
@@ -8024,6 +8122,7 @@ export class GameEngine {
             if (mv.distToGoal < 3.6) {
               if (c.nationId === 0) {
                 this.resources[c.plunderResource] += c.plunderAmount;
+                gameAudio.play('econ_deposit', 'GameEngine.stepSimulation(略奪品搬入)');
               } else if (myNat?.resources) {
                 myNat.resources[c.plunderResource] += c.plunderAmount;
               }
@@ -8630,6 +8729,9 @@ export class GameEngine {
                 const space = Math.max(0, ownerCaps[res] - ownerRes[res]);
                 const deposit = Math.min(space, c.carryingAmount);
                 ownerRes[res] += deposit;
+                if (c.nationId === 0 && deposit > 0) {
+                  gameAudio.play('econ_deposit', 'GameEngine.stepSimulation(荷運び搬入)');
+                }
                 c.carryingAmount = 0;
                 c.carryingResource = null;
                 c.carryDestId = null;
@@ -8788,9 +8890,21 @@ export class GameEngine {
               c.rig.updateMotion(dtSim, 'carry', c.phase);
               continue;
             }
+            const prevStored = workBld.storedAmount;
             const deposit = Math.min(space, c.workCarryAmount);
             workBld.storedResource = c.workCarryResource;
             workBld.storedAmount += deposit;
+            if (
+              c.nationId === 0 &&
+              prevStored < GAME_CONFIG.economy.buildingStorageCap &&
+              workBld.storedAmount >= GAME_CONFIG.economy.buildingStorageCap
+            ) {
+              gameAudio.play(
+                'econ_storage_full',
+                `GameEngine.stepSimulation(${GAME_CONFIG.buildings[workBld.type].shortName}満杯)`,
+                { isOffscreen: this.isWorldPosOffscreen(door.wx, door.wz) }
+              );
+            }
             c.workCarryAmount -= deposit;
             if (c.workCarryAmount <= 0) {
               c.workCarryResource = null;
@@ -8916,6 +9030,15 @@ export class GameEngine {
 
         // 4. 現地で30分間作業 → 最大20個まで携行し、20個または17時で帰還
         if (c.workPhase === 'working') {
+          if (c.nationId === 0) {
+            if (!firstPlayerWorkingAny) firstPlayerWorkingAny = c;
+            if (
+              !firstPlayerWorkingOnscreen &&
+              !this.isWorldPosOffscreen(c.rig.root.position.x, c.rig.root.position.z)
+            ) {
+              firstPlayerWorkingOnscreen = c;
+            }
+          }
           const motion: HumanMotion =
             c.job === 'lumberjack' ? 'chop' : c.job === 'miner' ? 'mine' : 'farm';
           c.destination =
@@ -9031,6 +9154,19 @@ export class GameEngine {
       }
     }
 
+    const harvestSoundActor = firstPlayerWorkingOnscreen ?? firstPlayerWorkingAny;
+    if (harvestSoundActor) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastWorkerHarvestSoundMs >= 950) {
+        this.lastWorkerHarvestSoundMs = nowMs;
+        gameAudio.play(
+          'dev_worker_harvest',
+          `GameEngine.stepSimulation(${GAME_CONFIG.citizens.jobs[harvestSoundActor.job].label})`,
+          { isOffscreen: !firstPlayerWorkingOnscreen }
+        );
+      }
+    }
+
     this.applyCitizenSeparation(dtSim);
 
     // 3. 人口・兵の連続収支
@@ -9057,7 +9193,7 @@ export class GameEngine {
           const sp = gateSpots[pop % gateSpots.length];
           this.spawnCivilianActor(sp.wx, capBld.baseHeight, sp.wz, 0);
           this.syncCitizenHomesAndJobs();
-          gameAudio.playComplete(false);
+          gameAudio.play('build_complete', 'GameEngine.stepSimulation(移住者到着)');
           this.showToast('新しい移住者1名が到着しました。', 'success');
         }
         this.snapshotDirty = true;
@@ -9071,7 +9207,7 @@ export class GameEngine {
         const done = this.trainingQueue.shift()!;
         const ok = this.promoteOneCitizenToSoldier(done.weapon, done.buildingId);
         if (ok) {
-          gameAudio.playTrainDone();
+          gameAudio.play('mil_train_done', 'GameEngine.stepSimulation(訓練完了)');
           this.showToast(
             `${GAME_CONFIG.weapons[done.weapon].name}兵1名の訓練が完了しました。`,
             'success'
@@ -9401,6 +9537,7 @@ export class GameEngine {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    gameAudio.unlock();
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -9432,8 +9569,13 @@ export class GameEngine {
     else if (e.code === 'Escape') {
       if (this.activeBuildType) this.selectBuildType(null);
       else if (this.invasionPlanningMode) this.setInvasionPlanningMode(false);
-      else if (this.selectedBuildingId) this.clearSelectedBuilding();
-      else if (this.selectedCitizenId) this.clearSelectedCitizen();
+      else if (this.selectedBuildingId) {
+        this.clearSelectedBuilding();
+        gameAudio.play('ui_cancel', 'GameEngine.handleKeyDown(Escape)');
+      } else if (this.selectedCitizenId) {
+        this.clearSelectedCitizen();
+        gameAudio.play('ui_cancel', 'GameEngine.handleKeyDown(Escape)');
+      }
     }
   }
 
@@ -9451,7 +9593,7 @@ export class GameEngine {
 
       if (cfg.isRoadLike) {
         this.addTileToRoadBatch(this.activeBuildType as 'road' | 'bridge', tile.x, tile.z);
-        gameAudio.playClick();
+        gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(道・橋仮置き)');
         this.emitSnapshot(true);
         return;
       }
@@ -9465,8 +9607,16 @@ export class GameEngine {
       this.lockedPlacement = validation;
       this.hoverPlacement = validation;
       this.updatePreviewVisual(validation);
-      gameAudio.playClick();
-      if (!validation.valid && validation.reason) this.showToast(validation.reason, 'error');
+      if (!validation.valid) {
+        if (!this.canAfford(this.activeBuildType)) {
+          gameAudio.play('econ_insufficient', 'GameEngine.handlePrimaryTap(資源不足)');
+        } else {
+          gameAudio.play('ui_invalid', 'GameEngine.handlePrimaryTap(建設不可地点)');
+        }
+        if (validation.reason) this.showToast(validation.reason, 'error');
+      } else {
+        gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(仮置き確定)');
+      }
       this.emitSnapshot(true);
       return;
     }
@@ -9485,13 +9635,13 @@ export class GameEngine {
     if (cHit && (!bHit || cHit.dist <= bHit.dist + 1.2)) {
       this.selectedCitizenId = cHit.actor.id;
       this.selectedBuildingId = null;
-      gameAudio.playClick();
+      gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(人物選択)');
       this.emitSnapshot(true);
     } else if (bHit) {
       this.selectedBuildingId = bHit.building.id;
       this.selectedCitizenId = null;
       this.selectionRing.visible = false;
-      gameAudio.playClick();
+      gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(建物選択)');
       this.emitSnapshot(true);
     } else if (this.selectedCitizenId || this.selectedBuildingId) {
       this.selectedCitizenId = null;
@@ -9503,6 +9653,7 @@ export class GameEngine {
   }
 
   private handlePointerDown(e: PointerEvent): void {
+    gameAudio.unlock();
     if (this.screen !== 'playing') return;
     if (e.pointerType === 'touch') return;
     if (e.button === 2) {
@@ -9568,7 +9719,6 @@ export class GameEngine {
       if (wasClick) {
         if (this.activeBuildType) {
           this.selectBuildType(null);
-          gameAudio.playClick();
         } else if (this.invasionPlanningMode) {
           this.setInvasionPlanningMode(false);
         }
@@ -9579,6 +9729,8 @@ export class GameEngine {
   private handleWheel(e: WheelEvent): void {
     if (this.screen !== 'playing') return;
     e.preventDefault();
+    gameAudio.unlock();
+    gameAudio.notifyZoomActivity(Math.min(0.72, Math.max(0.32, Math.abs(e.deltaY) * 0.0045)));
     const factor = Math.exp(e.deltaY * GAME_CONFIG.camera.zoomSensitivity);
     this.frustumDesired = THREE.MathUtils.clamp(
       this.frustumDesired * factor,
@@ -10246,6 +10398,61 @@ export class GameEngine {
     this.frameId = window.setTimeout(poll, 6);
   }
 
+  private isWorldPosOffscreen(wx: number, wz: number): boolean {
+    const maxHalfSpan = Math.max(14, this.frustumSize * 0.85);
+    return Math.hypot(wx - this.camTarget.x, wz - this.camTarget.z) > maxHalfSpan;
+  }
+
+  private computeAmbientSpatialTargets(): { birds: number; river: number; waves: number } {
+    if (!this.map) return { birds: 0, river: 0, waves: 0 };
+    // 大きく縮小した時は消す（frustumSize >= 76 で0、20以下で最大明瞭度）
+    const zoomClarity = THREE.MathUtils.clamp((76 - this.frustumSize) / (76 - 20), 0, 1);
+    if (zoomClarity <= 0.01) return { birds: 0, river: 0, waves: 0 };
+
+    const halfMap = this.map.size / 2;
+    const cxTile = Math.floor(this.camTarget.x + halfMap);
+    const czTile = Math.floor(this.camTarget.z + halfMap);
+    const maxRadius = 15;
+
+    let forestScore = 0;
+    let riverScore = 0;
+    let seaScore = 0;
+
+    for (let dz = -maxRadius; dz <= maxRadius; dz++) {
+      for (let dx = -maxRadius; dx <= maxRadius; dx++) {
+        const dist = Math.hypot(dx, dz);
+        if (dist > maxRadius) continue;
+        const weight = Math.pow(1 - dist / maxRadius, 1.65);
+        const tx = cxTile + dx;
+        const tz = czTile + dz;
+
+        if (!inBounds(tx, tz, this.map.size)) {
+          seaScore += weight;
+          continue;
+        }
+        const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+        if (t.isRiver) {
+          riverScore += weight;
+        } else if (t.biome === 'water') {
+          seaScore += weight;
+        } else if (t.biome === 'forest') {
+          forestScore += weight;
+        }
+      }
+    }
+
+    const normalize = (score: number, divisor: number, threshold: number): number => {
+      if (score < threshold) return 0;
+      return Math.min(1, ((score - threshold) / divisor) * zoomClarity);
+    };
+
+    return {
+      birds: normalize(forestScore, 14, 1.2),
+      river: normalize(riverScore, 7.5, 0.75),
+      waves: normalize(seaScore, 18, 2.2),
+    };
+  }
+
   private loop = (): void => {
     if (this.isDisposed) return;
     const now = performance.now();
@@ -10256,6 +10463,18 @@ export class GameEngine {
     this.simulate(dtReal);
     this.updateCameraTransform(dtReal);
     this.updateLighting();
+
+    this.ambientSampleTimer += dtReal;
+    if (this.ambientSampleTimer >= 0.1) {
+      this.ambientSampleTimer = 0;
+      this.cachedAmbientSpatial = this.computeAmbientSpatialTargets();
+    }
+    gameAudio.updateFrame(dtReal, {
+      birds: this.cachedAmbientSpatial.birds,
+      river: this.cachedAmbientSpatial.river,
+      waves: this.cachedAmbientSpatial.waves,
+      isPlaying: this.screen === 'playing',
+    });
 
     if (this.inspectionOverlayVisible) {
       this.inspectionRebuildTimer += dtReal;
