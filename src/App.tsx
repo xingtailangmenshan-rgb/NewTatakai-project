@@ -86,6 +86,18 @@ export default function App() {
           onSetInvasionDeployCount={(count) => engineRef.current?.setInvasionDeployCount(count)}
           onLaunchInvasion={() => engineRef.current?.launchInvasion()}
           onRetreatInvasion={() => engineRef.current?.retreatInvasion()}
+          onCreateSquad={(squadId, size, order, targetNationId, formation, retreatAt) =>
+            engineRef.current?.createPlayerSquad(squadId, size, order, targetNationId, formation, retreatAt) ?? false
+          }
+          onUpdateSquadOrder={(squadId, order, targetNationId, formation, retreatAt) =>
+            engineRef.current?.updatePlayerSquadOrder(squadId, order, targetNationId, formation, retreatAt) ?? false
+          }
+          onDisbandSquad={(squadId) => engineRef.current?.disbandPlayerSquad(squadId)}
+          onDeclareWar={(targetNationId) => engineRef.current?.declarePlayerWar(targetNationId)}
+          onProposePeace={(targetNationId, truceDays, tributeResource, tributeAmount) =>
+            engineRef.current?.proposePlayerPeace(targetNationId, truceDays, tributeResource, tributeAmount)
+          }
+          onRespondPeace={(proposalId, accept) => engineRef.current?.respondToPeaceProposal(proposalId, accept)}
           onFocusCapital={() => engineRef.current?.focusPlayerCapital()}
           onFocusWorldPos={(wx, wz) => engineRef.current?.focusWorldPos(wx, wz)}
           onToggleInspectionOverlay={() => engineRef.current?.toggleInspectionOverlay()}

@@ -11,6 +11,19 @@ import type {
   SurfaceType,
   WeaponType,
 } from './config';
+import type {
+  CommanderActionItem,
+  CommanderTrait,
+  NationIntelEntry,
+  PeaceProposal,
+  SquadOrderType,
+  SquadState,
+  SquadUntilCondition,
+  TokenUsageStats,
+  TruceState,
+  WarCondition,
+  WarState,
+} from './commanderAi';
 
 export interface TileData {
   x: number;
@@ -86,11 +99,19 @@ export interface NationState {
   invasionTargetIds?: string[];
   attackFormation?: FormationType;
   defenseFormation?: FormationType;
-  // 敵国AI（Gemini 3.1 Flash Lite 計画＆個性）
+  // 敵国AI（Gemini 3.5 Flash Lite 計画＆指揮官）
   personality?: AiPersonality;
+  commanderName?: string;
+  commanderTrait?: CommanderTrait;
   aiStrategySummary?: string;
+  aiThought?: string;
   aiPlannedAction?: AiPlannedAction;
   aiActionQueue?: AiPlannedAction[];
+  aiCommanderActions?: CommanderActionItem[];
+  aiDeferredActions?: CommanderActionItem[];
+  aiWarConditions?: WarCondition[];
+  aiIntel?: Record<number, NationIntelEntry>;
+  aiRecentEvents?: string[];
   aiPlannedTargetNationId?: number | null;
   aiReason?: string;
   lastRallyDay?: number;
@@ -307,12 +328,24 @@ export interface GameSnapshot {
     resources: ResourceAmount;
     lastActionText: string;
     personality?: AiPersonality;
+    commanderName?: string;
+    commanderTrait?: CommanderTrait;
     aiStrategySummary?: string;
+    aiThought?: string;
     aiPlannedActionLabel?: string;
     aiActionQueueLabels?: string[];
+    aiWarConditionTexts?: string[];
+    aiAtWarWithIds?: number[];
+    aiTruceWithIds?: number[];
+    aiSquadCount?: number;
     aiReason?: string;
   }>;
   nations: NationState[];
+  wars: WarState[];
+  truces: TruceState[];
+  peaceProposals: PeaceProposal[];
+  squads: SquadState[];
+  chronicle: WarChronicleEntry[];
   floatingLabels: FloatingLabel[];
   statusToast: { message: string; kind: 'info' | 'success' | 'error'; id: number } | null;
   muted: boolean;
@@ -321,6 +354,7 @@ export interface GameSnapshot {
   aiCallHistory: AiCallHistoryEntry[];
   lastAiCallStatus: LastAiCallStatus | null;
   aiCallInFlight: boolean;
+  warUpdateInFlight: boolean;
 }
 
 export type AiPersonality = '内政重視' | '好戦的' | '防備寄り' | '機会主義';
@@ -340,6 +374,7 @@ export type AiPlannedAction =
 
 export type AiCallReason =
   | '定期更新'
+  | '戦争更新'
   | '開戦・侵攻'
   | '国滅亡'
   | '兵力急増'
@@ -351,11 +386,27 @@ export interface AiNationPlan {
   nationId: number;
   nationName: string;
   personality: AiPersonality;
+  commanderName?: string;
+  commanderTrait?: CommanderTrait;
+  thought?: string;
   strategySummary: string;
   plannedAction: AiPlannedAction;
   plannedActionLabel: string;
   actionQueue?: AiPlannedAction[];
   actionQueueLabels?: string[];
+  estimatedTotalHours?: number;
+  warConditions?: WarCondition[];
+  squadOrders?: Array<{
+    squadId: string;
+    size: number;
+    order: SquadOrderType;
+    targetLabel: string;
+    formation: string;
+    retreatAt: number;
+    until: SquadUntilCondition;
+    thenOrder?: SquadOrderType;
+  }>;
+  peaceDecision?: string | null;
   invasionTargetNationId: number | null;
   reason: string;
   validationNote?: string;
@@ -363,6 +414,7 @@ export interface AiNationPlan {
 
 export interface AiCallHistoryEntry {
   id: number;
+  kind?: 'regular' | 'war';
   realTimestampMs: number;
   inGameDateText: string;
   dayIndex: number;
@@ -373,7 +425,16 @@ export interface AiCallHistoryEntry {
   modelName: string;
   errorMessage?: string;
   invalidCount: number;
+  tokenUsage?: TokenUsageStats;
   plans: AiNationPlan[];
+}
+
+export interface WarChronicleEntry {
+  id: number;
+  inGameDateText: string;
+  kind: '開戦' | '決戦' | '略奪' | '講和' | '滅亡' | '偵察';
+  message: string;
+  accentColor?: string;
 }
 
 export interface LastAiCallStatus {
@@ -384,6 +445,7 @@ export interface LastAiCallStatus {
   usedFallback: boolean;
   modelName: string;
   errorMessage?: string;
+  tokenUsage?: TokenUsageStats;
 }
 
 export interface RescueLogEntry {

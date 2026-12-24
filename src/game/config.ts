@@ -32,7 +32,8 @@ export type CitizenStatus =
   | '進軍中'
   | '召集整列'
   | '陣形整列'
-  | '後退中';
+  | '後退中'
+  | '偵察中';
 
 export type ResourceKey = 'gold' | 'food' | 'wood' | 'stone';
 
@@ -123,7 +124,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.08',
+  version: '0.09',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -375,17 +376,41 @@ export const GAME_CONFIG = {
 
   ai: {
     model: 'gemini-3.5-flash-lite',
-    planIntervalDays: 3, // ゲーム内3日に1回のみ全敵国まとめて計画更新
-    planMinSteps: 3,
-    planMaxSteps: 5,
-    eventCooldownMs: 60_000, // 互換保持用（臨時API呼び出しは行わない）
+    thinkingLevel: 'minimal' as const,
+    planIntervalDays: 3, // ゲーム内3日に1回のみ全敵国まとめて定期計画更新
+    planMinActions: 5, // 定期呼び出しの最小行動数
+    planMaxActions: 10, // 定期呼び出しの最大行動数
+    planTargetHoursMin: 54, // 予想時間合計の下限（時間）
+    planTargetHoursMax: 66, // 予想時間合計の上限（時間）
+    planActionStallHours: 6, // 資源不足などで進めない場合に後ろへ回す時間
+    planMinSteps: 5,
+    planMaxSteps: 10,
+    warUpdateCooldownMs: 60_000, // 戦争更新は現実時間1分以上あける
+    warUpdatePeriodicHours: 24, // 戦争中に出来事がなくても1日ごとに戦争更新
+    warCasualtyTriggerRatio: 0.3, // 部隊兵が3割以上減ったら戦争更新
+    warCapitalDangerRadius: 20, // 敵軍が宮廷から20マス以内に来たら戦争更新
+    intelVisionRadius: 10, // 自国の人・建物からの敵情報視界半径
+    recentEventsPerNation: 5, // 各国に渡す直近の出来事件数
+    squadMinSize: 3, // 部隊の最小人数（残兵3人未満の例外時を除く）
+    squadMaxCount: 4, // 1か国あたりの最大部隊数
+    fieldJudgmentIntervalHours: 1 / 60, // 現場判断の周期（ゲーム内1分）
+    outnumberedRetreatRatio: 2.0, // 周囲の敵が味方の2倍以上なら味方の方へ下がる
+    battleInterceptRadius: 7.5, // 進軍ルート上で防衛軍と立ちはだかった時に決戦発生
+    ambushRevealRadius: 5.0, // 森林伏兵が敵に見える距離
+    plunderMaxPerSoldier: 20, // 略奪で兵1人が奪える最大資源数
+    feintDisengageRadius: 7.5, // 陽動で引き付けて下がる距離
+    pursueMaxDistance: 16.0, // 追撃で追いかける最大距離
+    scoutDurationHours: 6.0, // 偵察の滞在・調査時間
+    truceMinDays: 3, // 講和の停戦日数下限
+    truceMaxDays: 10, // 講和の停戦日数上限
+    eventCooldownMs: 60_000,
     historyMaxEntries: 50, // 直近50件の呼び出し履歴を保持・保存
     playerSoldierSpikeDelta: 5, // 最近の出来事記録用のしきい値
     rallyCooldownHours: 24, // AI召集の最短間隔（ゲーム内1日）
     actionIntervalHours: 1.0, // ゲーム内1時間ごとに1つ判断・実行
     initialSoldierTarget: 5, // 兵の目標数は5人から
     soldierTargetPerDay: 1, // ゲーム内1日ごとに+1人
-    peaceDays: 3, // 開始から3日間はどの国も攻めない
+    peaceDays: 3, // 開始から3日間はどの国も開戦・侵攻できない
     minSoldiersToAttack: 8, // 兵が8人以上の国が対象
     attackChancePerDay: 0.3, // 1日1回30%の確率で出陣
     garrisonKeepSoldiers: 3, // 3人は守りに残す

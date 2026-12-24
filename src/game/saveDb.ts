@@ -1,5 +1,6 @@
 import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type ResourceAmount, type ResourceKey, type SurfaceType, type WeaponType, type CitizenStatus } from './config';
-import type { AiCallHistoryEntry, ImmigrantQueueItem, NationState, TrainingItem } from './types';
+import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
+import type { AiCallHistoryEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
 /**
  * 仕様書5：IndexedDB セーブ／ロード基盤（手動3枠）
@@ -116,6 +117,9 @@ export interface SavedCitizen {
   rallyBarrackId: string | null;
   rallySpotX: number;
   rallySpotZ: number;
+  squadId?: string | null;
+  plunderAmount?: number;
+  plunderResource?: ResourceKey | null;
 }
 
 export interface SavedGameData {
@@ -155,6 +159,11 @@ export interface SavedGameData {
   aiCallSeq?: number;
   lastAiPlanDay?: number;
   lastAiPlayerSoldiersSnapshot?: number;
+  wars?: WarState[];
+  truces?: TruceState[];
+  peaceProposals?: PeaceProposal[];
+  squads?: SquadState[];
+  chronicle?: WarChronicleEntry[];
   camera: {
     targetX: number;
     targetY: number;

@@ -361,10 +361,8 @@ export function buildVoxelBuilding(
     c.addBox(1.95, 0.16, 0.28, 0, 1.24, 2.2, m.vermilion);
     c.addBox(2.15, 0.14, 0.42, 0, 1.4, 2.2, m.roofTile);
 
-    c.addBox(1.0, 0.04, 1.9, 0, 0.32, 1.25, m.stoneDark, false, true);
-    c.addBox(0.96, 0.04, 0.96, 0, 0.01, 3.0, m.stoneDark, false, true);
-    c.addBox(0.08, 0.07, 0.96, -0.44, 0.01, 3.0, m.stone, false, true);
-    c.addBox(0.08, 0.07, 0.96, 0.44, 0.01, 3.0, m.stone, false, true);
+    // 宮廷内の道（荷下ろし・積込は宮廷内の道で行う／外にはみ出す道は削除）
+    c.addBox(1.0, 0.04, 2.1, 0, 0.32, 1.35, m.stoneDark, false, true);
 
     c.addBox(2.9, 0.38, 2.5, 0, 0.32, -0.25, m.stoneDark);
 

@@ -28,6 +28,16 @@ import {
   type ResourceKey,
   type WeaponType,
 } from '../game/config';
+import {
+  findActiveWar,
+  FORMATION_TYPE_TO_JP,
+  hasTrucePair,
+  RESOURCE_KEY_JP,
+  SQUAD_ORDER_DESCS,
+  SQUAD_ORDER_LABELS,
+  SQUAD_ORDER_TYPES,
+  type SquadOrderType,
+} from '../game/commanderAi';
 import type { SavedGameData } from '../game/saveDb';
 import type { CitizenSnapshot, GameSnapshot } from '../game/types';
 import { BuildingInfoPanel } from './BuildingInfoPanel';
@@ -67,6 +77,30 @@ interface GameHUDProps {
   onSetInvasionDeployCount: (count: number) => void;
   onLaunchInvasion: () => void;
   onRetreatInvasion: () => void;
+  onCreateSquad: (
+    squadId: string,
+    size: number,
+    order: SquadOrderType,
+    targetNationId: number | null,
+    formation: FormationType,
+    retreatAt?: number
+  ) => boolean;
+  onUpdateSquadOrder: (
+    squadId: string,
+    order: SquadOrderType,
+    targetNationId: number | null,
+    formation?: FormationType,
+    retreatAt?: number
+  ) => boolean;
+  onDisbandSquad: (squadId: string) => void;
+  onDeclareWar: (targetNationId: number) => void;
+  onProposePeace: (
+    targetNationId: number,
+    truceDays: number,
+    tributeResource: ResourceKey | null,
+    tributeAmount: number
+  ) => void;
+  onRespondPeace: (proposalId: string, accept: boolean) => void;
   onFocusCapital: () => void;
   onFocusWorldPos: (wx: number, wz: number) => void;
   onToggleInspectionOverlay: () => void;
@@ -138,6 +172,8 @@ function getStatusTextClass(status: CitizenStatus): string {
       return 'text-[#fbbf24]';
     case '後退中':
       return 'text-[#fca5a5]';
+    case '偵察中':
+      return 'text-[#93c5fd]';
   }
 }
 
@@ -276,6 +312,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSetInvasionDeployCount,
   onLaunchInvasion,
   onRetreatInvasion,
+  onCreateSquad,
+  onUpdateSquadOrder,
+  onDisbandSquad,
+  onDeclareWar,
+  onProposePeace,
+  onRespondPeace,
   onFocusCapital,
   onFocusWorldPos,
   onToggleInspectionOverlay,
@@ -292,6 +334,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [showNationDebug, setShowNationDebug] = useState(false);
   const [defeatLoadOpen, setDefeatLoadOpen] = useState(false);
+
+  // 仕様書9：部隊編成・外交フォーム状態
+  const [newSquadSize, setNewSquadSize] = useState(3);
+  const [newSquadOrder, setNewSquadOrder] = useState<SquadOrderType>('advance');
+  const [newSquadTarget, setNewSquadTarget] = useState<number>(1);
+  const [newSquadFormation, setNewSquadFormation] = useState<FormationType>('line');
+  const [newSquadRetreat, setNewSquadRetreat] = useState<number>(0.4);
+  const [peaceTargetId, setPeaceTargetId] = useState<number | null>(null);
+  const [peaceTruceDays, setPeaceTruceDays] = useState(5);
+  const [peaceTributeRes, setPeaceTributeRes] = useState<ResourceKey | ''>('');
+  const [peaceTributeAmt, setPeaceTributeAmt] = useState(0);
 
   // 建築アイコン 0.5秒長押し説明ポップアップ
   const [inspectedBuildType, setInspectedBuildType] = useState<BuildingType | null>(null);
@@ -500,6 +553,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {snap.soldiers + snap.recruitCount}/{snap.maxSoldiers}
             </span>
           </div>
+
+          {(() => {
+            const activeWarsCount = snap.wars.filter(
+              (w) => w.nationA === 0 || w.nationB === 0
+            ).length;
+            return (
+              <>
+                {activeWarsCount > 0 && (
+                  <div className="flex shrink-0 items-center gap-1 border border-[#9e3a32] bg-[#3a1916] px-2 py-0.5 text-[10px] font-bold text-[#fca5a5] tabular-nums">
+                    <Swords className="h-3 w-3 shrink-0" />
+                    <span className="whitespace-nowrap">開戦中 {activeWarsCount}</span>
+                  </div>
+                )}
+                {snap.warUpdateInFlight && (
+                  <div className="shrink-0 border border-[#a37d35] bg-[#362a16] px-2 py-0.5 text-[10px] font-bold text-[#f7cc6f]">
+                    <span className="whitespace-nowrap">戦況更新中…</span>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
 
         <TopUtilityControls
@@ -657,6 +731,57 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
           </div>
         )}
+
+        {/* 講和提案受信バナー（仕様書9） */}
+        {!snap.defeat &&
+          !snap.victory &&
+          snap.peaceProposals
+            .filter((p) => p.toNationId === 0)
+            .map((prop) => {
+              const sender = snap.nationReports.find((n) => n.id === prop.fromNationId);
+              const tributeText =
+                prop.terms.tributeResource && prop.terms.tributeAmount > 0
+                  ? `${RESOURCE_KEY_JP[prop.terms.tributeResource]} ${prop.terms.tributeAmount}`
+                  : 'なし';
+              return (
+                <div
+                  key={prop.id}
+                  className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border-2 border-[#4f9f7b] bg-[#142620]/96 px-4 py-2 text-xs text-[#e6faf1] shadow-[0_8px_24px_rgba(0,0,0,0.6)]"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0"
+                      style={{ backgroundColor: sender?.borderColor ?? '#4f9f7b' }}
+                    />
+                    <span className="font-bold text-[#9de3c7]">
+                      {sender?.name ?? `国${prop.fromNationId}`}から講和提案
+                    </span>
+                    <span className="text-[11px] text-[#d3efe2]">
+                      停戦 {prop.terms.truceDays}日 ／ 賠償・貢物: {tributeText}
+                    </span>
+                    {prop.message && (
+                      <span className="text-[11px] italic text-[#b6dbca]">「{prop.message}」</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onRespondPeace(prop.id, true)}
+                      className="cursor-pointer border border-[#5cc997] bg-[#1f5940] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#287050]"
+                    >
+                      受諾
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRespondPeace(prop.id, false)}
+                      className="cursor-pointer border border-[#9e3a32] bg-[#4a1c19] px-3 py-1 text-[11px] font-bold text-[#ffd6d2] hover:bg-[#632420]"
+                    >
+                      拒絶
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
 
         {!snap.hasCapital && !snap.activeBuildType && !snap.defeat && (
           <div className="border border-[#d4af6a] bg-[#201d19]/92 px-4 py-1.5 text-xs font-bold tracking-wide text-[#f7e9c4] shadow-md">
@@ -989,7 +1114,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             {/* 3. 軍事行動パネル */}
             {activeTab === 'military' && (
-              <div className="game-scroll max-h-[290px] overflow-y-auto p-3.5">
+              <div className="game-scroll max-h-[360px] overflow-y-auto p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#342f26] pb-3">
                   <div>
                     <div className="text-xs font-bold text-[#f7f1e3]">
@@ -1170,6 +1295,363 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* === 仕様書9：部隊編成・命令（最大4部隊・各3人以上） === */}
+                {(() => {
+                  const playerSquads = snap.squads.filter((s) => s.nationId === 0);
+                  const livingEnemies = snap.nationReports.filter((n) => !n.isPlayer && !n.defeated);
+                  const defaultTargetId = livingEnemies.some((n) => n.id === newSquadTarget)
+                    ? newSquadTarget
+                    : (livingEnemies[0]?.id ?? 1);
+                  const usedIds = new Set(playerSquads.map((s) => s.id));
+                  const nextSquadSlot = (['A', 'B', 'C', 'D'] as const).find((id) => !usedIds.has(id)) ?? null;
+                  const nowHours = ((snap.year - 1) * 365 + (snap.month - 1) * 30 + (snap.day - 1)) * 24 + snap.hour + snap.minute / 60;
+
+                  return (
+                    <>
+                      <div className="mt-4 border-t border-[#342f26] pt-3">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs font-bold text-[#d4af6a]">
+                            部隊編成・命令（{playerSquads.length} / {GAME_CONFIG.ai.squadMaxCount}部隊・各{GAME_CONFIG.ai.squadMinSize}人以上推奨）
+                          </h3>
+                        </div>
+
+                        {playerSquads.length > 0 && (
+                          <div className="mb-2.5 flex flex-col gap-1.5">
+                            {playerSquads.map((sq) => {
+                              const currentTargetNationId =
+                                livingEnemies.find((e) => sq.targetLabel.startsWith(e.name))?.id ??
+                                defaultTargetId;
+                              return (
+                                <div
+                                  key={sq.id}
+                                  className="flex flex-wrap items-center gap-2 border border-[#3e372c] bg-[#24211c] px-2.5 py-2 text-[11px]"
+                                >
+                                  <span className="font-bold text-[#f5cb5c]">部隊{sq.id}</span>
+                                  <span className="text-[#e8e0cf] tabular-nums">{sq.memberIds.length}名</span>
+                                  <span className="text-[#a89f8e]">{sq.targetLabel}</span>
+                                  {sq.concealed && (
+                                    <span className="border border-[#4d7d4b] bg-[#1e311d] px-1 py-0.5 text-[9px] font-bold text-[#8be388]">
+                                      潜伏中
+                                    </span>
+                                  )}
+                                  {sq.plunderCarrying > 0 && (
+                                    <span className="border border-[#a37d35] bg-[#362a16] px-1 py-0.5 text-[9px] font-bold text-[#f7cc6f] tabular-nums">
+                                      略奪品 {sq.plunderCarrying}
+                                    </span>
+                                  )}
+                                  <select
+                                    value={sq.order}
+                                    title={SQUAD_ORDER_DESCS[sq.order]}
+                                    onChange={(e) =>
+                                      onUpdateSquadOrder(
+                                        sq.id,
+                                        e.target.value as SquadOrderType,
+                                        currentTargetNationId,
+                                        sq.formation,
+                                        sq.retreatAt
+                                      )
+                                    }
+                                    className="border border-[#4a4134] bg-[#1a1815] px-1.5 py-1 text-[11px] font-bold text-[#f3efe6]"
+                                  >
+                                    {SQUAD_ORDER_TYPES.map((ord) => (
+                                      <option key={ord} value={ord}>
+                                        {SQUAD_ORDER_LABELS[ord]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={currentTargetNationId}
+                                    onChange={(e) =>
+                                      onUpdateSquadOrder(
+                                        sq.id,
+                                        sq.order,
+                                        Number(e.target.value),
+                                        sq.formation,
+                                        sq.retreatAt
+                                      )
+                                    }
+                                    className="border border-[#4a4134] bg-[#1a1815] px-1.5 py-1 text-[11px] text-[#e8e0cf]"
+                                  >
+                                    {livingEnemies.map((e) => (
+                                      <option key={e.id} value={e.id}>
+                                        対象: {e.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={sq.formation}
+                                    onChange={(e) =>
+                                      onUpdateSquadOrder(
+                                        sq.id,
+                                        sq.order,
+                                        currentTargetNationId,
+                                        e.target.value as FormationType,
+                                        sq.retreatAt
+                                      )
+                                    }
+                                    className="border border-[#4a4134] bg-[#1a1815] px-1.5 py-1 text-[11px] text-[#e8e0cf]"
+                                  >
+                                    {GAME_CONFIG.formationOrder.map((ft) => (
+                                      <option key={ft} value={ft}>
+                                        {FORMATION_TYPE_TO_JP[ft]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={Math.round(sq.retreatAt * 100)}
+                                    onChange={(e) =>
+                                      onUpdateSquadOrder(
+                                        sq.id,
+                                        sq.order,
+                                        currentTargetNationId,
+                                        sq.formation,
+                                        Number(e.target.value) / 100
+                                      )
+                                    }
+                                    className="border border-[#4a4134] bg-[#1a1815] px-1.5 py-1 text-[11px] text-[#e8e0cf]"
+                                  >
+                                    {[20, 30, 40, 50, 60, 70].map((pct) => (
+                                      <option key={pct} value={pct}>
+                                        撤退{pct}%
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDisbandSquad(sq.id)}
+                                    className="ml-auto cursor-pointer border border-[#6e3a34] bg-[#2e1c1a] px-2 py-1 text-[10px] font-bold text-[#f5978e] hover:border-[#ef4444]"
+                                  >
+                                    解散
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {nextSquadSlot && livingEnemies.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 border border-[#3a342a] bg-[#1f1c18] px-2.5 py-2 text-[11px]">
+                            <span className="font-bold text-[#d4af6a]">新規部隊{nextSquadSlot}</span>
+                            <label className="flex items-center gap-1 text-[#cfc7b8]">
+                              <span>兵数</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={Math.max(1, snap.soldiers)}
+                                value={newSquadSize}
+                                onChange={(e) =>
+                                  setNewSquadSize(Math.max(1, Number(e.target.value) || 1))
+                                }
+                                className="w-12 border border-[#4a4134] bg-[#151310] px-1.5 py-0.5 text-center text-[#f7f1e3] tabular-nums"
+                              />
+                            </label>
+                            <select
+                              value={newSquadOrder}
+                              title={SQUAD_ORDER_DESCS[newSquadOrder]}
+                              onChange={(e) => setNewSquadOrder(e.target.value as SquadOrderType)}
+                              className="border border-[#4a4134] bg-[#151310] px-1.5 py-1 text-[#f3efe6]"
+                            >
+                              {SQUAD_ORDER_TYPES.map((ord) => (
+                                <option key={ord} value={ord}>
+                                  {SQUAD_ORDER_LABELS[ord]}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={defaultTargetId}
+                              onChange={(e) => setNewSquadTarget(Number(e.target.value))}
+                              className="border border-[#4a4134] bg-[#151310] px-1.5 py-1 text-[#e8e0cf]"
+                            >
+                              {livingEnemies.map((e) => (
+                                <option key={e.id} value={e.id}>
+                                  {e.name}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={newSquadFormation}
+                              onChange={(e) => setNewSquadFormation(e.target.value as FormationType)}
+                              className="border border-[#4a4134] bg-[#151310] px-1.5 py-1 text-[#e8e0cf]"
+                            >
+                              {GAME_CONFIG.formationOrder.map((ft) => (
+                                <option key={ft} value={ft}>
+                                  {FORMATION_TYPE_TO_JP[ft]}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={Math.round(newSquadRetreat * 100)}
+                              onChange={(e) => setNewSquadRetreat(Number(e.target.value) / 100)}
+                              className="border border-[#4a4134] bg-[#151310] px-1.5 py-1 text-[#e8e0cf]"
+                            >
+                              {[20, 30, 40, 50, 60, 70].map((pct) => (
+                                <option key={pct} value={pct}>
+                                  撤退{pct}%
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={snap.soldiers <= 0}
+                              onClick={() =>
+                                onCreateSquad(
+                                  nextSquadSlot,
+                                  newSquadSize,
+                                  newSquadOrder,
+                                  defaultTargetId,
+                                  newSquadFormation,
+                                  newSquadRetreat
+                                )
+                              }
+                              className="cursor-pointer border border-[#d4af6a] bg-[#362f1f] px-3 py-1 font-bold text-[#fffaf0] hover:bg-[#4a3f28] disabled:opacity-40"
+                            >
+                              編成・出命
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* === 仕様書9：外交・開戦・講和 === */}
+                      <div className="mt-4 border-t border-[#342f26] pt-3">
+                        <h3 className="mb-2 text-xs font-bold text-[#d4af6a]">外交・開戦・講和</h3>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {livingEnemies.map((enemy) => {
+                            const activeWar = findActiveWar(snap.wars, 0, enemy.id);
+                            const atTruce = hasTrucePair(snap.truces, 0, enemy.id, nowHours);
+                            const truceEntry = snap.truces.find(
+                              (t) =>
+                                (t.nationA === 0 && t.nationB === enemy.id) ||
+                                (t.nationA === enemy.id && t.nationB === 0)
+                            );
+                            const truceRemDays = truceEntry
+                              ? Math.max(1, Math.ceil((truceEntry.untilHours - nowHours) / 24))
+                              : 0;
+                            const isProposingHere = peaceTargetId === enemy.id;
+                            return (
+                              <div
+                                key={enemy.id}
+                                className="flex flex-col gap-1.5 border border-[#3a342a] bg-[#24211c] px-2.5 py-2 text-[11px]"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <span
+                                      className="inline-block h-2.5 w-2.5 shrink-0"
+                                      style={{ backgroundColor: enemy.borderColor }}
+                                    />
+                                    <span className="truncate font-bold text-[#f7f1e3]">
+                                      {enemy.name}
+                                    </span>
+                                    {enemy.commanderTrait && (
+                                      <span className="text-[10px] text-[#c9bfa9]">
+                                        （{enemy.commanderTrait}）
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    {activeWar ? (
+                                      <>
+                                        <span className="border border-[#9e3a32] bg-[#3a1916] px-1.5 py-0.5 text-[10px] font-bold text-[#fca5a5]">
+                                          交戦中
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setPeaceTargetId(isProposingHere ? null : enemy.id)
+                                          }
+                                          className="cursor-pointer border border-[#4f9f7b] bg-[#193329] px-2 py-0.5 text-[10px] font-bold text-[#9de3c7] hover:bg-[#234739]"
+                                        >
+                                          講和提案
+                                        </button>
+                                      </>
+                                    ) : atTruce ? (
+                                      <span className="border border-[#4a6280] bg-[#1a2533] px-1.5 py-0.5 text-[10px] font-bold text-[#a9cef5] tabular-nums">
+                                        停戦（残{truceRemDays}日）
+                                      </span>
+                                    ) : (
+                                      <>
+                                        <span className="border border-[#4a4134] bg-[#1b1915] px-1.5 py-0.5 text-[10px] text-[#cfc7b8]">
+                                          和平
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => onDeclareWar(enemy.id)}
+                                          className="cursor-pointer border border-[#b91c1c] bg-[#4a1c19] px-2 py-0.5 text-[10px] font-bold text-[#fca5a5] hover:bg-[#6b2621]"
+                                        >
+                                          開戦布告
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                                {isProposingHere && activeWar && (
+                                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[#342f26] pt-1.5 text-[10px]">
+                                    <label className="flex items-center gap-1 text-[#cfc7b8]">
+                                      <span>停戦日数</span>
+                                      <input
+                                        type="number"
+                                        min={3}
+                                        max={10}
+                                        value={peaceTruceDays}
+                                        onChange={(e) =>
+                                          setPeaceTruceDays(
+                                            Math.max(3, Math.min(10, Number(e.target.value) || 5))
+                                          )
+                                        }
+                                        className="w-10 border border-[#4a4134] bg-[#151310] px-1 py-0.5 text-center text-[#f7f1e3] tabular-nums"
+                                      />
+                                    </label>
+                                    <select
+                                      value={peaceTributeRes}
+                                      onChange={(e) =>
+                                        setPeaceTributeRes(e.target.value as ResourceKey | '')
+                                      }
+                                      className="border border-[#4a4134] bg-[#151310] px-1 py-0.5 text-[#e8e0cf]"
+                                    >
+                                      <option value="">貢物なし</option>
+                                      <option value="gold">金</option>
+                                      <option value="food">食糧</option>
+                                      <option value="wood">木</option>
+                                      <option value="stone">石</option>
+                                    </select>
+                                    {peaceTributeRes && (
+                                      <input
+                                        type="number"
+                                        min={10}
+                                        max={500}
+                                        step={10}
+                                        value={peaceTributeAmt || 50}
+                                        onChange={(e) =>
+                                          setPeaceTributeAmt(Math.max(0, Number(e.target.value) || 0))
+                                        }
+                                        className="w-14 border border-[#4a4134] bg-[#151310] px-1 py-0.5 text-center text-[#f7f1e3] tabular-nums"
+                                      />
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onProposePeace(
+                                          enemy.id,
+                                          peaceTruceDays,
+                                          peaceTributeRes ? (peaceTributeRes as ResourceKey) : null,
+                                          peaceTributeRes ? peaceTributeAmt || 50 : 0
+                                        );
+                                        setPeaceTargetId(null);
+                                      }}
+                                      className="cursor-pointer border border-[#5cc997] bg-[#1f5940] px-2 py-0.5 font-bold text-white"
+                                    >
+                                      送信
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
 
@@ -1211,12 +1693,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                           <th className="px-2.5 py-1.5 text-right font-bold">領土</th>
                           <th className="px-2.5 py-1.5 text-right font-bold">人口</th>
                           <th className="px-2.5 py-1.5 text-right font-bold">兵力</th>
+                          <th className="px-2.5 py-1.5 font-bold">外交・指揮官</th>
                           {showNationDebug && (
                             <>
                               <th className="px-2.5 py-1.5 font-bold">個性</th>
                               <th className="px-2.5 py-1.5 text-right font-bold">資源（金/食/木/石）</th>
                               <th className="px-2.5 py-1.5 font-bold">直近の行動</th>
                               <th className="px-2.5 py-1.5 font-bold">AI計画順（残り）</th>
+                              <th className="px-2.5 py-1.5 font-bold">思考・開戦条件</th>
                               <th className="px-2.5 py-1.5 font-bold">AI理由</th>
                             </>
                           )}
@@ -1252,6 +1736,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                             <td className="px-2.5 py-1.5 text-right tabular-nums text-[#f5cb5c]">
                               {nr.soldiers}人
                             </td>
+                            <td className="whitespace-nowrap px-2.5 py-1.5 text-[10px]">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {(nr.commanderName || nr.commanderTrait) && (
+                                  <span className="text-[#d4af6a]">
+                                    {nr.commanderName ?? '指揮官'}
+                                    {nr.commanderTrait ? `・${nr.commanderTrait}` : ''}
+                                  </span>
+                                )}
+                                {nr.aiAtWarWithIds && nr.aiAtWarWithIds.length > 0 && (
+                                  <span className="border border-[#9e3a32] bg-[#3a1916] px-1 py-0.5 font-bold text-[#fca5a5]">
+                                    交戦{nr.aiAtWarWithIds.length}
+                                  </span>
+                                )}
+                                {nr.aiTruceWithIds && nr.aiTruceWithIds.length > 0 && (
+                                  <span className="border border-[#4a6280] bg-[#1a2533] px-1 py-0.5 font-bold text-[#a9cef5]">
+                                    停戦{nr.aiTruceWithIds.length}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             {showNationDebug && (
                               <>
                                 <td className="whitespace-nowrap px-2.5 py-1.5 text-[#d4af6a]">
@@ -1275,6 +1779,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                       : nr.aiPlannedActionLabel || '—'}
                                 </td>
                                 <td
+                                  className="max-w-[240px] truncate px-2.5 py-1.5 text-[#e8dfcb]"
+                                  title={[
+                                    nr.aiThought ?? '',
+                                    ...(nr.aiWarConditionTexts ?? []),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' / ')}
+                                >
+                                  {nr.isPlayer
+                                    ? '—'
+                                    : [
+                                        nr.aiThought,
+                                        nr.aiWarConditionTexts?.join(' / '),
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' ｜ ') || '—'}
+                                </td>
+                                <td
                                   className="max-w-[200px] truncate px-2.5 py-1.5 text-[#d6cebf]"
                                   title={nr.aiReason ?? ''}
                                 >
@@ -1286,6 +1808,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         ))}
                       </tbody>
                     </table>
+                  </div>
+
+                  {/* === 仕様書9：戦記（年代記） === */}
+                  <div className="mt-3">
+                    <h4 className="mb-1.5 text-xs font-bold text-[#d4af6a]">
+                      戦記（年代記 {snap.chronicle.length}件）
+                    </h4>
+                    {snap.chronicle.length === 0 ? (
+                      <div className="border border-[#3a342a] bg-[#24211c] px-3 py-2 text-[11px] text-[#9e9585]">
+                        まだ開戦・決戦・略奪・講和の記録はありません。
+                      </div>
+                    ) : (
+                      <div className="game-scroll max-h-36 overflow-y-auto border border-[#3a342a] bg-[#24211c]">
+                        <ul className="divide-y divide-[#332e26] text-[11px]">
+                          {snap.chronicle.map((item) => (
+                            <li key={item.id} className="flex flex-wrap items-center gap-2 px-2.5 py-1.5">
+                              <span className="shrink-0 font-mono text-[10px] text-[#a89f8e] tabular-nums">
+                                {item.inGameDateText}
+                              </span>
+                              <span
+                                className="shrink-0 border border-[#4a4134] bg-[#1a1815] px-1.5 py-0.5 text-[9px] font-bold"
+                                style={{ color: item.accentColor ?? '#f5cb5c' }}
+                              >
+                                {item.kind}
+                              </span>
+                              <span className="text-[#ece4d3]">{item.message}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                   {showNationDebug && (
                     <div className="mt-3">
