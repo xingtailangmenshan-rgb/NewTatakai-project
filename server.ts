@@ -5,7 +5,7 @@ import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
 
 const PORT = 3000;
-const AI_MODEL = 'gemini-3.5-flash-lite';
+const AI_MODEL = 'gemini-helium';
 const AI_TIMEOUT_MS = 20_000;
 
 const ALLOWED_ACTIONS = [
