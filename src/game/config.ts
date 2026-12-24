@@ -374,11 +374,13 @@ export const GAME_CONFIG = {
   },
 
   ai: {
-    model: 'gemini-helium',
-    planIntervalDays: 3, // ゲーム内3日ごとに全敵国まとめて計画更新
-    eventCooldownMs: 60_000, // 臨時呼び出しは現実1分以上あける
+    model: 'gemini-3.5-flash-lite',
+    planIntervalDays: 3, // ゲーム内3日に1回のみ全敵国まとめて計画更新
+    planMinSteps: 3,
+    planMaxSteps: 5,
+    eventCooldownMs: 60_000, // 互換保持用（臨時API呼び出しは行わない）
     historyMaxEntries: 50, // 直近50件の呼び出し履歴を保持・保存
-    playerSoldierSpikeDelta: 5, // プレイヤー兵力が前回比+5以上で急増イベント
+    playerSoldierSpikeDelta: 5, // 最近の出来事記録用のしきい値
     rallyCooldownHours: 24, // AI召集の最短間隔（ゲーム内1日）
     actionIntervalHours: 1.0, // ゲーム内1時間ごとに1つ判断・実行
     initialSoldierTarget: 5, // 兵の目標数は5人から

@@ -144,7 +144,7 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
             <Bot className="h-7 w-7 text-[#6b604e]" />
             <p>まだ敵国AIの計画更新は呼び出されていません。</p>
             <p className="text-[11px] text-[#8d8372]">
-              宮廷建設後、および3日ごとの定期更新・戦争などの重要イベント時に記録されます。
+              宮廷建設後、およびゲーム内3日に1回の定期更新時に記録されます（その間の戦況変化は次の更新に反映）。
             </p>
           </div>
         ) : (
@@ -277,10 +277,33 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
                             {p.strategySummary}
                           </div>
 
-                          <div className="text-[11px] text-[#a9c7e8]">
-                            <span className="font-bold text-[#b8ae9b]">予定: </span>
-                            {p.plannedActionLabel}
-                          </div>
+                          {(() => {
+                            const steps =
+                              p.actionQueueLabels && p.actionQueueLabels.length > 0
+                                ? p.actionQueueLabels
+                                : [p.plannedActionLabel];
+                            return (
+                              <div className="text-[11px] text-[#a9c7e8]">
+                                <div className="font-bold text-[#b8ae9b]">
+                                  行動計画（順番に実行）:
+                                </div>
+                                <ol className="mt-0.5 list-decimal space-y-0.5 pl-4">
+                                  {steps.map((label, idx) => (
+                                    <li
+                                      key={idx}
+                                      className={
+                                        idx === 0
+                                          ? 'font-bold text-[#cde3fa]'
+                                          : 'text-[#95b4d6]'
+                                      }
+                                    >
+                                      {label}
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            );
+                          })()}
 
                           <div className="text-[11px] text-[#d6cebf]">
                             <span className="font-bold text-[#b8ae9b]">理由: </span>

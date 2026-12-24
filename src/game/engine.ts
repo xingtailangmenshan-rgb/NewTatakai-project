@@ -258,11 +258,9 @@ export class GameEngine {
   private aiCallHistory: AiCallHistoryEntry[] = [];
   private aiCallSeq = 1;
   private lastAiPlanDay = -99;
-  private lastAiCallRealMs = 0;
   private aiCallInFlight = false;
   private lastAiPlayerSoldiersSnapshot = 0;
   private recentWorldEvents: string[] = [];
-  private pendingAiEvent: { reason: AiCallReason; detailText: string } | null = null;
   private projectiles: ProjectileFx[] = [];
   private slashes: SlashFx[] = [];
   private citizenSeq = 1;
@@ -1332,7 +1330,10 @@ export class GameEngine {
       buildingSeq: this.buildingSeq,
       trainingSeq: this.trainingSeq,
       citizenSeq: this.citizenSeq,
-      nations: this.nations.map((n) => ({ ...n })),
+      nations: this.nations.map((n) => ({
+        ...n,
+        aiActionQueue: n.aiActionQueue ? [...n.aiActionQueue] : undefined,
+      })),
       buildings,
       citizens,
       tileStates,
@@ -1382,7 +1383,14 @@ export class GameEngine {
     }
 
     this.map = map;
-    this.nations = data.nations.map((n) => ({ ...n }));
+    this.nations = data.nations.map((n) => ({
+      ...n,
+      aiActionQueue: Array.isArray(n.aiActionQueue)
+        ? [...n.aiActionQueue]
+        : n.aiPlannedAction
+          ? [n.aiPlannedAction]
+          : undefined,
+    }));
     this.buildings = [];
     this.trainingQueue = data.trainingQueue.map((t) => ({ ...t }));
     this.buildingSeq = data.buildingSeq;
@@ -1412,9 +1420,7 @@ export class GameEngine {
     this.aiCallSeq = data.aiCallSeq ?? (this.aiCallHistory.length > 0 ? Math.max(...this.aiCallHistory.map((h) => h.id)) + 1 : 1);
     this.lastAiPlanDay = data.lastAiPlanDay ?? Math.floor(this.totalGameHours / 24);
     this.lastAiPlayerSoldiersSnapshot = data.lastAiPlayerSoldiersSnapshot ?? 0;
-    this.lastAiCallRealMs = 0;
     this.aiCallInFlight = false;
-    this.pendingAiEvent = null;
     this.recentWorldEvents = [];
     this.lastSeason = this.getSeasonName();
 
@@ -1683,11 +1689,9 @@ export class GameEngine {
     this.aiCallHistory = [];
     this.aiCallSeq = 1;
     this.lastAiPlanDay = -99;
-    this.lastAiCallRealMs = 0;
     this.aiCallInFlight = false;
     this.lastAiPlayerSoldiersSnapshot = 0;
     this.recentWorldEvents = [];
-    this.pendingAiEvent = null;
     this.lastLitHour = -999;
     this.labelsDirty = true;
     this.clearInspectionOverlay();
@@ -2278,7 +2282,7 @@ export class GameEngine {
       this.lastAiPlanDay = 0;
       this.lastAiPlayerSoldiersSnapshot = 0;
       this.recordWorldEvent('各国が宮廷を築き、初期配置が完了した');
-      void this.requestAiStrategicPlan('定期更新', 'ゲーム開始時の初期方針を策定', 0, false);
+      void this.requestAiStrategicPlan('定期更新', 'ゲーム開始時の初期方針を策定', 0);
       gameAudio.playComplete(true);
       this.showToast('宮廷を築き、周辺4か国が現れました。時間が動き出します。', 'success');
     } else {
@@ -2437,6 +2441,7 @@ export class GameEngine {
         personality,
         aiStrategySummary: `${personality}の方針で国づくりを開始。`,
         aiPlannedAction: 'idle',
+        aiActionQueue: [],
         aiPlannedTargetNationId: null,
         aiReason: 'ゲーム開始直後の初期状態。',
         lastRallyDay: -1,
@@ -4935,21 +4940,8 @@ export class GameEngine {
   }
 
   private notifyAiWorldEvent(reason: AiCallReason, detailText: string): void {
-    this.recordWorldEvent(detailText);
-    if (this.screen !== 'playing' || this.victory || this.defeat) return;
-    const livingEnemies = this.nations.some((n) => !n.isPlayer && !n.defeated);
-    if (!livingEnemies) return;
-
-    const dayIndex = Math.floor(this.totalGameHours / 24);
-    const nowMs = Date.now();
-    const cooldownOk = nowMs - this.lastAiCallRealMs >= GAME_CONFIG.ai.eventCooldownMs;
-
-    if (!this.aiCallInFlight && cooldownOk) {
-      this.pendingAiEvent = null;
-      void this.requestAiStrategicPlan(reason, detailText, dayIndex, true);
-    } else {
-      this.pendingAiEvent = { reason, detailText };
-    }
+    // 呼び出しはゲーム内3日に1回に固定し、間の出来事は次回の3日計画に反映させる
+    this.recordWorldEvent(`[${reason}] ${detailText}`);
   }
 
   private pushAiHistoryEntry(entry: Omit<AiCallHistoryEntry, 'id'>): void {
@@ -4976,49 +4968,57 @@ export class GameEngine {
     const hCap = this.getNationHousingCap(nation.id);
     const anyFull = myBlds.some((b) => b.completed && b.storedAmount >= GAME_CONFIG.economy.buildingStorageCap);
 
-    let plannedAction: AiPlannedAction = 'idle';
+    const queue: AiPlannedAction[] = [];
+    const pushUnique = (action: AiPlannedAction) => {
+      if (action !== 'train_soldier' && queue.includes(action)) return;
+      if (queue[queue.length - 1] === action && action !== 'train_soldier') return;
+      if (queue.length < GAME_CONFIG.ai.planMaxSteps) {
+        queue.push(action);
+      }
+    };
+
     let targetId: number | null = null;
-    let strategySummary = `${personality}の方針で資源と兵力を整える。`;
-    let reason = '現在の資源状況から予備ルールで優先順位を判定しました。';
+    let strategySummary = `${personality}の方針で3日間の内政と軍備を計画的に進める。`;
+    let reason = '現在の資源と戦況から予備ルールで今後3日間の行動順序を判定しました。';
 
     if (res.food < Math.max(24, foodUsePerDay * 1.4)) {
-      plannedAction = 'build_farm';
-      reason = '食糧の余裕が少ないため農場の拡充を優先します。';
-    } else if (res.wood < 40 && countOf('lumber') < 2) {
-      plannedAction = 'build_lumber';
-      reason = '木材が不足しているため伐採所の増設を優先します。';
-    } else if (pop >= hCap) {
-      plannedAction = 'build_house';
-      reason = '人口が居住上限に達しているため民家を増やします。';
-    } else if (anyFull) {
-      plannedAction = 'build_warehouse';
-      reason = '貯蔵が満杯の建物があるため倉庫を建設します。';
-    } else if (personality === '好戦的') {
-      strategySummary = '軍備拡張を最優先し、早期侵攻を狙う。';
-      if (countOf('barracks') === 0) {
-        plannedAction = 'build_barracks';
-        reason = '好戦的方針のため兵舎を最優先で建設します。';
-      } else if (dayIndex >= GAME_CONFIG.ai.peaceDays && soldiers >= GAME_CONFIG.ai.minSoldiersToAttack - 1) {
-        plannedAction = 'launch_invasion';
-        reason = '兵力が整ったため周辺国への侵攻を準備します。';
+      pushUnique('build_farm');
+      reason = '食糧不足を補ってから後続の内政・軍備へ進む順番にしました。';
+    }
+    if (res.wood < 40 && countOf('lumber') < 2) {
+      pushUnique('build_lumber');
+      reason = '木材供給を補いながら段階的に施設と兵力を整える順番にしました。';
+    }
+    if (pop >= hCap) {
+      pushUnique('build_house');
+    }
+    if (anyFull) {
+      pushUnique('build_warehouse');
+    }
+
+    if (personality === '好戦的') {
+      strategySummary = '軍備拡張を最優先し、訓練と召集を経て侵攻を狙う。';
+      if (countOf('barracks') === 0) pushUnique('build_barracks');
+      pushUnique('train_soldier');
+      pushUnique('rally');
+      if (dayIndex >= GAME_CONFIG.ai.peaceDays && soldiers >= GAME_CONFIG.ai.minSoldiersToAttack - 1) {
+        pushUnique('launch_invasion');
+        if (queue.length < 3) pushUnique('train_soldier');
+        reason = '好戦的方針のため兵力を整えた上で周辺国への侵攻へ進む順番にしました。';
       } else {
-        plannedAction = 'train_soldier';
-        reason = '戦力増強のため兵士の訓練を進めます。';
+        pushUnique('train_soldier');
+        reason = '好戦的方針のため兵舎整備・訓練・召集を順に前倒しします。';
       }
     } else if (personality === '防備寄り') {
-      strategySummary = '守備と供給基盤を固めて持久戦に備える。';
-      if (countOf('warehouse') < 1) {
-        plannedAction = 'build_warehouse';
-        reason = '長期戦に備えて倉庫で備蓄枠を増やします。';
-      } else if (soldiers < 7) {
-        plannedAction = 'train_soldier';
-        reason = '防衛線を維持するため兵士を補充します。';
-      } else {
-        plannedAction = 'rally';
-        reason = '防備を固めるため兵舎前に兵を召集して整列します。';
-      }
+      strategySummary = '倉庫と住居で基盤を固め、守備兵を補充して整列する。';
+      if (countOf('warehouse') < 1) pushUnique('build_warehouse');
+      if (countOf('barracks') === 0) pushUnique('build_barracks');
+      if (countOf('house') < 3) pushUnique('build_house');
+      pushUnique('train_soldier');
+      pushUnique('rally');
+      reason = '防備を固めるため補給・居住・兵員確保の順で安定成長を狙います。';
     } else if (personality === '機会主義') {
-      strategySummary = '周囲の隙をうかがい機を見て橋や軍を動かす。';
+      strategySummary = '弱小国を見据えつつ架橋と増兵を進め、好機を見て攻勢に出る。';
       const weakest = this.nations
         .filter((o) => o.id !== nation.id && !o.defeated)
         .sort(
@@ -5027,29 +5027,38 @@ export class GameEngine {
             this.citizens.filter((c) => c.nationId === b.id && c.job === 'soldier').length
         )[0];
       targetId = weakest?.id ?? null;
+      if (countOf('barracks') === 0) pushUnique('build_barracks');
+      if (weakest && res.wood >= 15) pushUnique('build_bridge');
+      pushUnique('train_soldier');
       if (dayIndex >= GAME_CONFIG.ai.peaceDays && soldiers >= GAME_CONFIG.ai.minSoldiersToAttack && weakest) {
-        plannedAction = 'launch_invasion';
-        reason = `${weakest.name}の兵力が手薄なため侵攻の好機と判断しました。`;
-      } else if (weakest && res.wood >= 15) {
-        plannedAction = 'build_bridge';
-        reason = `${weakest.name}方面へ進路を開くため架橋を検討します。`;
+        pushUnique('launch_invasion');
+        reason = `${weakest.name}の隙を突くため架橋・増兵から侵攻へつなぐ順番にしました。`;
       } else {
-        plannedAction = 'train_soldier';
-        reason = '好機に備えて予備兵力を養成します。';
+        pushUnique('rally');
+        reason = `${weakest ? weakest.name : '周辺国'}への好機に備えて進路と戦力を整えます。`;
       }
     } else {
-      strategySummary = '内政と生産設備を拡充して安定した国力を築く。';
-      if (countOf('quarry') < 1) {
-        plannedAction = 'build_quarry';
-        reason = '生産基盤を広げるため石切場の建設を目指します。';
-      } else if (countOf('warehouse') < 1) {
-        plannedAction = 'build_warehouse';
-        reason = '資源の備蓄を拡大するため倉庫を増設します。';
-      } else {
-        plannedAction = 'build_farm';
-        reason = '余力あるうちに食糧生産をさらに強化します。';
-      }
+      strategySummary = '生産設備と倉庫を段階的に拡充し、最後に兵力を整える。';
+      if (countOf('farm') < 2) pushUnique('build_farm');
+      if (countOf('quarry') < 1) pushUnique('build_quarry');
+      if (countOf('warehouse') < 1) pushUnique('build_warehouse');
+      if (countOf('barracks') === 0) pushUnique('build_barracks');
+      pushUnique('train_soldier');
+      reason = '内政基盤を順序立てて整えてから軍備へ移行する方針です。';
     }
+
+    const fillers: AiPlannedAction[] = ['build_farm', 'train_soldier', 'rally', 'idle'];
+    for (const f of fillers) {
+      if (queue.length >= GAME_CONFIG.ai.planMinSteps) break;
+      pushUnique(f);
+    }
+    while (queue.length < GAME_CONFIG.ai.planMinSteps) {
+      queue.push('idle');
+    }
+
+    const actionQueue = queue.slice(0, GAME_CONFIG.ai.planMaxSteps);
+    const actionQueueLabels = actionQueue.map((a) => GAME_CONFIG.ai.actionLabels[a] ?? a);
+    const plannedAction = actionQueue[0] ?? 'idle';
 
     return {
       nationId: nation.id,
@@ -5057,15 +5066,22 @@ export class GameEngine {
       personality,
       strategySummary,
       plannedAction,
-      plannedActionLabel: GAME_CONFIG.ai.actionLabels[plannedAction] ?? plannedAction,
+      plannedActionLabel: actionQueueLabels[0] ?? (GAME_CONFIG.ai.actionLabels[plannedAction] ?? plannedAction),
+      actionQueue,
+      actionQueueLabels,
       invasionTargetNationId: targetId,
       reason,
     };
   }
 
   private applyAiPlanToNation(nation: NationState, plan: AiNationPlan): void {
+    const queue =
+      plan.actionQueue && plan.actionQueue.length > 0
+        ? plan.actionQueue.slice(0, GAME_CONFIG.ai.planMaxSteps)
+        : [plan.plannedAction];
     nation.aiStrategySummary = plan.strategySummary;
-    nation.aiPlannedAction = plan.plannedAction;
+    nation.aiActionQueue = queue;
+    nation.aiPlannedAction = queue[0] ?? 'idle';
     nation.aiPlannedTargetNationId = plan.invasionTargetNationId;
     nation.aiReason = plan.reason;
   }
@@ -5073,20 +5089,16 @@ export class GameEngine {
   private async requestAiStrategicPlan(
     reason: AiCallReason,
     detailText: string,
-    dayIndex: number,
-    isEmergency: boolean
+    dayIndex: number
   ): Promise<void> {
     if (this.aiCallInFlight) return;
     const livingEnemies = this.nations.filter((n) => !n.isPlayer && !n.defeated);
     if (livingEnemies.length === 0) return;
 
     this.aiCallInFlight = true;
-    this.lastAiCallRealMs = Date.now();
     this.lastAiPlayerSoldiersSnapshot = this.getPlayerSoldiersCount();
     const inGameDateText = this.getInGameDateText();
-    if (!isEmergency) {
-      this.lastAiPlanDay = dayIndex;
-    }
+    this.lastAiPlanDay = dayIndex;
     this.snapshotDirty = true;
 
     const cal = this.getCalendar();
@@ -5216,12 +5228,26 @@ export class GameEngine {
         }
 
         const notes: string[] = [];
-        let plannedAction: AiPlannedAction = fb.plannedAction;
-        if (typeof raw.nextAction === 'string' && validActions.has(raw.nextAction as AiPlannedAction)) {
-          plannedAction = raw.nextAction as AiPlannedAction;
-        } else {
+        let actionQueue: AiPlannedAction[] = [];
+        if (Array.isArray(raw.actionQueue)) {
+          for (const entry of raw.actionQueue) {
+            if (typeof entry === 'string' && validActions.has(entry as AiPlannedAction)) {
+              if (actionQueue.length < GAME_CONFIG.ai.planMaxSteps) {
+                actionQueue.push(entry as AiPlannedAction);
+              }
+            } else {
+              invalidCount++;
+              notes.push('行動キュー内の不正項目を除外');
+            }
+          }
+        } else if (typeof raw.nextAction === 'string' && validActions.has(raw.nextAction as AiPlannedAction)) {
+          actionQueue = [raw.nextAction as AiPlannedAction];
+        }
+
+        if (actionQueue.length === 0) {
           invalidCount++;
-          notes.push('行動種別が不正のため予備ルールで補完');
+          actionQueue = fb.actionQueue ? [...fb.actionQueue] : [fb.plannedAction];
+          notes.push('行動リストが不足または不正のため予備ルールで補完');
         }
 
         let targetId: number | null = null;
@@ -5249,13 +5275,18 @@ export class GameEngine {
           notes.push('方針または理由の文が空のため補完');
         }
 
+        const actionQueueLabels = actionQueue.map((a) => GAME_CONFIG.ai.actionLabels[a] ?? a);
+        const plannedAction = actionQueue[0] ?? 'idle';
+
         const plan: AiNationPlan = {
           nationId: nation.id,
           nationName: nation.name,
           personality: nation.personality ?? '内政重視',
           strategySummary: safeStrategy,
           plannedAction,
-          plannedActionLabel: GAME_CONFIG.ai.actionLabels[plannedAction] ?? plannedAction,
+          plannedActionLabel: actionQueueLabels[0] ?? (GAME_CONFIG.ai.actionLabels[plannedAction] ?? plannedAction),
+          actionQueue,
+          actionQueueLabels,
           invasionTargetNationId: targetId,
           reason: safeReason,
           validationNote: notes.length > 0 ? notes.join('／') : undefined,
@@ -5343,8 +5374,20 @@ export class GameEngine {
     soldiers: number,
     maxSol: number
   ): boolean {
-    const plan = nation.aiPlannedAction;
-    if (!plan || plan === 'idle' || !nation.resources) return false;
+    const queue =
+      nation.aiActionQueue && nation.aiActionQueue.length > 0
+        ? nation.aiActionQueue
+        : nation.aiPlannedAction && nation.aiPlannedAction !== 'idle'
+          ? [nation.aiPlannedAction]
+          : [];
+    if (queue.length === 0 || !nation.resources) return false;
+
+    const advanceStep = () => {
+      queue.shift();
+      nation.aiActionQueue = queue;
+      nation.aiPlannedAction = queue[0] ?? 'idle';
+      this.snapshotDirty = true;
+    };
 
     const mapActionToBuilding: Partial<Record<AiPlannedAction, BuildingType>> = {
       build_farm: 'farm',
@@ -5354,49 +5397,112 @@ export class GameEngine {
       build_barracks: 'barracks',
       build_house: 'house',
     };
-    const buildType = mapActionToBuilding[plan];
-    if (buildType) {
-      const existing = this.buildings.filter((b) => b.nationId === nation.id && b.type === buildType).length;
-      const capLimit = buildType === 'barracks' ? 2 : buildType === 'warehouse' ? 3 : 4;
-      if (existing < capLimit && this.tryAiBuildStructure(nation, buildType)) {
-        return true;
+
+    while (queue.length > 0) {
+      const plan = queue[0];
+      if (!plan || plan === 'idle') {
+        advanceStep();
+        return false;
       }
-      return false;
-    }
 
-    if (plan === 'build_bridge') {
-      const targetNation =
-        this.nations.find((o) => o.id === nation.aiPlannedTargetNationId && !o.defeated) ??
-        this.nations.find((o) => o.id !== nation.id && !o.defeated);
-      const targetCap = targetNation
-        ? this.buildings.find((b) => b.nationId === targetNation.id && b.type === 'capital')
-        : undefined;
-      if (targetCap && this.tryAiBuildBridgeToward(nation, targetCap)) {
-        return true;
+      const buildType = mapActionToBuilding[plan];
+      if (buildType) {
+        const existing = this.buildings.filter((b) => b.nationId === nation.id && b.type === buildType).length;
+        const capLimit = buildType === 'barracks' ? 2 : buildType === 'warehouse' ? 3 : 4;
+        if (existing >= capLimit) {
+          advanceStep();
+          continue;
+        }
+        if (this.tryAiBuildStructure(nation, buildType)) {
+          advanceStep();
+          return true;
+        }
+        const woodCost = GAME_CONFIG.buildings[buildType].cost.wood ?? 0;
+        if (nation.resources.wood < woodCost) {
+          nation.lastActionText = `${GAME_CONFIG.buildings[buildType].shortName}用の木を貯蓄`;
+          return true;
+        }
+        advanceStep();
+        continue;
       }
-      return false;
-    }
 
-    if (plan === 'rally') {
-      return this.tryAiRallySoldiers(nation, dayIndex);
-    }
-
-    if (plan === 'launch_invasion') {
-      if (this.tryAiLaunchInvasion(nation, dayIndex, true)) {
-        return true;
+      if (plan === 'build_bridge') {
+        const targetNation =
+          this.nations.find((o) => o.id === nation.aiPlannedTargetNationId && !o.defeated) ??
+          this.nations.find((o) => o.id !== nation.id && !o.defeated);
+        const targetCap = targetNation
+          ? this.buildings.find((b) => b.nationId === targetNation.id && b.type === 'capital')
+          : undefined;
+        if (targetCap && this.tryAiBuildBridgeToward(nation, targetCap)) {
+          advanceStep();
+          return true;
+        }
+        if (nation.resources.wood < (GAME_CONFIG.buildings.bridge.cost.wood ?? 5)) {
+          nation.lastActionText = '架橋用の木を貯蓄';
+          return true;
+        }
+        advanceStep();
+        continue;
       }
-      // 出陣できなければ訓練か召集に切り替える
-      if (soldiers < maxSol) {
-        return this.tryAiTrainOrRecruit(nation, recruits, soldiers, maxSol);
+
+      if (plan === 'rally') {
+        const rallied = this.tryAiRallySoldiers(nation, dayIndex);
+        advanceStep();
+        if (rallied) return true;
+        continue;
       }
-      return false;
+
+      if (plan === 'launch_invasion') {
+        if (dayIndex < GAME_CONFIG.ai.peaceDays || nation.invasionActive || soldiers < 3) {
+          advanceStep();
+          continue;
+        }
+        if (this.tryAiLaunchInvasion(nation, dayIndex, true)) {
+          advanceStep();
+          return true;
+        }
+        advanceStep();
+        continue;
+      }
+
+      if (plan === 'train_soldier') {
+        const hasCompletedBarracks = this.buildings.some(
+          (b) => b.nationId === nation.id && b.type === 'barracks' && b.completed
+        );
+        if (hasCompletedBarracks && soldiers + (nation.trainingQueue?.length ?? 0) >= maxSol) {
+          advanceStep();
+          continue;
+        }
+        const prevQueueLen = nation.trainingQueue?.length ?? 0;
+        const acted = this.tryAiTrainOrRecruit(nation, recruits, soldiers, maxSol);
+        if ((nation.trainingQueue?.length ?? 0) > prevQueueLen) {
+          advanceStep();
+          return true;
+        }
+        if (acted) {
+          // 兵舎の建設・完成待ちや雑兵の割当を行った場合は train_soldier を維持して次の行動で訓練開始する
+          return true;
+        }
+        const hasAnyBarracks = this.buildings.some((b) => b.nationId === nation.id && b.type === 'barracks');
+        if (!hasAnyBarracks) {
+          if (nation.resources.wood < (GAME_CONFIG.buildings.barracks.cost.wood ?? 50)) {
+            nation.lastActionText = '兵舎用の木を貯蓄';
+            return true;
+          }
+          advanceStep();
+          continue;
+        }
+        if (pop <= soldiers + recruits && recruits === 0) {
+          // 無職がいない場合は先に通常ロジックへ譲る（人口不足時はスキップ）
+          advanceStep();
+          continue;
+        }
+        return false;
+      }
+
+      advanceStep();
     }
 
-    if (plan === 'train_soldier') {
-      return this.tryAiTrainOrRecruit(nation, recruits, soldiers, maxSol);
-    }
-
-    void pop;
     return false;
   }
 
@@ -5409,6 +5515,10 @@ export class GameEngine {
     if (!nation.resources || !nation.trainingQueue) return false;
     const barrack = this.buildings.find((b) => b.nationId === nation.id && b.type === 'barracks' && b.completed);
     if (!barrack) {
+      if (this.buildings.some((b) => b.nationId === nation.id && b.type === 'barracks')) {
+        nation.lastActionText = '兵舎の完成待ち';
+        return true;
+      }
       return this.tryAiBuildStructure(nation, 'barracks');
     }
     if (recruits <= nation.trainingQueue.length && recruits + soldiers < maxSol) {
@@ -5684,33 +5794,24 @@ export class GameEngine {
     const dayIndex = Math.floor(this.totalGameHours / 24);
     const playerSoldiersNow = this.getPlayerSoldiersCount();
     if (
-      !this.aiCallInFlight &&
-      this.nations.some((n) => !n.isPlayer && !n.defeated)
+      playerSoldiersNow - this.lastAiPlayerSoldiersSnapshot >=
+      GAME_CONFIG.ai.playerSoldierSpikeDelta
     ) {
-      if (dayIndex - this.lastAiPlanDay >= GAME_CONFIG.ai.planIntervalDays) {
-        this.pendingAiEvent = null;
-        void this.requestAiStrategicPlan(
-          '定期更新',
-          `${GAME_CONFIG.ai.planIntervalDays}日ごとの定期計画更新（${dayIndex + 1}日目）`,
-          dayIndex,
-          false
-        );
-      } else if (
-        playerSoldiersNow - this.lastAiPlayerSoldiersSnapshot >=
-        GAME_CONFIG.ai.playerSoldierSpikeDelta
-      ) {
-        this.notifyAiWorldEvent(
-          '兵力急増',
-          `プレイヤーの兵士数が${this.lastAiPlayerSoldiersSnapshot}人→${playerSoldiersNow}人に急増`
-        );
-      } else if (
-        this.pendingAiEvent &&
-        Date.now() - this.lastAiCallRealMs >= GAME_CONFIG.ai.eventCooldownMs
-      ) {
-        const pending = this.pendingAiEvent;
-        this.pendingAiEvent = null;
-        void this.requestAiStrategicPlan(pending.reason, pending.detailText, dayIndex, true);
-      }
+      this.recordWorldEvent(
+        `[兵力急増] プレイヤーの兵士数が${this.lastAiPlayerSoldiersSnapshot}人→${playerSoldiersNow}人に急増`
+      );
+      this.lastAiPlayerSoldiersSnapshot = playerSoldiersNow;
+    }
+    if (
+      !this.aiCallInFlight &&
+      this.nations.some((n) => !n.isPlayer && !n.defeated) &&
+      dayIndex - this.lastAiPlanDay >= GAME_CONFIG.ai.planIntervalDays
+    ) {
+      void this.requestAiStrategicPlan(
+        '定期更新',
+        `${GAME_CONFIG.ai.planIntervalDays}日ごとの定期計画更新（${dayIndex + 1}日目）`,
+        dayIndex
+      );
     }
     this.stepAiNations(dtHours, dayIndex);
     this.stepActiveBattle(dtHours);
@@ -7847,6 +7948,10 @@ export class GameEngine {
             aiPlannedActionLabel: n.aiPlannedAction
               ? GAME_CONFIG.ai.actionLabels[n.aiPlannedAction] ?? n.aiPlannedAction
               : undefined,
+            aiActionQueueLabels:
+              n.aiActionQueue && n.aiActionQueue.length > 0
+                ? n.aiActionQueue.map((a) => GAME_CONFIG.ai.actionLabels[a] ?? a)
+                : undefined,
             aiReason: n.aiReason,
           };
         });

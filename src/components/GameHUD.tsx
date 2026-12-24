@@ -1216,6 +1216,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                               <th className="px-2.5 py-1.5 font-bold">個性</th>
                               <th className="px-2.5 py-1.5 text-right font-bold">資源（金/食/木/石）</th>
                               <th className="px-2.5 py-1.5 font-bold">直近の行動</th>
+                              <th className="px-2.5 py-1.5 font-bold">AI計画順（残り）</th>
                               <th className="px-2.5 py-1.5 font-bold">AI理由</th>
                             </>
                           )}
@@ -1262,6 +1263,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                 </td>
                                 <td className="max-w-[140px] truncate px-2.5 py-1.5 text-[#a9c7e8]">
                                   {nr.lastActionText || '—'}
+                                </td>
+                                <td
+                                  className="max-w-[220px] truncate px-2.5 py-1.5 text-[#9bc3ee]"
+                                  title={nr.aiActionQueueLabels?.join(' → ') ?? ''}
+                                >
+                                  {nr.isPlayer
+                                    ? '—'
+                                    : nr.aiActionQueueLabels && nr.aiActionQueueLabels.length > 0
+                                      ? nr.aiActionQueueLabels.join(' → ')
+                                      : nr.aiPlannedActionLabel || '—'}
                                 </td>
                                 <td
                                   className="max-w-[200px] truncate px-2.5 py-1.5 text-[#d6cebf]"

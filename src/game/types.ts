@@ -86,10 +86,11 @@ export interface NationState {
   invasionTargetIds?: string[];
   attackFormation?: FormationType;
   defenseFormation?: FormationType;
-  // 敵国AI（Gemini 3.5 Flash Lite 計画＆個性）
+  // 敵国AI（Gemini 3.1 Flash Lite 計画＆個性）
   personality?: AiPersonality;
   aiStrategySummary?: string;
   aiPlannedAction?: AiPlannedAction;
+  aiActionQueue?: AiPlannedAction[];
   aiPlannedTargetNationId?: number | null;
   aiReason?: string;
   lastRallyDay?: number;
@@ -308,6 +309,7 @@ export interface GameSnapshot {
     personality?: AiPersonality;
     aiStrategySummary?: string;
     aiPlannedActionLabel?: string;
+    aiActionQueueLabels?: string[];
     aiReason?: string;
   }>;
   nations: NationState[];
@@ -352,6 +354,8 @@ export interface AiNationPlan {
   strategySummary: string;
   plannedAction: AiPlannedAction;
   plannedActionLabel: string;
+  actionQueue?: AiPlannedAction[];
+  actionQueueLabels?: string[];
   invasionTargetNationId: number | null;
   reason: string;
   validationNote?: string;
