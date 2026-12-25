@@ -384,6 +384,32 @@ function buildOutfitTemplate(
     rightWeapon.add(0.055, 0.065, 0.34, 0, 0.42, 0, iron, 'metal', 0.26);
     rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, 0.19, iron, 'metal', 0.26);
     rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, -0.19, iron, 'metal', 0.26);
+  } else if (job === 'fisherman') {
+    // 漁師：素体2色(肌・髪)＋衣装6色＝計8色
+    const sedgeHat = 0xe8cc76;
+    const hatShade = 0xb5913b;
+    const seaCoat = 0x1d4f6e;
+    const pant = 0x2a3441;
+    const poleWood = 0x8f6233;
+    const hookMetal = 0x9aa6b5;
+
+    head.add(0.36, 0.03, 0.36, 0, 0.21, 0, sedgeHat);
+    head.add(0.24, 0.04, 0.24, 0, 0.24, 0, sedgeHat);
+    head.add(0.14, 0.035, 0.14, 0, 0.27, 0, hatShade);
+    head.add(0.018, 0.09, 0.018, -0.086, 0.115, 0.055, hatShade);
+    head.add(0.018, 0.09, 0.018, 0.086, 0.115, 0.055, hatShade);
+
+    torso.add(0.248, 0.245, 0.158, 0, 0.135, 0, seaCoat);
+    torso.add(0.258, 0.042, 0.17, 0, 0.058, 0, sedgeHat);
+    rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
+    lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
+    rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
+    lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
+    addWaraji(rShin, lShin, hatShade);
+
+    // 釣り竿・銛
+    rightWeapon.add(0.028, 0.78, 0.028, 0, 0.18, 0, poleWood, 'matte', 0.25);
+    rightWeapon.add(0.016, 0.14, 0.016, 0, 0.62, 0.04, hookMetal, 'metal', 0.25);
   } else if (job === 'carrier') {
     const hanten = 0x1d4675;
     const sash = 0xe89c28;

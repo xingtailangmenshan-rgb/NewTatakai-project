@@ -192,7 +192,7 @@ const GUIDE_STEPS: GuideStep[] = [
     id: 'build-farm',
     kind: 'build_farm',
     speaker: '案内人の民',
-    text: '木こりが動き始めましたね！今度は赤枠の「建築」→「産業」→「農場」を選びましょう。砂浜には建てられないので草原に置いてください。',
+    text: '木こりが動き始めましたね！今度は赤枠の「建築」→「産業」→「農場」を選びましょう。Ver.0.24では農場は「沼地」にのみ建てられます。',
     uiHighlight: {
       bottomTab: 'build',
       buildCategory: 'industry',
@@ -586,7 +586,7 @@ export const OpeningGuide: React.FC<OpeningGuideProps> = ({
     if (step.kind === 'build_farm') {
       return farmConstructing
         ? '農場を建設中です…完了すると次へ進みます'
-        : '目標：赤枠「建築」→「産業」→「農場」を建てる（砂浜不可）';
+        : '目標：赤枠「建築」→「産業」→「農場」を沼地に建てる';
     }
     return null;
   }, [step.kind, lumberConstructing, farmConstructing]);

@@ -124,7 +124,7 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
         aria-label={isPaused ? '時間を再開（タップまたはSpace/Enter）' : '時間を停止（タップまたはSpace/Enter）'}
         aria-pressed={isPaused}
         title={isPaused ? 'タップして停止前の速度で再開' : 'タップして時間を停止'}
-        className="group relative flex h-[92px] w-[92px] sm:h-[112px] sm:w-[112px] items-center justify-center rounded-full shadow-[0_8px_22px_rgba(0,0,0,0.5)] transition-transform active:scale-95 focus:outline-none focus-visible:ring-2"
+        className="group relative flex h-[110px] w-[110px] sm:h-[134px] sm:w-[134px] items-center justify-center rounded-full shadow-[0_8px_22px_rgba(0,0,0,0.5)] transition-transform active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f0c766]"
         style={{
           background: `radial-gradient(circle, ${PALETTE.kurogane} 50%, ${PALETTE.sumi} 100%)`,
           boxShadow: isPaused
@@ -268,9 +268,9 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
         </svg>
 
         {/* 中央デジタル時刻 */}
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pt-5">
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pt-6">
           <span
-            className="rounded px-1.5 py-[1px] font-mono text-[10px] sm:text-[11px] font-bold tracking-tight tabular-nums shadow-sm"
+            className="rounded px-1.5 py-[1px] font-mono text-[11px] sm:text-[12px] font-bold tracking-tight tabular-nums shadow-sm"
             style={{
               backgroundColor: isPaused ? PALETTE.enji : PALETTE.sumi,
               color: PALETTE.washi,
@@ -283,14 +283,14 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
 
         {/* 停止/再生インジケーター（右下） */}
         <div
-          className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full border shadow-md transition-colors"
+          className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-full border shadow-md transition-colors"
           style={{
             borderColor: isPaused ? PALETTE.sakura : PALETTE.gold,
             backgroundColor: isPaused ? PALETTE.enji : PALETTE.kurogane,
             color: PALETTE.washi,
           }}
         >
-          {isPaused ? <Play className="h-2.5 w-2.5 sm:h-3 sm:w-3 ml-0.5" /> : <Pause className="h-2.5 w-2.5 sm:h-3 sm:w-3" />}
+          {isPaused ? <Play className="h-3 w-3 sm:h-3.5 sm:w-3.5 ml-0.5" /> : <Pause className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
         </div>
       </button>
     </div>

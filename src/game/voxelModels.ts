@@ -334,7 +334,9 @@ export function buildVoxelBuilding(
   type: BuildingType,
   m: SharedVoxelMaterials,
   bannerHex = 0xeab308,
-  roofAccentHex = 0xd4a438
+  roofAccentHex = 0xd4a438,
+  wallMask = 0,
+  legacyHouse2x2 = false
 ): { group: THREE.Group; soldierSpots?: Array<{ x: number; y: number; z: number }> } {
   const group = new THREE.Group();
   const c = new VoxelBoxCollector();
@@ -569,17 +571,78 @@ export function buildVoxelBuilding(
     addNationBanner(c, -1.85, 0.18, -1.85, bannerHex, m);
 
     soldierSpots = getBarracksCourtyardLocalSpots();
+  } else if (type === 'fishery') {
+    // 3×5 漁港（8色以内：stoneDark, darkWood, timber, plaster, roofTile, straw, lanternGlow, vermilion）
+    // 陸側3×3 (z in [-2.5, +0.5], 中心 z=-1.0)
+    c.addBox(2.92, 0.18, 2.92, 0, 0, -1.0, m.stoneDark, false, true);
+    // 左奥の漁師小屋・倉庫（#サブセルと一致: x in [-1.17..-0.17], z in [-2.17..-1.17] 付近）
+    const fx = -0.58;
+    const fy = 0.18;
+    const fz = -1.52;
+    c.addBox(1.18, 0.78, 1.12, 0, 0, 0, m.plaster, true, true, fx, fy, fz);
+    c.addBox(0.11, 0.78, 0.11, -0.56, 0, 0.54, m.darkWood, true, true, fx, fy, fz);
+    c.addBox(0.11, 0.78, 0.11, 0.56, 0, 0.54, m.darkWood, true, true, fx, fy, fz);
+    c.addBox(0.42, 0.52, 0.08, 0, 0, 0.56, m.vermilion, true, true, fx, fy, fz);
+    addCurvedRoof(c, 1.56, 1.48, 0.76, 2, m.roofTile, m.darkWood, undefined, fx, fy, fz);
+
+    // 荷捌場の魚籠・木箱（x=0.85, z=-0.25）
+    c.addBox(0.75, 0.06, 0.85, 0.85, 0.18, -0.25, m.timber, false, true);
+    c.addBox(0.32, 0.24, 0.32, 0.68, 0.24, -0.35, m.straw);
+    c.addBox(0.32, 0.24, 0.32, 1.02, 0.24, -0.2, m.straw);
+    c.addBox(0.28, 0.22, 0.34, 0.85, 0.48, -0.28, m.darkWood);
+    c.addBox(0.1, 0.72, 0.1, 1.18, 0.18, -1.75, m.darkWood);
+    c.addBox(0.46, 0.22, 0.08, 1.18, 0.68, -1.75, m.vermilion);
+
+    // 海側3×2 桟橋（z in [+0.5, +2.5], 海面から支柱を立てる）
+    for (const px of [-0.52, 0.52]) {
+      for (const pz of [0.82, 1.58, 2.34]) {
+        c.addBox(0.16, 0.92, 0.16, px, -0.6, pz, m.darkWood, true, true);
+      }
+    }
+    c.addBox(1.18, 0.12, 2.15, 0, 0.2, 1.46, m.timber, true, true);
+    c.addBox(0.14, 0.24, 0.14, -0.48, 0.32, 2.32, m.darkWood);
+    c.addBox(0.14, 0.24, 0.14, 0.48, 0.32, 2.32, m.darkWood);
+    // 桟橋灯籠（lanternGlow）
+    c.addBox(0.1, 0.55, 0.1, -0.48, 0.32, 0.85, m.darkWood);
+    c.addBox(0.2, 0.2, 0.2, -0.48, 0.87, 0.85, m.lanternGlow, false, false);
   } else if (type === 'house') {
-    c.addBox(1.88, 0.16, 1.88, 0, 0, 0, m.stone, false, true);
-    c.addBox(1.38, 0.78, 1.25, 0, 0.16, -0.08, m.plaster);
-    c.addBox(0.12, 0.78, 0.12, -0.68, 0.16, 0.54, m.darkWood);
-    c.addBox(0.12, 0.78, 0.12, 0.68, 0.16, 0.54, m.darkWood);
-    c.addBox(0.12, 0.78, 0.12, -0.68, 0.16, -0.68, m.darkWood);
-    c.addBox(0.12, 0.78, 0.12, 0.68, 0.16, -0.68, m.darkWood);
-    c.addBox(0.44, 0.55, 0.08, -0.22, 0.16, 0.56, m.vermilion);
-    c.addBox(0.34, 0.28, 0.08, 0.32, 0.42, 0.56, m.lanternGlow, false, false);
-    addCurvedRoof(c, 1.98, 1.82, 0.92, 2, m.roofTile, m.roofTrim);
-    c.addBox(0.09, 0.7, 0.09, 0.78, 0.16, 0.74, m.bamboo);
+    if (legacyHouse2x2) {
+      // 旧セーブ互換：2×2民家
+      c.addBox(1.88, 0.16, 1.88, 0, 0, 0, m.stone, false, true);
+      c.addBox(1.38, 0.78, 1.25, 0, 0.16, -0.08, m.plaster);
+      c.addBox(0.12, 0.78, 0.12, -0.68, 0.16, 0.54, m.darkWood);
+      c.addBox(0.12, 0.78, 0.12, 0.68, 0.16, 0.54, m.darkWood);
+      c.addBox(0.12, 0.78, 0.12, -0.68, 0.16, -0.68, m.darkWood);
+      c.addBox(0.12, 0.78, 0.12, 0.68, 0.16, -0.68, m.darkWood);
+      c.addBox(0.44, 0.55, 0.08, -0.22, 0.16, 0.56, m.vermilion);
+      c.addBox(0.34, 0.28, 0.08, 0.32, 0.42, 0.56, m.lanternGlow, false, false);
+      addCurvedRoof(c, 1.98, 1.82, 0.92, 2, m.roofTile, m.roofTrim);
+      c.addBox(0.09, 0.7, 0.09, 0.78, 0.16, 0.74, m.bamboo);
+    } else {
+      // 仕様書18：3×3 民家（定員3人・中庭＆縁側付きの町屋デザイン）
+      c.addBox(2.88, 0.16, 2.88, 0, 0, 0, m.stone, false, true);
+      c.addBox(2.5, 0.05, 2.5, 0, 0.16, 0, m.gravel, false, true);
+      // 縁側デッキ（南側+Z）
+      c.addBox(2.02, 0.1, 0.46, 0, 0.18, 0.78, m.timber, false, true);
+      // 母屋本体
+      const hz = -0.18;
+      c.addBox(1.94, 0.92, 1.56, 0, 0.21, hz, m.plaster);
+      for (const px of [-0.96, 0.0, 0.96]) {
+        c.addBox(0.12, 0.92, 0.12, px, 0.21, hz + 0.77, m.darkWood);
+        c.addBox(0.12, 0.92, 0.12, px, 0.21, hz - 0.77, m.darkWood);
+      }
+      // 格子戸・暖簾・障子灯り
+      c.addBox(0.54, 0.62, 0.08, 0, 0.21, hz + 0.79, m.darkWood);
+      c.addBox(0.58, 0.2, 0.1, 0, 0.72, hz + 0.81, m.vermilion);
+      c.addBox(0.38, 0.34, 0.08, -0.58, 0.5, hz + 0.79, m.lanternGlow, false, false);
+      c.addBox(0.38, 0.34, 0.08, 0.58, 0.5, hz + 0.79, m.lanternGlow, false, false);
+      addCurvedRoof(c, 2.52, 2.18, 1.12, 3, m.roofTile, m.roofTrim, undefined, 0, 0, hz);
+      // 庭の飾り（石灯籠・小松・竹垣）
+      addStoneLantern(c, -1.04, 0.21, 1.05, m);
+      addMiniPine(c, 1.04, 0.21, 1.02, m);
+      c.addBox(0.08, 0.58, 0.08, -1.16, 0.21, -1.05, m.bamboo);
+      c.addBox(0.08, 0.58, 0.08, 1.16, 0.21, -1.05, m.bamboo);
+    }
   } else if (type === 'warehouse') {
     c.addBox(2.86, 0.28, 2.86, 0, 0, 0, m.stone, false, true);
     c.addBox(2.1, 1.32, 1.95, 0, 0.28, -0.1, m.plaster);
@@ -591,6 +654,156 @@ export function buildVoxelBuilding(
     addCurvedRoof(c, 2.75, 2.6, 1.56, 3, m.roofTile, m.roofTrim, accentMat);
     c.addBox(0.34, 0.26, 0.46, -0.95, 0.28, 1.12, m.straw);
     c.addBox(0.42, 0.28, 0.42, 0.95, 0.28, 1.12, m.timber);
+  } else if (type === 'watchtower') {
+    // 仕様書18：見張り台（3×3・高い石垣台座＋櫓屋根・城壁と同高さで接続）
+    c.addBox(2.88, 0.28, 2.88, 0, 0, 0, m.stoneDark);
+    c.addBox(2.38, 1.34, 2.38, 0, 0.28, 0, m.stone);
+    c.addBox(2.58, 0.2, 2.58, 0, 1.62, 0, m.stoneDark);
+    // 木造見張り床（弓兵は y=2.24 周辺に立つ）
+    c.addBox(2.26, 0.42, 2.26, 0, 1.82, 0, m.timber);
+    // 手すり・胸壁
+    c.addBox(2.34, 0.28, 0.14, 0, 2.24, -1.08, m.darkWood);
+    c.addBox(2.34, 0.28, 0.14, 0, 2.24, 1.08, m.darkWood);
+    c.addBox(0.14, 0.28, 2.34, -1.08, 2.24, 0, m.darkWood);
+    c.addBox(0.14, 0.28, 2.34, 1.08, 2.24, 0, m.darkWood);
+    // 四隅の柱と高い櫓屋根
+    for (const px of [-0.98, 0.98]) {
+      for (const pz of [-0.98, 0.98]) {
+        c.addBox(0.16, 1.25, 0.16, px, 2.24, pz, m.darkWood);
+      }
+    }
+    addCurvedRoof(c, 2.75, 2.75, 3.45, 2, m.roofTile, m.roofTrim, accentMat);
+    // 前面の石段・梯子と国旗
+    c.addBox(0.55, 0.28, 0.42, 0, 0.28, 1.26, m.stoneDark);
+    c.addBox(0.42, 1.85, 0.1, 0, 0.28, 1.22, m.darkWood);
+    addNationBanner(c, 1.02, 2.24, -0.95, bannerHex, m);
+  } else if (type === 'ballista') {
+    // 仕様書18：バリスタ（3×3・見張り台と同高さの高い石造台座＋回転式バリスタ）
+    c.addBox(2.88, 0.28, 2.88, 0, 0, 0, m.stoneDark);
+    c.addBox(2.36, 1.34, 2.36, 0, 0.28, 0, m.stone);
+    c.addBox(2.6, 0.22, 2.6, 0, 1.62, 0, m.stoneDark);
+    // 四隅の低い胸壁
+    for (const px of [-1.05, 1.05]) {
+      for (const pz of [-1.05, 1.05]) {
+        c.addBox(0.42, 0.34, 0.42, px, 1.84, pz, m.stone);
+      }
+    }
+    // 回転台座基礎
+    c.addBox(1.25, 0.22, 1.25, 0, 1.84, 0, m.timber);
+    c.addBox(0.56, 0.28, 0.4, 0, 0.28, 1.24, m.stoneDark);
+
+    // 動的回転するバリスタ弩砲本体（group.userData.ballistaTurret）
+    const turret = new THREE.Group();
+    turret.position.set(0, 2.1, 0);
+    const tc = new VoxelBoxCollector();
+    tc.addBox(0.42, 0.36, 0.42, 0, 0, 0, m.darkWood);
+    tc.addBox(0.28, 0.2, 1.48, 0, 0.34, 0.14, m.timber); // 銃床・レール
+    tc.addBox(1.86, 0.16, 0.22, 0, 0.36, 0.52, m.darkWood); // 強い弓臂
+    tc.addBox(0.2, 0.32, 0.2, -0.78, 0.28, 0.52, m.gold); // 左ねじりバネ
+    tc.addBox(0.2, 0.32, 0.2, 0.78, 0.28, 0.52, m.gold); // 右ねじりバネ
+    tc.addBox(1.66, 0.04, 0.04, 0, 0.44, 0.02, m.plaster); // 弦
+    tc.addBox(0.08, 0.08, 1.38, 0, 0.52, 0.24, m.roofTrim); // 装填矢軸
+    tc.addBox(0.18, 0.06, 0.28, 0, 0.52, 0.92, m.gold); // 矢尻
+    tc.buildInto(turret);
+    group.add(turret);
+    group.userData.ballistaTurret = turret;
+  } else if (type === 'well') {
+    // 1×1 井戸（住民生活需要・衛生）
+    c.addBox(0.92, 0.08, 0.92, 0, 0, 0, m.stoneDark, false, true);
+    c.addBox(0.68, 0.38, 0.68, 0, 0.08, 0, m.stone);
+    c.addBox(0.46, 0.08, 0.46, 0, 0.4, 0, m.paddyWater, false, false);
+    c.addBox(0.1, 0.92, 0.1, -0.34, 0.08, 0, m.darkWood);
+    c.addBox(0.1, 0.92, 0.1, 0.34, 0.08, 0, m.darkWood);
+    c.addBox(0.92, 0.14, 0.64, 0, 0.98, 0, m.roofTile);
+    c.addBox(0.18, 0.18, 0.18, 0, 0.58, 0, m.timber);
+  } else if (type === 'teahouse') {
+    // 2×2 茶屋（住民生活需要・憩い）
+    c.addBox(1.9, 0.14, 1.9, 0, 0, 0, m.gravel, false, true);
+    c.addBox(1.48, 0.72, 1.02, 0, 0.14, -0.32, m.timber);
+    c.addBox(0.55, 0.38, 0.08, 0, 0.14, 0.22, m.vermilion);
+    addCurvedRoof(c, 1.88, 1.48, 0.86, 2, m.roofTile, m.roofTrim);
+    // 前面の赤い毛氈長椅子と茶卓・傘
+    c.addBox(0.86, 0.22, 0.36, -0.45, 0.14, 0.62, m.vermilion);
+    c.addBox(0.62, 0.22, 0.36, 0.55, 0.14, 0.62, m.vermilion);
+    c.addBox(0.08, 0.82, 0.08, 0.55, 0.14, 0.62, m.darkWood);
+    c.addBox(0.74, 0.08, 0.74, 0.55, 0.94, 0.62, m.vermilion);
+  } else if (type === 'shrine') {
+    // 2×2 神社（住民生活需要・信仰）
+    c.addBox(1.92, 0.14, 1.92, 0, 0, 0, m.stone, false, true);
+    c.addBox(0.64, 0.06, 1.86, 0, 0.14, 0, m.stoneDark, false, true);
+    // 本殿（奥）
+    c.addBox(1.26, 0.76, 0.94, 0, 0.18, -0.36, m.plaster);
+    c.addBox(0.12, 0.76, 0.12, -0.62, 0.18, 0.12, m.vermilion);
+    c.addBox(0.12, 0.76, 0.12, 0.62, 0.18, 0.12, m.vermilion);
+    const rt = addCurvedRoof(c, 1.66, 1.38, 0.92, 2, m.roofTile, m.roofTrim, m.gold, 0, 0, -0.36);
+    c.addBox(0.22, 0.16, 0.22, 0, rt, -0.36, m.gold);
+    // 朱の鳥居（前面）
+    c.addBox(0.12, 0.92, 0.12, -0.44, 0.14, 0.68, m.vermilion);
+    c.addBox(0.12, 0.92, 0.12, 0.44, 0.14, 0.68, m.vermilion);
+    c.addBox(1.22, 0.12, 0.14, 0, 1.02, 0.68, m.vermilion);
+    c.addBox(1.06, 0.09, 0.1, 0, 0.82, 0.68, m.vermilion);
+  } else if (type === 'plaza') {
+    // 3×3 広場（全面石畳＋中央灯籠＋四隅の松とベンチ）
+    c.addBox(2.92, 0.14, 2.92, 0, 0, 0, m.stone, false, true);
+    c.addBox(2.58, 0.05, 2.58, 0, 0.14, 0, m.gravel, false, true);
+    c.addBox(1.1, 0.06, 2.86, 0, 0.16, 0, m.stoneDark, false, true);
+    c.addBox(2.86, 0.06, 1.1, 0, 0.16, 0, m.stoneDark, false, true);
+    addStoneLantern(c, 0, 0.2, 0, m);
+    addMiniPine(c, -1.12, 0.18, -1.12, m);
+    addMiniPine(c, 1.12, 0.18, 1.12, m);
+    c.addBox(0.75, 0.22, 0.3, 1.0, 0.18, -1.1, m.timber);
+    c.addBox(0.75, 0.22, 0.3, -1.0, 0.18, 1.1, m.timber);
+  } else if (type === 'merchant_house') {
+    // 2×2 商家（商業連動）
+    c.addBox(1.9, 0.16, 1.9, 0, 0, 0, m.stone, false, true);
+    c.addBox(1.52, 0.84, 1.12, 0, 0.16, -0.22, m.plaster);
+    c.addBox(1.58, 0.42, 0.1, 0, 0.16, 0.36, m.timber);
+    c.addBox(1.24, 0.24, 0.08, 0, 0.68, 0.38, m.vermilion);
+    c.addBox(0.32, 0.24, 0.32, -0.58, 0.16, 0.64, m.straw);
+    c.addBox(0.34, 0.24, 0.32, 0.56, 0.16, 0.64, m.darkWood);
+    addCurvedRoof(c, 1.88, 1.56, 0.98, 2, m.roofTile, m.roofTrim, accentMat, 0, 0, -0.18);
+  } else if (type === 'inn') {
+    // 3×3 旅籠（二階建て宿屋・商業＆生活需要連動）
+    c.addBox(2.88, 0.16, 2.88, 0, 0, 0, m.stone, false, true);
+    c.addBox(2.44, 0.05, 2.44, 0, 0.16, 0, m.gravel, false, true);
+    const iz = -0.16;
+    c.addBox(2.14, 0.88, 1.62, 0, 0.2, iz, m.plaster);
+    c.addBox(0.68, 0.22, 0.12, 0, 0.78, iz + 0.84, m.vermilion);
+    c.addBox(0.56, 0.58, 0.08, 0, 0.2, iz + 0.82, m.darkWood);
+    addCurvedRoof(c, 2.6, 2.15, 1.06, 2, m.roofTile, m.roofTrim, undefined, 0, 0, iz);
+    // 二階部分と高欄・灯り
+    c.addBox(1.66, 0.76, 1.24, 0, 1.48, iz, m.plaster);
+    c.addBox(1.76, 0.2, 0.1, 0, 1.48, iz + 0.68, m.vermilion);
+    c.addBox(0.42, 0.34, 0.08, -0.45, 1.72, iz + 0.63, m.lanternGlow, false, false);
+    c.addBox(0.42, 0.34, 0.08, 0.45, 1.72, iz + 0.63, m.lanternGlow, false, false);
+    addCurvedRoof(c, 2.18, 1.76, 2.22, 2, m.roofTile, m.roofTrim, accentMat, 0, 0, iz);
+    addStoneLantern(c, -1.05, 0.2, 1.05, m);
+    addStoneLantern(c, 1.05, 0.2, 1.05, m);
+  } else if (type === 'palisade') {
+    // 1×1 木柵（木材のみの簡易防御壁）
+    c.addBox(0.92, 0.14, 0.92, 0, 0, 0, m.dirt, false, true);
+    for (const px of [-0.34, -0.17, 0, 0.17, 0.34]) {
+      c.addBox(0.14, 1.02, 0.16, px, 0.14, 0, m.timber);
+      c.addBox(0.08, 0.22, 0.1, px, 1.16, 0, m.darkWood);
+    }
+    c.addBox(0.94, 0.12, 0.24, 0, 0.42, 0, m.darkWood);
+    c.addBox(0.94, 0.12, 0.24, 0, 0.82, 0, m.darkWood);
+  } else if (type === 'guard_post') {
+    // 2×2 辻番所（街道警備・安心感）
+    c.addBox(1.88, 0.16, 1.88, 0, 0, 0, m.stone, false, true);
+    c.addBox(1.36, 0.82, 1.04, 0, 0.16, -0.24, m.timber);
+    c.addBox(0.46, 0.48, 0.08, -0.3, 0.16, 0.3, m.darkWood);
+    c.addBox(0.32, 0.3, 0.08, 0.34, 0.46, 0.3, m.lanternGlow, false, false);
+    c.addBox(0.54, 0.62, 0.12, -0.58, 0.16, 0.56, m.darkWood); // 槍架
+    addCurvedRoof(c, 1.82, 1.48, 0.96, 2, m.roofTile, m.roofTrim, accentMat, 0, 0, -0.2);
+  } else if (type === 'bonfire') {
+    // 1×1 篝火（町並みの明かり・士気）
+    c.addBox(0.84, 0.18, 0.84, 0, 0, 0, m.stoneDark);
+    c.addBox(0.66, 0.22, 0.66, 0, 0.18, 0, m.stone);
+    c.addBox(0.48, 0.24, 0.16, 0, 0.34, 0, m.darkWood);
+    c.addBox(0.16, 0.24, 0.48, 0, 0.34, 0, m.darkWood);
+    c.addBox(0.34, 0.32, 0.34, 0, 0.46, 0, m.vermilion, false, false);
+    c.addBox(0.22, 0.46, 0.22, 0, 0.58, 0, m.lanternGlow, false, false);
   } else if (type === 'road') {
     c.addBox(0.96, 0.08, 0.96, 0, 0, 0, m.gravel, false, true);
   } else if (type === 'bridge') {
@@ -598,14 +811,62 @@ export function buildVoxelBuilding(
     c.addBox(0.96, 0.24, 0.1, 0, 0.12, -0.44, m.darkWood, false, true);
     c.addBox(0.96, 0.24, 0.1, 0, 0.12, 0.44, m.darkWood, false, true);
   } else if (type === 'wall') {
-    // 1×1 城壁（ベース形状。隣接接続は terrainMesh / engine 側のオートタイルで連結描画）
-    c.addBox(0.98, 0.38, 0.98, 0, 0, 0, m.stoneDark);
-    c.addBox(0.9, 1.05, 0.9, 0, 0.38, 0, m.stone);
-    c.addBox(0.96, 0.18, 0.96, 0, 1.43, 0, m.stoneDark);
-    c.addBox(0.28, 0.22, 0.28, -0.32, 1.61, -0.32, m.stone);
-    c.addBox(0.28, 0.22, 0.28, 0.32, 1.61, -0.32, m.stone);
-    c.addBox(0.28, 0.22, 0.28, -0.32, 1.61, 0.32, m.stone);
-    c.addBox(0.28, 0.22, 0.28, 0.32, 1.61, 0.32, m.stone);
+    // 仕様書18：周囲8マスの城壁/城門/見張り台ビットマスク（N=1, NE=2, E=4, SE=8, S=16, SW=32, W=64, NW=128）に応じて自動連結
+    const hasN = (wallMask & 1) !== 0;
+    const hasNE = (wallMask & 2) !== 0;
+    const hasE = (wallMask & 4) !== 0;
+    const hasSE = (wallMask & 8) !== 0;
+    const hasS = (wallMask & 16) !== 0;
+    const hasSW = (wallMask & 32) !== 0;
+    const hasW = (wallMask & 64) !== 0;
+    const hasNW = (wallMask & 128) !== 0;
+
+    // 中央芯
+    c.addBox(0.68, 0.36, 0.68, 0, 0, 0, m.stoneDark);
+    c.addBox(0.6, 1.08, 0.6, 0, 0.36, 0, m.stone);
+    c.addBox(0.68, 0.16, 0.68, 0, 1.44, 0, m.stoneDark);
+
+    // 4方向への壁腕（隙間なく密着）
+    if (hasN) {
+      c.addBox(0.68, 0.36, 0.44, 0, 0, -0.28, m.stoneDark);
+      c.addBox(0.6, 1.08, 0.44, 0, 0.36, -0.28, m.stone);
+      c.addBox(0.68, 0.16, 0.44, 0, 1.44, -0.28, m.stoneDark);
+    }
+    if (hasS) {
+      c.addBox(0.68, 0.36, 0.44, 0, 0, 0.28, m.stoneDark);
+      c.addBox(0.6, 1.08, 0.44, 0, 0.36, 0.28, m.stone);
+      c.addBox(0.68, 0.16, 0.44, 0, 1.44, 0.28, m.stoneDark);
+    }
+    if (hasE) {
+      c.addBox(0.44, 0.36, 0.68, 0.28, 0, 0, m.stoneDark);
+      c.addBox(0.44, 1.08, 0.6, 0.28, 0.36, 0, m.stone);
+      c.addBox(0.44, 0.16, 0.68, 0.28, 1.44, 0, m.stoneDark);
+    }
+    if (hasW) {
+      c.addBox(0.44, 0.36, 0.68, -0.28, 0, 0, m.stoneDark);
+      c.addBox(0.44, 1.08, 0.6, -0.28, 0.36, 0, m.stone);
+      c.addBox(0.44, 0.16, 0.68, -0.28, 1.44, 0, m.stoneDark);
+    }
+
+    // 斜め4隅の補強接続（斜め接続または直角2方向接続で隅の凹凸を綺麗に埋める）
+    if (hasNE || (hasN && hasE)) {
+      c.addBox(0.36, 1.56, 0.36, 0.32, 0, -0.32, m.stone);
+    }
+    if (hasSE || (hasS && hasE)) {
+      c.addBox(0.36, 1.56, 0.36, 0.32, 0, 0.32, m.stone);
+    }
+    if (hasSW || (hasS && hasW)) {
+      c.addBox(0.36, 1.56, 0.36, -0.32, 0, 0.32, m.stone);
+    }
+    if (hasNW || (hasN && hasW)) {
+      c.addBox(0.36, 1.56, 0.36, -0.32, 0, -0.32, m.stone);
+    }
+
+    // 胸壁・狭間（開いている方向だけに設置して見栄え良くする）
+    if (!hasN && !hasW) c.addBox(0.24, 0.22, 0.24, -0.22, 1.6, -0.22, m.stone);
+    if (!hasN && !hasE) c.addBox(0.24, 0.22, 0.24, 0.22, 1.6, -0.22, m.stone);
+    if (!hasS && !hasW) c.addBox(0.24, 0.22, 0.24, -0.22, 1.6, 0.22, m.stone);
+    if (!hasS && !hasE) c.addBox(0.24, 0.22, 0.24, 0.22, 1.6, 0.22, m.stone);
   } else if (type === 'gate_small') {
     // 1×1 小城門（左右の石柱＋上部の梁＋開閉可能な門扉）
     c.addBox(0.26, 1.65, 0.94, -0.37, 0, 0, m.stoneDark);
@@ -661,6 +922,23 @@ export function buildVoxelBuilding(
 
   c.buildInto(group);
   return soldierSpots ? { group, soldierSpots } : { group };
+}
+
+/** 仕様書18：漁港の小舟モデル（8色以内：darkWood, timber, plaster, straw, vermilion の5色構成） */
+export function createFishingBoatMesh(m: SharedVoxelMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const c = new VoxelBoxCollector();
+  // 船底・船体
+  c.addBox(0.54, 0.14, 1.24, 0, 0.0, 0, m.darkWood, true, true);
+  c.addBox(0.68, 0.16, 1.02, 0, 0.12, 0, m.timber, true, true);
+  c.addBox(0.46, 0.16, 0.24, 0, 0.14, 0.62, m.timber, true, true); // 舳先
+  c.addBox(0.12, 0.12, 0.34, 0, 0.22, -0.58, m.vermilion, true, true); // 船尾飾り
+  // マストと白帆・漁籠
+  c.addBox(0.08, 0.85, 0.08, 0, 0.2, 0.06, m.darkWood, true, true);
+  c.addBox(0.56, 0.56, 0.06, 0, 0.42, 0.12, m.plaster, true, true);
+  c.addBox(0.32, 0.18, 0.32, 0, 0.24, -0.26, m.straw, true, true);
+  c.buildInto(g);
+  return g;
 }
 
 /** 建設中の足場モデル（サイズ・長方形連動・結合最適化） */

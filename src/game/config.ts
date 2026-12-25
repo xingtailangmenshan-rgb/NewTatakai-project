@@ -20,12 +20,13 @@ export type HumanJob =
   | 'farmer'
   | 'lumberjack'
   | 'miner'
+  | 'fisherman'
   | 'carrier'
   | 'merchant'
   | 'recruit'
   | 'soldier';
 
-export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'carrier' | 'merchant' | 'soldier';
+export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'fisherman' | 'carrier' | 'merchant' | 'soldier';
 
 export type WeaponType = 'sword' | 'spear' | 'bow';
 
@@ -45,6 +46,8 @@ export type CitizenStatus =
   | '勤務中'
   | '戦闘中'
   | '警戒中'
+  | '見張り中'
+  | '出漁中'
   | '自由時間'
   | '就寝中'
   | '輸送中'
@@ -67,10 +70,22 @@ export type BuildingType =
   | 'farm'
   | 'lumber'
   | 'quarry'
+  | 'fishery'
   | 'barracks'
+  | 'watchtower'
+  | 'ballista'
   | 'wall'
   | 'gate_small'
-  | 'gate_large';
+  | 'gate_large'
+  | 'well'
+  | 'teahouse'
+  | 'shrine'
+  | 'plaza'
+  | 'merchant_house'
+  | 'inn'
+  | 'palisade'
+  | 'guard_post'
+  | 'bonfire';
 
 export type RoadKind = 'none' | 'road' | 'bridge';
 
@@ -122,6 +137,13 @@ export interface BuildingConfig {
   freeFirst?: boolean; // 最初の1つ無料
   rotatable?: boolean; // 出入口90度回転対応
   allowOutsideTerritory?: boolean; // 統治可能範囲外でも設置可能（道・橋・役所）
+  requiresSwampOnly?: boolean; // 沼地のみ設置可能（農場）
+  requiresSeaPier?: boolean; // 陸上3×3＋海3×2の桟橋が必要（漁港）
+  needsCategory?: 'hygiene' | 'rest' | 'faith' | 'plaza' | 'commerce' | 'defense';
+  livingNeedRadius?: number;
+  livingNeedScore?: number;
+  commerceRadius?: number;
+  commerceBonusRate?: number;
 }
 
 export interface WeaponConfig {
@@ -155,7 +177,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.23',
+  version: '0.24',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -287,9 +309,21 @@ export const GAME_CONFIG = {
     } as Record<1 | 2 | 3, { w: number; d: number; stone: number; mineHours: number }>,
     quarryMineHours: 1.0,
     quarryStonePerTrip: 20, // 石工が持てるのは20まで（残りはその場に残す）
-    farmWorkHours: 0.5, // 30分
+    farmWorkHours: 0.5, // 30分（モーション周期）
     farmFoodPerTrip: 5,
-    maxWorkersPerBuilding: 2, // 伐採所・石切場・農場は各2人
+    farmFoodPer2HoursPerFarmer: 6, // 仕様書18：農夫1人につき2時間で食糧6固定生産
+    fisheryTripHours: 3.0, // 仕様書18：漁船は3時間海域をさまよって帰港
+    fisheryCatchMin: 5, // 仕様書18：漁獲量ランダム5〜12
+    fisheryCatchMax: 12,
+    fallDamageMinDrop: 3.0, // 仕様書18：3マス以上落ちるとダメージ（3で10, 6で80）
+    fallDamageAt3: 10,
+    fallDamageAt6: 80,
+    ballistaRange: 8.0, // 仕様書18：バリスタ射程8マス
+    ballistaCooldownHours: 20 / 60, // 仕様書18：20分に1発
+    ballistaDamage: 50, // 仕様書18：50ダメージ
+    watchtowerRangeMultiplier: 2.0, // 仕様書18：見張り台の弓射程2倍
+    watchtowerMaxArchers: 4, // 見張り台1基あたり自動配置できる弓兵上限
+    maxWorkersPerBuilding: 2, // 伐採所・石切場・農場・漁港は各2人
   },
 
   // === 視界・発見（仕様書11） ===
@@ -309,7 +343,7 @@ export const GAME_CONFIG = {
     sleepEndHour: 6,
     workStartHour: 6,
     workEndHour: 18,
-    houseCapacity: 5,
+    houseCapacity: 3, // 仕様書18：民家1軒の定員を3人へ変更
     barracksCapacity: 10,
     walkSpeed: 1.05,
     soldierMoveSpeed: 1.85,
@@ -356,6 +390,16 @@ export const GAME_CONFIG = {
         weapon: '鉄製鶴嘴（つるはし）',
         armor: '手ぬぐい・革の前掛け',
       },
+      fisherman: {
+        label: '漁師',
+        toolLabel: '釣り竿・籠',
+        actionLabel: '漁船で魚を獲る',
+        baseHp: 100,
+        atk: 6,
+        def: 4,
+        weapon: '銛・釣り竿',
+        armor: '麦わら笠・漁師服',
+      },
       carrier: {
         label: '荷運び',
         toolLabel: '天秤棒',
@@ -399,7 +443,7 @@ export const GAME_CONFIG = {
     } as Record<HumanJob, JobProfile>,
   },
 
-  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'carrier', 'merchant', 'soldier'] as AssignableJob[],
+  assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'fisherman', 'carrier', 'merchant', 'soldier'] as AssignableJob[],
 
   // === 武器スペック ===
   weapons: {
@@ -655,10 +699,22 @@ export const GAME_CONFIG = {
       build_farm: '農場を建設',
       build_lumber: '伐採所を建設',
       build_quarry: '石切場を建設',
+      build_fishery: '漁港を建設',
       build_warehouse: '倉庫を建設',
       build_barracks: '兵舎を建設',
+      build_watchtower: '見張り台を建設',
+      build_ballista: 'バリスタを建設',
       build_house: '民家を建設',
       build_bridge: '橋を架設',
+      build_palisade: '木柵を建設',
+      build_guard_post: '辻番所を建設',
+      build_well: '井戸を建設',
+      build_teahouse: '茶屋を建設',
+      build_shrine: '神社を建設',
+      build_plaza: '広場を建設',
+      build_merchant_house: '商家を建設',
+      build_inn: '旅籠を建設',
+      build_bonfire: '篝火を建設',
       train_soldier: '兵士を訓練',
       rally: '兵を召集整列',
       launch_invasion: '侵攻を準備・出陣',
@@ -715,16 +771,50 @@ export const GAME_CONFIG = {
     },
   ] as NationPalette[],
 
-  // === 建物カテゴリ（仕様書12：5分類） ===
+  // === 建物建設上限（仕様書18：nullは無制限、設定変更しやすい構造） ===
+  buildingLimits: {
+    capital: 1,
+    office: 1,
+    market: 1,
+    warehouse: 1,
+    farm: 2,
+    lumber: 2,
+    quarry: 1,
+    fishery: 2,
+    barracks: 1,
+    watchtower: 3,
+    ballista: 2,
+    house: null,
+    wall: null,
+    gate_small: null,
+    gate_large: null,
+    road: null,
+    bridge: null,
+    well: null,
+    teahouse: null,
+    shrine: null,
+    plaza: null,
+    merchant_house: null,
+    inn: null,
+    palisade: null,
+    guard_post: null,
+    bonfire: null,
+  } as Record<BuildingType, number | null>,
+
+  // === 建物カテゴリ（仕様書12＋仕様書18拡張） ===
   buildingCategories: [
-    { id: 'civil', label: '民事', types: ['capital', 'office', 'house'] as BuildingType[] },
-    { id: 'economy', label: '経済', types: ['market', 'warehouse'] as BuildingType[] },
-    { id: 'industry', label: '産業', types: ['farm', 'lumber', 'quarry'] as BuildingType[] },
-    { id: 'military', label: '軍事', types: ['barracks', 'wall', 'gate_small', 'gate_large'] as BuildingType[] },
+    { id: 'civil', label: '民事', types: ['capital', 'office', 'house', 'well', 'teahouse', 'shrine', 'plaza'] as BuildingType[] },
+    { id: 'economy', label: '経済', types: ['market', 'warehouse', 'merchant_house', 'inn'] as BuildingType[] },
+    { id: 'industry', label: '産業', types: ['farm', 'lumber', 'quarry', 'fishery'] as BuildingType[] },
+    {
+      id: 'military',
+      label: '軍事',
+      types: ['barracks', 'watchtower', 'ballista', 'wall', 'gate_small', 'gate_large', 'palisade', 'guard_post', 'bonfire'] as BuildingType[],
+    },
     { id: 'other', label: 'その他', types: ['road', 'bridge'] as BuildingType[] },
   ] as ReadonlyArray<{ id: BuildingCategory; label: string; types: BuildingType[] }>,
 
-  // === 建物一覧（仕様書12：全資材2倍・役所・市場追加） ===
+  // === 建物一覧（仕様書12〜18） ===
   buildings: {
     capital: {
       type: 'capital',
@@ -758,7 +848,7 @@ export const GAME_CONFIG = {
       maxHp: 260,
       cost: { wood: 120, stone: 20 },
       buildHours: 1.5,
-      effectText: '統治範囲+15マス（範囲外にも建設可）',
+      effectText: '統治範囲+15マス（範囲外にも建設可・上限1）',
       description: '領土を広げる地方の庁舎。統治可能範囲の外にも建てられ、完成すると半径15マスが自国の領土になります。他国の既存領土は上書きしません。',
       maxStorageBonus: {},
       housingBonus: 0,
@@ -778,8 +868,8 @@ export const GAME_CONFIG = {
       maxHp: 80,
       cost: { wood: 2 },
       buildHours: 0,
-      effectText: '移動速度1.3倍・経路優先（木2/マス・範囲外可）',
-      description: '陸上に敷ける1マスの石畳道。統治可能範囲外にも敷設でき、標高差があると自動で階段がつながります。',
+      effectText: '移動速度1.3倍・経路優先（沼地可・木2/マス）',
+      description: '陸上や沼地に敷ける1マスの石畳道。統治可能範囲外にも敷設でき、標高差があると自動で階段がつながります。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -814,20 +904,108 @@ export const GAME_CONFIG = {
       type: 'house',
       name: '民家',
       shortName: '民家',
+      size: 3,
+      sizeX: 3,
+      sizeZ: 3,
+      category: 'civil',
+      maxHp: 180,
+      cost: { wood: 30 },
+      buildHours: 0.5,
+      effectText: '居住+3（3×3・制限なし）',
+      description: '住民3人が暮らす3×3の住まい。町屋風の庭と軒先を持ち、住民は職場に最も近い空きのある民家へ優先して移り住みます。Rキーで回転可能。',
+      maxStorageBonus: {},
+      housingBonus: 3,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+    },
+    well: {
+      type: 'well',
+      name: '井戸',
+      shortName: '井戸',
+      size: 1,
+      sizeX: 1,
+      sizeZ: 1,
+      category: 'civil',
+      maxHp: 110,
+      cost: { wood: 15, stone: 5 },
+      buildHours: 0.25,
+      effectText: '生活需要[衛生]・周囲の空腹低下を緩和（制限なし）',
+      description: '住民の暮らしに欠かせない石組みの井戸。周囲8マスの住居・職場の生活充実度を高め、空腹の減りを抑えて作業能率を支えます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: false,
+      needsCategory: 'hygiene',
+      livingNeedRadius: 9,
+      livingNeedScore: 18,
+    },
+    teahouse: {
+      type: 'teahouse',
+      name: '茶屋',
+      shortName: '茶屋',
       size: 2,
       sizeX: 2,
       sizeZ: 2,
       category: 'civil',
-      maxHp: 150,
-      cost: { wood: 30 },
+      maxHp: 130,
+      cost: { wood: 35 },
       buildHours: 0.5,
-      effectText: '居住+5',
-      description: '住民5人が暮らす住まい。住民は職場に最も近い空きのある民家へ優先して移り住みます。Rキーで回転可能。',
+      effectText: '生活需要[憩い]・移動と作業効率向上（制限なし）',
+      description: '住民が一息つく赤い毛氈の茶屋。周囲10マスの生活充実度を高め、歩く速度と作業ペースを少し引き上げます。',
       maxStorageBonus: {},
-      housingBonus: 5,
+      housingBonus: 0,
       maxSoldierBonus: 0,
       requiresCapital: true,
       rotatable: true,
+      needsCategory: 'rest',
+      livingNeedRadius: 11,
+      livingNeedScore: 24,
+    },
+    shrine: {
+      type: 'shrine',
+      name: '神社',
+      shortName: '神社',
+      size: 2,
+      sizeX: 2,
+      sizeZ: 2,
+      category: 'civil',
+      maxHp: 180,
+      cost: { wood: 40, stone: 15 },
+      buildHours: 0.8,
+      effectText: '生活需要[信仰]・士気と治安が安定（制限なし）',
+      description: '朱の鳥居を構えた町の鎮守。周囲12マスの住民の士気と生活充実度を大きく高めます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+      needsCategory: 'faith',
+      livingNeedRadius: 13,
+      livingNeedScore: 28,
+    },
+    plaza: {
+      type: 'plaza',
+      name: '広場',
+      shortName: '広場',
+      size: 3,
+      sizeX: 3,
+      sizeZ: 3,
+      category: 'civil',
+      maxHp: 180,
+      cost: { wood: 30, stone: 30 },
+      buildHours: 0.8,
+      effectText: '生活需要[交流]・街の賑わいと移動速度+（制限なし）',
+      description: '石畳と桜木・提灯を備えた開かれた広場。周囲14マスの生活充実度と賑わいを高め、通行路としても使えます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+      needsCategory: 'plaza',
+      livingNeedRadius: 14,
+      livingNeedScore: 30,
     },
     market: {
       type: 'market',
@@ -840,8 +1018,8 @@ export const GAME_CONFIG = {
       maxHp: 240,
       cost: { wood: 100 },
       buildHours: 2.0,
-      effectText: '商人5人まで・パン販売（2個1銭）・貯蓄100',
-      description: '5つの屋台と荷積場を備えた市場。荷運びが食糧（パン）を運び込み、商人が住民へパンを2個＝1銭で販売して国の金銭が増えます。',
+      effectText: '商人5人まで・パン販売（2個1銭）・貯蓄100・上限1',
+      description: '5つの屋台と荷積場を備えた市場。周囲に商家や旅籠があると売上金が増えます。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -850,6 +1028,71 @@ export const GAME_CONFIG = {
       workerJob: 'merchant',
       requiresCapital: true,
       rotatable: true,
+    },
+    warehouse: {
+      type: 'warehouse',
+      name: '倉庫',
+      shortName: '倉庫',
+      size: 3,
+      sizeX: 3,
+      sizeZ: 3,
+      category: 'economy',
+      maxHp: 150,
+      cost: { wood: 80 },
+      buildHours: 1,
+      effectText: '全資源の最大保管量+200（個別貯蔵・上限1）',
+      description: '金・食糧・木・石をそれぞれ200まで個別に保管します。満杯になると吹き出しで知らせます。',
+      maxStorageBonus: { gold: 200, food: 200, wood: 200, stone: 200 },
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+    },
+    merchant_house: {
+      type: 'merchant_house',
+      name: '商家',
+      shortName: '商家',
+      size: 2,
+      sizeX: 2,
+      sizeZ: 2,
+      category: 'economy',
+      maxHp: 160,
+      cost: { wood: 45, gold: 10 },
+      buildHours: 0.8,
+      effectText: '市場連動：周囲14マスの市場販売で金収入+25%（制限なし）',
+      description: '市場や住居の近くに建てる問屋・商家。市場でパンが売れるたびに追加の取引利益をもたらします。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+      needsCategory: 'commerce',
+      commerceRadius: 15,
+      commerceBonusRate: 0.25,
+    },
+    inn: {
+      type: 'inn',
+      name: '旅籠',
+      shortName: '旅籠',
+      size: 3,
+      sizeX: 3,
+      sizeZ: 3,
+      category: 'economy',
+      maxHp: 210,
+      cost: { wood: 70, gold: 15 },
+      buildHours: 1.2,
+      effectText: '市場連動：金収入+35%＆周囲生活需要+20（制限なし）',
+      description: '旅人や商人が逗留する二階建ての宿屋。近隣の市場取引を活性化し、街の賑わいと生活充実度を底上げします。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+      needsCategory: 'rest',
+      livingNeedRadius: 12,
+      livingNeedScore: 20,
+      commerceRadius: 18,
+      commerceBonusRate: 0.35,
     },
     farm: {
       type: 'farm',
@@ -862,16 +1105,17 @@ export const GAME_CONFIG = {
       maxHp: 150,
       cost: { wood: 40 },
       buildHours: 1,
-      effectText: '食糧+5 / 30分（最大2人・貯蔵60）',
-      description: '農夫が農場内で30分耕し、納屋へ運ぶと食糧+5が貯蔵されます。荷運びが宮廷・倉庫・市場へ搬入します。',
+      effectText: '沼地限定・農夫1人につき2時間で食糧+6（最大2人・貯蔵60・上限2）',
+      description: '沼地にのみ建設できる水田農場。農夫が勤務していると移動時間に左右されず、1人につきゲーム内2時間で食糧+6を安定生産します。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
       localStorageCap: 60,
       maxWorkers: 2,
       workerJob: 'farmer',
-      production: { resource: 'food', amount: 5, intervalHours: 0.5 },
+      production: { resource: 'food', amount: 6, intervalHours: 2.0 },
       requiresCapital: true,
+      requiresSwampOnly: true,
       rotatable: true,
     },
     lumber: {
@@ -885,7 +1129,7 @@ export const GAME_CONFIG = {
       maxHp: 150,
       cost: { wood: 40 },
       buildHours: 1,
-      effectText: '木+6 / 30分（半径10マス・最大2人）',
+      effectText: '木+6 / 30分（半径10マス・最大2人・上限2）',
       description: '木こりが半径10マス以内の木を30分かけて伐採。切った木は14日後に再生します。最初の1軒は無料。',
       maxStorageBonus: {},
       housingBonus: 0,
@@ -909,7 +1153,7 @@ export const GAME_CONFIG = {
       maxHp: 150,
       cost: { wood: 60 },
       buildHours: 1,
-      effectText: '石10/25/50（1〜2時間・最大20携行・貯蔵60）',
+      effectText: '石10/25/50（1〜2時間・最大20携行・貯蔵60・上限1）',
       description: '石工が水源性の岩や山性の岩を採掘。小(1×1:石10/1h)・中(1×2:石25/1.5h)・大(2×2:石50/2h)。掘り終えた岩は消滅し、毎日少しずつ新たに湧きます。',
       maxStorageBonus: {},
       housingBonus: 0,
@@ -921,23 +1165,27 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       rotatable: true,
     },
-    warehouse: {
-      type: 'warehouse',
-      name: '倉庫',
-      shortName: '倉庫',
-      size: 3,
+    fishery: {
+      type: 'fishery',
+      name: '漁港',
+      shortName: '漁港',
+      size: 5,
       sizeX: 3,
-      sizeZ: 3,
-      category: 'economy',
-      maxHp: 150,
-      cost: { wood: 80 },
-      buildHours: 1,
-      effectText: '全資源の最大保管量+200（個別貯蔵）',
-      description: '金・食糧・木・石をそれぞれ200まで個別に保管します。満杯になると吹き出しで知らせます。',
-      maxStorageBonus: { gold: 200, food: 200, wood: 200, stone: 200 },
+      sizeZ: 5,
+      category: 'industry',
+      maxHp: 220,
+      cost: { wood: 80, stone: 20 },
+      buildHours: 1.5,
+      effectText: '海辺専用3×5・漁船3h漁で食糧5〜12（最大2人・上限2）',
+      description: '陸3×3と海上の桟橋3×2からなる漁港（川は不可）。漁師が船を出し、海を3時間巡って食糧5〜12を持ち帰ります。Rキーで桟橋向きを回転。',
+      maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
+      localStorageCap: 60,
+      maxWorkers: 2,
+      workerJob: 'fisherman',
       requiresCapital: true,
+      requiresSeaPier: true,
       rotatable: true,
     },
     barracks: {
@@ -951,13 +1199,52 @@ export const GAME_CONFIG = {
       maxHp: 300,
       cost: { wood: 100 },
       buildHours: 2,
-      effectText: '最大兵力+10・剣/槍/弓を訓練・召集可能',
+      effectText: '最大兵力+10・剣/槍/弓を訓練・召集可能（上限1）',
       description: '住民を訓練して兵士へ育てます。「召集」で出陣中以外の全兵士を30分間整列させられます。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 10,
       requiresCapital: true,
       canTrainSoldiers: true,
+      rotatable: true,
+    },
+    watchtower: {
+      type: 'watchtower',
+      name: '見張り台',
+      shortName: '見張り台',
+      size: 3,
+      sizeX: 3,
+      sizeZ: 3,
+      category: 'military',
+      maxHp: 320,
+      cost: { stone: 50 },
+      buildHours: 1.5,
+      effectText: '3×3・防衛時に弓兵が登り射程2倍・城壁接続（上限3）',
+      description: '城壁の内側に築く高い物見櫓。周囲8マスの城壁と接続でき、防衛時に味方の弓兵が自動で登って通常の2倍（12マス）の射程で射撃します。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      isWall: true,
+      rotatable: true,
+    },
+    ballista: {
+      type: 'ballista',
+      name: 'バリスタ',
+      shortName: 'バリスタ',
+      size: 3,
+      sizeX: 3,
+      sizeZ: 3,
+      category: 'military',
+      maxHp: 300,
+      cost: { stone: 100 },
+      buildHours: 2.0,
+      effectText: '3×3・半径8マス自動追尾50ダメージ・20分/1発（上限2）',
+      description: '見張り台と同じ高さの石造台座に据えた大型弩砲。半径8マス以内の敵1体を追尾する矢をゲーム内20分に1発放ち、50ダメージを与えます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
       rotatable: true,
     },
     wall: {
@@ -971,8 +1258,8 @@ export const GAME_CONFIG = {
       maxHp: 300,
       cost: { stone: 10 },
       buildHours: 0.5,
-      effectText: '耐久300・視界と攻撃を遮断・自動連結',
-      description: '周り8マスの城壁や城門と自動でつながる防御壁。移動・攻撃・視線をすべて遮ります。',
+      effectText: '耐久300・周囲8マスの城壁/門/見張り台と自動接続',
+      description: '周囲8マスの城壁・城門・見張り台の位置に応じて形状が自動でつながる防御壁。移動・攻撃・視線を遮ります。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -1020,21 +1307,97 @@ export const GAME_CONFIG = {
       isGate: true,
       rotatable: true,
     },
+    palisade: {
+      type: 'palisade',
+      name: '木柵',
+      shortName: '木柵',
+      size: 1,
+      sizeX: 1,
+      sizeZ: 1,
+      category: 'military',
+      maxHp: 140,
+      cost: { wood: 8 },
+      buildHours: 0.2,
+      effectText: '木だけで築ける1×1防衛柵（耐久140・制限なし）',
+      description: '石を使わず木材8で素早く設置できる簡易防衛柵。敵の侵入経路を狭め、街の外縁を守ります。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      isWall: true,
+      rotatable: false,
+    },
+    guard_post: {
+      type: 'guard_post',
+      name: '辻番所',
+      shortName: '番所',
+      size: 2,
+      sizeX: 2,
+      sizeZ: 2,
+      category: 'military',
+      maxHp: 200,
+      cost: { wood: 30, stone: 10 },
+      buildHours: 0.5,
+      effectText: '2×2・街道の見張りと生活安心+16（制限なし）',
+      description: '街道や門の脇に建てる木造の警備詰め所。視界を補い、付近の住民に安心感を与えて生活充実度を高めます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: true,
+      needsCategory: 'defense',
+      livingNeedRadius: 11,
+      livingNeedScore: 16,
+    },
+    bonfire: {
+      type: 'bonfire',
+      name: '篝火',
+      shortName: '篝火',
+      size: 1,
+      sizeX: 1,
+      sizeZ: 1,
+      category: 'military',
+      maxHp: 90,
+      cost: { wood: 10 },
+      buildHours: 0.2,
+      effectText: '1×1・夜間の街角照らしと警戒士気+10（制限なし）',
+      description: '石組の上に薪を焚く城下の篝火。夜間の町並みを明るく照らし、守備意識と街の雰囲気を高めます。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      rotatable: false,
+      needsCategory: 'defense',
+      livingNeedRadius: 8,
+      livingNeedScore: 10,
+    },
   } as Record<BuildingType, BuildingConfig>,
 
   buildingOrder: [
     'capital',
     'office',
     'house',
+    'well',
+    'teahouse',
+    'shrine',
+    'plaza',
     'market',
     'warehouse',
+    'merchant_house',
+    'inn',
     'farm',
     'lumber',
     'quarry',
+    'fishery',
     'barracks',
+    'watchtower',
+    'ballista',
     'wall',
     'gate_small',
     'gate_large',
+    'palisade',
+    'guard_post',
+    'bonfire',
     'road',
     'bridge',
   ] as BuildingType[],
@@ -1065,3 +1428,8 @@ export const GAME_CONFIG = {
     snow: { name: '雪山', topHex: 0xf1f5f9, sideHex: 0x7c8693 },
   } as Record<BiomeType, { name: string; topHex: number; sideHex: number }>,
 } as const;
+
+export function getBuildingLimit(type: BuildingType): number | null {
+  return GAME_CONFIG.buildingLimits[type] ?? null;
+}
+

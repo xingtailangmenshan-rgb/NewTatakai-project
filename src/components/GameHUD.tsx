@@ -12,8 +12,6 @@ import {
   Hand,
   MapPin,
   Minus,
-  Pause,
-  Play,
   Plus,
   RotateCw,
   Swords,
@@ -155,10 +153,6 @@ function formatBuildTime(hours: number): string {
   return `${m}分`;
 }
 
-function formatClock(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-}
-
 function formatMmSs(hours: number): string {
   const totalMin = Math.max(0, Math.ceil(hours * 60));
   const h = Math.floor(totalMin / 60);
@@ -189,6 +183,10 @@ function getStatusTextClass(status: CitizenStatus): string {
       return 'text-[#f07c70]';
     case '警戒中':
       return 'text-[#f59e0b]';
+    case '見張り中':
+      return 'text-[#38bdf8]';
+    case '出漁中':
+      return 'text-[#67e8f9]';
     case '自由時間':
       return 'text-[#7fd17c]';
     case '就寝中':
@@ -303,6 +301,37 @@ const CitizenStatusPanel: React.FC<{
           </div>
         )}
 
+        {/* 仕様書18：住民の生活需要 */}
+        {typeof citizen.needScore === 'number' && (
+          <div className="border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[#c9bfae]">生活充実度</span>
+              <span
+                className={`font-bold tabular-nums ${
+                  citizen.needScore >= 60
+                    ? 'text-[#7fd17c]'
+                    : citizen.needScore >= 25
+                      ? 'text-[#f5cb5c]'
+                      : 'text-[#a89f8e]'
+                }`}
+              >
+                {Math.round(citizen.needScore)} / 100
+              </span>
+            </div>
+            <div className="mt-1 h-1.5 w-full bg-[#13110e]">
+              <div
+                className="h-full bg-[#5cc997] transition-all"
+                style={{ width: `${Math.max(0, Math.min(100, citizen.needScore))}%` }}
+              />
+            </div>
+            {citizen.needSummary && (
+              <div className="mt-1 text-[10px] leading-snug text-[#b4aa98]">
+                {citizen.needSummary}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-1.5 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[#a89f8e]">攻撃力</span>
@@ -349,6 +378,14 @@ const CitizenStatusPanel: React.FC<{
                 <dt className="shrink-0 text-[#a89f8e]">視認</dt>
                 <dd className="font-bold text-white">
                   {citizen.spottedActive ? '発見されている' : '敵を発見中'}
+                </dd>
+              </div>
+            )}
+            {citizen.stationedTowerName && (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="shrink-0 text-[#a89f8e]">配置場所</dt>
+                <dd className="truncate text-right font-bold text-[#38bdf8]">
+                  {citizen.stationedTowerName}（射程2倍）
                 </dd>
               </div>
             )}
@@ -739,6 +776,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         e.preventDefault();
         onDemolishRoadAt(snap.selectedGround.tx, snap.selectedGround.tz);
         onCloseGround();
+      } else if (
+        e.key === 'Enter' &&
+        snap.activeBuildType &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'BUTTON' &&
+        !snap.showOpeningGuide
+      ) {
+        const roadValid =
+          (snap.activeBuildType === 'road' || snap.activeBuildType === 'bridge') &&
+          Boolean(snap.roadBatch && snap.roadBatch.validCount > 0 && snap.roadBatch.canAfford);
+        const buildingValid = Boolean(snap.lockedPlacement && snap.lockedPlacement.valid);
+        if (roadValid || buildingValid) {
+          e.preventDefault();
+          onConfirmPlacement();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -746,11 +798,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   }, [
     activeTab,
     snap.activeBuildType,
+    snap.lockedPlacement,
+    snap.roadBatch,
+    snap.showOpeningGuide,
     snap.invasion.planningMode,
     snap.selectedBuilding,
     snap.selectedGround,
     onCloseGround,
     onDemolishRoadAt,
+    onConfirmPlacement,
   ]);
 
   const toggleTab = (tab: Exclude<DockTab, null>) => {
@@ -806,9 +862,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       onKeyDown={() => gameAudio.unlock()}
     >
       <GameBgmPlayer snap={snap} />
-      {/* === 上部バー === */}
+      {/* === 上部バー（左上の1.2倍時計盤と重ならないよう左側余白を確保） === */}
       <header
-        className="ui-panel pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 px-2 sm:px-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]"
+        className="ui-panel pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 pl-[124px] pr-2 sm:pl-[150px] sm:pr-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]"
         data-ui-block="true"
         onPointerDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
@@ -1020,10 +1076,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       </header>
 
-      {/* === 画面左下：室町時代の12色時計盤 & 回転方位盤（画面サイズに応じて下部ドックと重ならない位置に配置） === */}
+      {/* === 画面左上：室町時代の12色時計盤 & 回転方位盤（1.2倍サイズ・他UI非重複） === */}
       <div
         data-guide-id="guide-clock"
-        className="fixed left-2 bottom-[68px] md:left-3 md:bottom-3 z-20"
+        className="fixed left-2 top-1.5 z-30"
       >
         <MuromachiClock
           hour={snap.hour}
@@ -1044,7 +1100,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* === チート配置／削除ツール実行中バナー === */}
       {snap.cheatActive && snap.cheatTool !== 'none' && (
-        <div className="pointer-events-auto fixed left-1/2 top-14 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-950/95 px-3 py-1.5 text-xs font-bold text-emerald-100 shadow-lg">
+        <div className="pointer-events-auto fixed left-[calc(50%+58px)] sm:left-1/2 top-14 z-30 flex max-w-[calc(100vw-134px)] -translate-x-1/2 items-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-950/95 px-3 py-1.5 text-xs font-bold text-emerald-100 shadow-lg">
           <span>
             {snap.cheatTool === 'spawn_citizen'
               ? '市民配置ツール（地面をタップ）'
@@ -1135,12 +1191,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* === 上部UI拡張ポップオーバー（資源収支平均／人口職業内訳／兵士兵種内訳） === */}
-      {activeTopPopover && (
+      {/* === 上部UI拡張ポップオーバー（資源収支／人口職業内訳／兵士兵種内訳） === */}
+      {activeTopPopover && (() => {
+        const isSmallViewport = typeof window !== 'undefined' && window.innerWidth < 430;
+        const clockRightGuard = typeof window !== 'undefined' && window.innerWidth >= 640 ? 150 : 124;
+        const maxLeft = typeof window !== 'undefined' ? window.innerWidth - 286 : 400;
+        const popoverLeft = isSmallViewport
+          ? Math.max(8, Math.min(maxLeft, activeTopPopover.left))
+          : Math.max(clockRightGuard, Math.min(maxLeft, activeTopPopover.left));
+        return (
         <div
-          className="ui-panel pointer-events-auto fixed top-14 z-30 w-[min(278px,92vw)] border border-[#d4af6a] bg-[#1c1a17]/98 p-3 text-xs text-[#f3efe6] shadow-[0_12px_32px_rgba(0,0,0,0.72)]"
+          className="ui-panel pointer-events-auto fixed z-30 w-[min(278px,92vw)] border border-[#d4af6a] bg-[#1c1a17]/98 p-3 text-xs text-[#f3efe6] shadow-[0_12px_32px_rgba(0,0,0,0.72)]"
           style={{
-            left: Math.max(8, Math.min(window.innerWidth - 286, activeTopPopover.left)),
+            top: isSmallViewport ? 124 : 56,
+            left: popoverLeft,
           }}
         >
           {(() => {
@@ -1183,9 +1247,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       <span className="font-bold text-[#d8d0c0]">{snap.recruitCount}人</span>
                     </div>
                   </div>
-                  <div className="mt-2.5 border-t border-[#342f26] pt-2 text-[10px] leading-relaxed text-[#cfc7b8]">
+                  <div className="mt-2 flex items-center justify-between border border-[#332e25] bg-[#24211c] px-2.5 py-1 text-[11px] tabular-nums">
+                    <span className="text-[#b4aa98]">街の生活充実度（平均）</span>
+                    <span className="font-bold text-[#5cc997]">{Math.round(snap.avgNeedScore)} / 100</span>
+                  </div>
+                  <div className="mt-2 border-t border-[#342f26] pt-2 text-[10px] leading-relaxed text-[#cfc7b8]">
                     <span className="font-bold text-[#d4af6a]">人口の増やし方：</span>
-                    「宮廷」をクリックして「移住者を招く」を実行すると増えます。上限を増やすには「民家」を建ててください。
+                    「宮廷」をクリックして「移住者を招く」を実行すると増えます。上限を増やすには「民家」（1棟で+3人）を建ててください。
                   </div>
                 </>
               );
@@ -1316,7 +1384,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {/* === 製作者チートモーダル === */}
       {snap.cheatActive && engineRef.current && (
@@ -1384,33 +1453,46 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* === 上部中央通知（調査凡例・決戦バナー・侵略警告・建設バー・侵略選択バー・トースト） === */}
-      <div className="pointer-events-none mt-2 flex flex-col items-center gap-2 px-4">
+      <div className="pointer-events-none mt-2 flex flex-col items-center gap-2 pl-[122px] pr-3 sm:pl-[148px] md:px-4">
         {snap.inspectionOverlayVisible && (
-          <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border border-[#22d3ee]/70 bg-[#141a1e]/94 px-3 py-1.5 text-[11px] font-bold text-[#e6f6f9] shadow-md">
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 bg-[#ef4444]" />
-              <span>進入不可（壁・塀・水）</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 bg-[#ec4899]" />
-              <span>出入口</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 bg-[#3b82f6]" />
-              <span>職員・整列位置（兵舎・市場）</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 bg-[#10b981]" />
-              <span>荷物・作業位置</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-0.5 w-3 bg-[#facc15]" />
-              <span>移動経路</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 border border-[#facc15] bg-[#a855f7]/60" />
-              <span>計画（地区・道・城壁）</span>
-            </span>
+          <div className="ui-panel pointer-events-auto flex flex-col items-center gap-1.5 border border-[#22d3ee]/70 bg-[#141a1e]/94 px-3 py-2 text-[11px] font-bold text-[#e6f6f9] shadow-md">
+            <div className="text-[10px] tracking-wider text-[#67e8f9]">【調査モード：伐採所・木こり経路判定】</div>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#ef4444]" />
+                <span>立ち入り不可（水・沼・建物）</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#f59e0b]" />
+                <span>孤立マス（到達不可）</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#10b981]/70" />
+                <span>通行可能マス</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#38bdf8]" />
+                <span>到達可能な木</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#f97316]" />
+                <span>到達不可の木（川で孤立）</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 border-t border-[#26353d] pt-1 text-[10px] text-[#bce3eb]">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#ec4899]" />
+                <span>出入口</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 bg-[#3b82f6]" />
+                <span>職員位置</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-0.5 w-3 bg-[#facc15]" />
+                <span>移動経路</span>
+              </span>
+            </div>
           </div>
         )}
         {snap.battle && snap.battle.active && !snap.defeat && !snap.victory && (
@@ -1595,10 +1677,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <span className="font-bold text-[#88df84]">
                 {snap.lockedPlacement
                   ? '仮置き中（矢印で移動・Rで回転・「決定」で建設）'
-                  : '建設可能（左クリックで仮置き）'}
+                  : snap.activeBuildType === 'farm'
+                    ? '沼地に建設可能（タップ／クリックで仮置き）'
+                    : snap.activeBuildType === 'fishery'
+                      ? '海岸＋海に建設可能（Rで桟橋回転）'
+                      : '建設可能（タップ／クリックで仮置き）'}
               </span>
             ) : (
-              <span className="text-[#c5bcab]">マスをクリックして仮置き</span>
+              <span className="text-[#c5bcab]">
+                {snap.activeBuildType === 'farm'
+                  ? '沼地マスを選択して仮置き'
+                  : snap.activeBuildType === 'fishery'
+                    ? '陸3×3＋海桟橋3×2が重なる海岸を選択（Rで回転）'
+                    : 'マスを選択して仮置き'}
+              </span>
             )}
 
             {/* 回転ボタン（出入口90度回転対応建物） */}
@@ -1723,9 +1815,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <div>
                   <div className="text-xs font-bold text-[#f5cb5c]">{inspectedCfg.name}</div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[#c7beae] tabular-nums">
-                    <span>{inspectedCfg.size}×{inspectedCfg.size}マス</span>
+                    <span>
+                      {inspectedCfg.sizeX ?? inspectedCfg.size}×{inspectedCfg.sizeZ ?? inspectedCfg.size}マス
+                    </span>
                     <span>·</span>
-                    <span>木{inspectedCfg.cost.wood ?? 0}</span>
+                    <span>
+                      {(() => {
+                        const c = inspectedCfg.cost;
+                        const parts: string[] = [];
+                        if ((c.wood ?? 0) > 0) parts.push(`木${c.wood}`);
+                        if ((c.stone ?? 0) > 0) parts.push(`石${c.stone}`);
+                        if ((c.gold ?? 0) > 0) parts.push(`金${c.gold}`);
+                        if ((c.food ?? 0) > 0) parts.push(`食${c.food}`);
+                        return parts.length > 0 ? parts.join(' ') : '無料';
+                      })()}
+                    </span>
                     <span>·</span>
                     <span>{formatBuildTime(inspectedCfg.buildHours)}</span>
                     {inspectedCfg.maxHp > 0 && (
@@ -1734,6 +1838,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         <span>HP{inspectedCfg.maxHp}</span>
                       </>
                     )}
+                    <span>·</span>
+                    <span className="text-[#f5cb5c]">
+                      {snap.buildingLimits[inspectedCfg.type] !== null
+                        ? `上限${snap.buildingLimits[inspectedCfg.type]}棟`
+                        : '制限なし'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1827,7 +1937,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     const cfg = GAME_CONFIG.buildings[bType];
                     if (cfg.unique && snap.hasCapital) return null;
 
-                    const locked = Boolean(cfg.requiresCapital && !snap.hasCapital);
+                    const limit = snap.buildingLimits[bType];
+                    const used = snap.buildingUsageCount[bType] ?? 0;
+                    const remaining = limit !== null ? Math.max(0, limit - used) : null;
+                    const limitReached = remaining !== null && remaining <= 0;
+                    const locked = Boolean(cfg.requiresCapital && !snap.hasCapital) || limitReached;
                     const isFree =
                       (bType === 'capital' && Boolean(snap.freeCapitalAvailable)) ||
                       (bType === 'lumber' && Boolean(snap.freeLumberAvailable)) ||
@@ -1847,6 +1961,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
                     const producesDeficit =
                       (bType === 'farm' && snap.dailyNet.food < 0) ||
+                      (bType === 'fishery' && snap.dailyNet.food < 0) ||
                       (bType === 'lumber' && snap.dailyNet.wood < 0) ||
                       (bType === 'quarry' && snap.dailyNet.stone < 0);
 
@@ -1869,7 +1984,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                           setInspectedBuildType(bType);
                         }}
                         onClick={() => handleBuildClick(bType, locked)}
-                        className={`flex min-w-[144px] w-[148px] shrink-0 cursor-pointer select-none flex-col items-center justify-between gap-2 border-2 px-3 py-3 text-center transition-colors ${
+                        className={`flex min-w-[144px] w-[148px] shrink-0 cursor-pointer select-none flex-col items-center justify-between gap-2 border-2 px-3 py-3 text-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f0c766] ${
                           guideTargetBuild
                             ? 'border-[#ef4444] ring-2 ring-[#ef4444] bg-[#361d1b] shadow-[0_0_16px_rgba(239,68,68,0.85)]'
                             : selected || inspected
@@ -1877,10 +1992,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                               : highlightRed
                                 ? 'border-[#ef4444] bg-[#2e1f1e] hover:bg-[#3b2523]'
                                 : 'border-[#383228] bg-[#26231e] hover:border-[#8f7a53] hover:bg-[#2f2b24]'
-                        } disabled:cursor-not-allowed disabled:opacity-40`}
+                        } disabled:cursor-not-allowed disabled:opacity-45`}
                       >
-                        <div className="flex h-14 w-14 items-center justify-center border border-[#3d372c] bg-[#191714]">
+                        <div className="relative flex h-14 w-14 items-center justify-center border border-[#3d372c] bg-[#191714]">
                           <BuildingGlyph type={bType} className="h-10 w-10" />
+                          <span
+                            className={`absolute -right-2 -top-1.5 rounded border px-1 py-0 text-[9px] font-bold tabular-nums ${
+                              limitReached
+                                ? 'border-[#b91c1c] bg-[#450a0a] text-[#fca5a5]'
+                                : limit !== null
+                                  ? 'border-[#7c6943] bg-[#262015] text-[#f5cb5c]'
+                                  : 'border-[#3e5745] bg-[#142319] text-[#8be388]'
+                            }`}
+                          >
+                            {limit !== null
+                              ? limitReached
+                                ? `上限 ${used}/${limit}`
+                                : `残${remaining}/${limit}`
+                              : '無制限'}
+                          </span>
                         </div>
                         <div className="w-full">
                           <div className="truncate text-sm font-bold text-[#f7f1e3]">
@@ -1920,9 +2050,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                               )}
                             </div>
                           )}
-                          {producesDeficit && (
+                          {producesDeficit && !limitReached && (
                             <div className="mt-1 text-[10px] font-bold text-[#fca5a5]">
                               収支赤字を補う
+                            </div>
+                          )}
+                          {limitReached && (
+                            <div className="mt-1 text-[10px] font-bold text-[#f07c70]">
+                              上限到達
                             </div>
                           )}
                         </div>

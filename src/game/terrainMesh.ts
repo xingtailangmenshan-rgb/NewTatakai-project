@@ -300,7 +300,7 @@ export interface TerrainVisuals {
   removeTreeById: (id: number, lumberId?: string | null, removedAtHours?: number) => boolean;
   regrowOneTreeForLumber: (lumberId: string) => boolean;
   regrowExpiredDecor: (currentGameHours: number) => boolean;
-  getTreeObstaclesNear: (wx: number, wz: number, radius: number) => Array<{ wx: number; wz: number }>;
+  getTreeObstaclesNear: (wx: number, wz: number, radius: number) => Array<{ id: number; wx: number; wz: number }>;
   getDecorStateSnapshot: () => SavedDecorState[];
   restoreDecorState: (saved: SavedDecorState[]) => void;
   setGridVisible: (visible: boolean) => void;
@@ -1946,11 +1946,11 @@ export function createTerrainVisuals(
     wx: number,
     wz: number,
     radius: number
-  ): Array<{ wx: number; wz: number }> => {
+  ): Array<{ id: number; wx: number; wz: number }> => {
     const cx = Math.floor(wx + half);
     const cz = Math.floor(wz + half);
     const r = Math.ceil(radius);
-    const out: Array<{ wx: number; wz: number }> = [];
+    const out: Array<{ id: number; wx: number; wz: number }> = [];
     for (let z = cz - r; z <= cz + r; z++) {
       for (let x = cx - r; x <= cx + r; x++) {
         if (x < 0 || z < 0 || x >= size || z >= size) continue;
@@ -1963,7 +1963,7 @@ export function createTerrainVisuals(
             const twx = d.tx - half + 0.5 + d.ox;
             const twz = d.tz - half + 0.5 + d.oz;
             if (Math.hypot(twx - wx, twz - wz) <= radius) {
-              out.push({ wx: twx, wz: twz });
+              out.push({ id: d.id, wx: twx, wz: twz });
             }
           }
         }

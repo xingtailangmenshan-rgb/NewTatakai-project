@@ -71,12 +71,108 @@ export function isTilePassable(
   return true;
 }
 
-/** 2つの隣接タイルが段差・対角抜け的に渡れるか */
-function canStepBetween(from: TileData, to: TileData): boolean {
+export function computeFallDamage(dropHeight: number): number {
+  const minDrop = GAME_CONFIG.economy.fallDamageMinDrop ?? 3.0;
+  if (dropHeight < minDrop - 1e-4) return 0;
+  const d3 = GAME_CONFIG.economy.fallDamageAt3 ?? 10;
+  const d6 = GAME_CONFIG.economy.fallDamageAt6 ?? 80;
+  const raw = d3 + (dropHeight - 3.0) * ((d6 - d3) / 3.0);
+  return Math.max(1, Math.round(raw));
+}
+
+function getMaxClimbStep(from: TileData, to: TileData): number {
   if (from.road === 'bridge' || to.road === 'bridge') {
-    return Math.abs(to.height - from.height) <= 1.25;
+    return 1.25;
   }
-  return Math.abs(to.height - from.height) <= GAME_CONFIG.map.maxStepForLandRoute + 0.05;
+  return GAME_CONFIG.map.maxStepForLandRoute + 0.05;
+}
+
+/**
+ * 崖下への降下時に「落ちた先から元の大地/高さへ自力で戻れるか」を限定BFSで検証する（孤立穴への落下防止）
+ */
+export function canReturnFromDrop(
+  map: MapData,
+  landTile: TileData,
+  sourceHeight: number,
+  options?: Pick<FindPathOptions, 'allowBuildingIds' | 'canEnterBuildingTile' | 'isTileBlocked' | 'getBreachCost'>,
+  maxVisited = 220
+): boolean {
+  const size = map.size;
+  const startIdx = landTile.z * size + landTile.x;
+  const queue = new Int32Array(maxVisited);
+  const visited = new Set<number>([startIdx]);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    const curT = map.tiles[cur];
+    if (curT.height >= sourceHeight - 0.05) {
+      return true;
+    }
+    const cx = cur % size;
+    const cz = (cur / size) | 0;
+    for (let d = 0; d < 4; d++) {
+      const dx = d === 0 ? 1 : d === 1 ? -1 : 0;
+      const dz = d === 2 ? 1 : d === 3 ? -1 : 0;
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+      const nIdx = nz * size + nx;
+      if (visited.has(nIdx)) continue;
+      const nt = map.tiles[nIdx];
+      if (
+        !isTilePassable(
+          nt,
+          options?.allowBuildingIds,
+          options?.canEnterBuildingTile,
+          options?.isTileBlocked,
+          options?.getBreachCost
+        )
+      ) {
+        continue;
+      }
+      const maxUp = getMaxClimbStep(curT, nt);
+      // 帰還可能判定：登り0.5以下・降りも0.5以下（別の片道崖に依存せず歩いて戻れる経路があるか）
+      if (nt.height - curT.height > maxUp) continue;
+      if (curT.height - nt.height > maxUp) continue;
+      visited.add(nIdx);
+      if (tail < maxVisited) {
+        queue[tail++] = nIdx;
+      } else {
+        // 広大な平地・海岸に出られた場合は孤立穴ではないため帰還可能とみなす
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 2つの隣接タイルが段差的に渡れるか（登りは0.5まで、下りは戻れる先なら段差制限なし） */
+function canStepBetween(
+  map: MapData,
+  from: TileData,
+  to: TileData,
+  options: FindPathOptions,
+  returnCache?: Map<number, boolean>
+): boolean {
+  const dh = to.height - from.height;
+  const maxUp = getMaxClimbStep(from, to);
+  if (dh > 0) {
+    return dh <= maxUp;
+  }
+  const drop = -dh;
+  if (drop <= maxUp) {
+    return true;
+  }
+  const key = (to.z * map.size + to.x) * 32 + Math.round(from.height * 2);
+  if (returnCache && returnCache.has(key)) {
+    return returnCache.get(key)!;
+  }
+  const ok = canReturnFromDrop(map, to, from.height, options);
+  if (returnCache) returnCache.set(key, ok);
+  return ok;
 }
 
 export function findNearestPassableTile(
@@ -318,6 +414,8 @@ function findPathWorldInternal(
     (goalTile.z - startTile.z) * (goalTile.z - startTile.z);
   const maxRangeSq = options.maxRange ? options.maxRange * options.maxRange : Infinity;
 
+  const returnCache = new Map<number, boolean>();
+
   while (open.size > 0 && expanded < maxExpanded) {
     const cur = open.pop();
     if (_closed[cur] === stamp) continue;
@@ -364,7 +462,7 @@ function findPathWorldInternal(
         )
       )
         continue;
-      if (!canStepBetween(curTile, nt)) continue;
+      if (!canStepBetween(map, curTile, nt, options, returnCache)) continue;
       if (dx === 0 || dz === 0) {
         if (options.canCrossTileEdge && !options.canCrossTileEdge(cx, cz, nx, nz)) {
           continue;
@@ -378,8 +476,8 @@ function findPathWorldInternal(
         if (
           !isTilePassable(s1, options.allowBuildingIds, options.canEnterBuildingTile, options.isTileBlocked, options.getBreachCost) ||
           !isTilePassable(s2, options.allowBuildingIds, options.canEnterBuildingTile, options.isTileBlocked, options.getBreachCost) ||
-          !canStepBetween(curTile, s1) ||
-          !canStepBetween(curTile, s2)
+          !canStepBetween(map, curTile, s1, options, returnCache) ||
+          !canStepBetween(map, curTile, s2, options, returnCache)
         ) {
           continue;
         }
@@ -396,7 +494,16 @@ function findPathWorldInternal(
 
       const costMul =
         nt.road === 'road' ? roadCostMul : nt.road === 'bridge' ? bridgeCostMul : 1.0;
-      const slopePenalty = Math.abs(nt.height - curTile.height) * 0.25;
+      const dh = nt.height - curTile.height;
+      let slopePenalty = 0;
+      if (dh < 0) {
+        const drop = -dh;
+        const dmg = computeFallDamage(drop);
+        // 落下ダメージが発生する段差(>=3)には重いコストを与え、無傷の遠回りルートを優先させる
+        slopePenalty = dmg > 0 ? 28 + dmg * 0.9 : drop * 0.25;
+      } else {
+        slopePenalty = dh * 0.3;
+      }
       let breachPenalty = 0;
       if (
         nt.buildingId !== null &&

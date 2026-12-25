@@ -1,6 +1,6 @@
 import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type MarchStyle, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
 import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
-import type { AiCallHistoryEntry, DailyResourceNetEntry, EnemyActionLogEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
+import type { AiCallHistoryEntry, DailyResourceNetEntry, EnemyActionLogEntry, FishingBoatState, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
 /**
  * 仕様書5・15：IndexedDB セーブ／ロード基盤（手動3枠＋オートセーブ別枠0）
@@ -78,6 +78,10 @@ export interface SavedBuilding {
   wasFreeBuild?: boolean;
   gateOpen?: boolean;
   storedResources?: Partial<ResourceAmount>;
+  wallMask?: number;
+  ballistaCooldownHours?: number;
+  fishingBoats?: FishingBoatState[];
+  legacyHouse2x2?: boolean;
 }
 
 export interface SavedCitizen {
@@ -145,6 +149,10 @@ export interface SavedCitizen {
   manualTargetX?: number;
   manualTargetZ?: number;
   manualTargetId?: string | null;
+  stationedTowerId?: string | null;
+  stationedTowerSlot?: number;
+  needScore?: number;
+  needSummary?: string;
 }
 
 export interface SavedGameData {

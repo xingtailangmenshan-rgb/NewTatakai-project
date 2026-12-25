@@ -60,6 +60,23 @@ export interface MapData {
   capitalSpots: Array<{ x: number; z: number }>;
 }
 
+export interface FishingBoatState {
+  id: string;
+  buildingId: string;
+  nationId: number;
+  slotIndex: number;
+  workerId?: string | null;
+  phase: 'docked' | 'sailing' | 'returning';
+  tripTimerHours: number;
+  catchAmount: number;
+  x: number;
+  z: number;
+  rotY: number;
+  targetX: number;
+  targetZ: number;
+  retargetTimer: number;
+}
+
 export interface BuildingInstance {
   id: string;
   type: BuildingType;
@@ -87,6 +104,10 @@ export interface BuildingInstance {
   gateOpen?: boolean; // 城門の現在の開閉状態
   soldierSpots?: Array<{ x: number; y: number; z: number }>;
   storedResources?: Partial<ResourceAmount>; // 仕様書12：宮廷・倉庫ごとの個別貯蔵量
+  wallMask?: number; // 仕様書18：城壁の周囲8マス接続ビットマスク
+  ballistaCooldownHours?: number; // 仕様書18：バリスタ発射クールタイム
+  fishingBoats?: FishingBoatState[]; // 仕様書18：漁港の漁船一覧
+  legacyHouse2x2?: boolean; // 旧セーブ互換の2×2民家保持用
 }
 
 export interface NationState {
@@ -176,7 +197,7 @@ export interface TownPlanRoadTile {
 export interface TownPlanWallTile {
   tx: number;
   tz: number;
-  kind: 'wall' | 'gate_small' | 'gate_large';
+  kind: 'wall' | 'gate_small' | 'gate_large' | 'watchtower' | 'ballista';
   rotation: number;
   built?: boolean;
   distToEnemy?: number;
@@ -333,6 +354,9 @@ export interface CitizenSnapshot {
   spotterActive?: boolean;
   manualOrder?: 'move' | 'attack_target' | 'hold' | null;
   manualTargetLabel?: string | null;
+  needScore?: number;
+  needSummary?: string;
+  stationedTowerName?: string | null;
   jobDetails: Array<{ label: string; value: string }>;
 }
 
@@ -444,6 +468,9 @@ export interface GameSnapshot {
   hasCapital: boolean;
   hasCompletedBarracks: boolean;
   completedBuildingsCount: Record<BuildingType, number>;
+  buildingUsageCount: Record<BuildingType, number>;
+  buildingLimits: Record<BuildingType, number | null>;
+  avgNeedScore: number;
   constructing: Array<{
     id: string;
     type: BuildingType;
@@ -577,10 +604,22 @@ export type AiPlannedAction =
   | 'build_farm'
   | 'build_lumber'
   | 'build_quarry'
+  | 'build_fishery'
   | 'build_warehouse'
   | 'build_barracks'
+  | 'build_watchtower'
+  | 'build_ballista'
   | 'build_house'
   | 'build_bridge'
+  | 'build_palisade'
+  | 'build_guard_post'
+  | 'build_well'
+  | 'build_teahouse'
+  | 'build_shrine'
+  | 'build_plaza'
+  | 'build_merchant_house'
+  | 'build_inn'
+  | 'build_bonfire'
   | 'train_soldier'
   | 'rally'
   | 'launch_invasion'

@@ -99,15 +99,15 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '.........',
     '.........',
   ],
-  // 3×3 伐採所 (9×9)：左奥の小屋・右側の丸太積は '#'、中央・前面は作業/荷物用の通行可スペース
+  // 3×3 伐採所 (9×9)：仕様書18 — 小屋部分（左奥4×4サブセル）のみ '#'、丸太積みを含む他の通行不可を全解除
   lumber: [
-    '#####....',
-    '#####....',
-    '#####....',
-    '#####....',
-    '####.....',
-    '.....####',
-    '.....####',
+    '.........',
+    '.####....',
+    '.####....',
+    '.####....',
+    '.####....',
+    '.........',
+    '.........',
     '.........',
     '.........',
   ],
@@ -123,18 +123,63 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '.........',
     '.........',
   ],
-  // 2×2 民家 (6×6)：建物本体は '#'、前面軒先は '.'
+  // 3×5 漁港 (9×15)：上9行(sz=0..8)が陸3×3（小屋と荷捌場）、下6行(sz=9..14)が海上の桟橋3×2（中央通路のみ'.'）
+  fishery: [
+    '.........',
+    '.####....',
+    '.####....',
+    '.####....',
+    '.####....',
+    '.........',
+    '.........',
+    '.........',
+    '.........',
+    '###...###',
+    '###...###',
+    '###...###',
+    '###...###',
+    '###...###',
+    '###...###',
+  ],
+  // 3×3 民家 (9×9)：仕様書18 — 3×3（定員3人）へ変更、中央母屋が '#'、軒先・外周は '.'
   house: [
-    '######',
-    '######',
-    '######',
-    '######',
-    '######',
-    '......',
+    '.........',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.........',
+    '.........',
   ],
   // 3×3 倉庫 (9×9)：中央土蔵本体は '#'、外周と前面荷捌き場は '.'
   warehouse: [
     '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.........',
+    '.........',
+  ],
+  // 3×3 見張り台 (9×9)：中央の石垣台座は '#'、外周と入口前面は '.'
+  watchtower: [
+    '.........',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.........',
+    '.........',
+  ],
+  // 3×3 バリスタ (9×9)：中央の石造台座は '#'、外周と前面は '.'
+  ballista: [
+    '.........',
     '.#######.',
     '.#######.',
     '.#######.',
@@ -162,10 +207,97 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '#GGGG#',
     '#GGGG#',
   ],
+  // 1×1 木柵 (3×3)：全面 '#'
+  palisade: [
+    '###',
+    '###',
+    '###',
+  ],
+  // 1×1 井戸 (3×3)：全面 '#'
+  well: [
+    '###',
+    '###',
+    '###',
+  ],
+  // 1×1 篝火 (3×3)：全面 '#'
+  bonfire: [
+    '###',
+    '###',
+    '###',
+  ],
+  // 2×2 茶屋 (6×6)：奥が店舗 '#'、前面2行は客席通路 '.'
+  teahouse: [
+    '.####.',
+    '.####.',
+    '.####.',
+    '.####.',
+    '......',
+    '......',
+  ],
+  // 2×2 神社 (6×6)：奥が本殿 '#'、前面参道・鳥居下は '.'
+  shrine: [
+    '.####.',
+    '.####.',
+    '.####.',
+    '.####.',
+    '......',
+    '......',
+  ],
+  // 3×3 広場 (9×9)：中央石灯籠1サブセルのみ '#'、他はすべて通行可
+  plaza: [
+    '.........',
+    '.........',
+    '.........',
+    '.........',
+    '....#....',
+    '.........',
+    '.........',
+    '.........',
+    '.........',
+  ],
+  // 2×2 商家 (6×6)：奥が店舗 '#'、前面軒先は '.'
+  merchant_house: [
+    '.####.',
+    '.####.',
+    '.####.',
+    '.####.',
+    '......',
+    '......',
+  ],
+  // 3×3 旅籠 (9×9)：中央宿屋 '#'、外周と玄関前は '.'
+  inn: [
+    '.........',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.#######.',
+    '.........',
+    '.........',
+  ],
+  // 2×2 辻番所 (6×6)：奥が詰所 '#'、前面軒先は '.'
+  guard_post: [
+    '.####.',
+    '.####.',
+    '.####.',
+    '.####.',
+    '......',
+    '......',
+  ],
   // 1×1 道・橋 (3×3)：全面通行可
   road: ['...', '...', '...'],
   bridge: ['...', '...', '...'],
 };
+
+const LEGACY_HOUSE_2X2_STRINGS: string[] = [
+  '######',
+  '######',
+  '######',
+  '######',
+  '######',
+  '......',
+];
 
 export type SubcellCode = '.' | '#' | 'G';
 
@@ -175,6 +307,19 @@ const SUBCELL_CODES: Record<BuildingType, SubcellCode[][]> = Object.fromEntries(
     SUBCELL_FOOTPRINT_STRINGS[type].map((row) => Array.from(row) as SubcellCode[]),
   ])
 ) as Record<BuildingType, SubcellCode[][]>;
+
+const LEGACY_HOUSE_2X2_CODES: SubcellCode[][] = LEGACY_HOUSE_2X2_STRINGS.map(
+  (row) => Array.from(row) as SubcellCode[]
+);
+
+function getSubcellGridForBuilding(
+  b: Pick<BuildingInstance, 'type' | 'size' | 'sizeX' | 'sizeZ'>
+): SubcellCode[][] | undefined {
+  if (b.type === 'house' && b.size === 2) {
+    return LEGACY_HOUSE_2X2_CODES;
+  }
+  return SUBCELL_CODES[b.type];
+}
 
 /** rotation=0 時の横幅・奥行 */
 export function getBuildingLocalDims(
@@ -264,7 +409,7 @@ export function getBuildingSubcellCodeAtWorld(
   wz: number,
   mapSize: number
 ): SubcellCode | null {
-  const grid = SUBCELL_CODES[b.type];
+  const grid = getSubcellGridForBuilding(b);
   if (!grid) return null;
   const { lx, lz } = getBuildingLocalDims(b);
   const { mx, mz } = worldToBuildingLocal(b, wx, wz, mapSize);
@@ -285,7 +430,7 @@ export function isBuildingTileWalkable(
   ctx?: GatePassContext
 ): boolean {
   if (!b.completed) return false;
-  if (b.type === 'wall') return false;
+  if (b.type === 'wall' || b.type === 'palisade' || b.type === 'well' || b.type === 'bonfire') return false;
   if (b.type === 'gate_small' || b.type === 'gate_large') {
     const actorNation = ctx?.actorNationId;
     if (actorNation !== undefined && actorNation !== b.nationId) {
@@ -549,7 +694,7 @@ export function getBuildingSubcellSamples(
   b: Pick<BuildingInstance, 'type' | 'nationId' | 'originX' | 'originZ' | 'size' | 'sizeX' | 'sizeZ' | 'rotation' | 'completed' | 'gateOpen'>,
   mapSize: number
 ): Array<{ wx: number; wz: number; walkable: boolean }> {
-  const grid = SUBCELL_CODES[b.type];
+  const grid = getSubcellGridForBuilding(b);
   const { lx, lz } = getBuildingLocalDims(b);
   const subX = lx * SUBCELLS_PER_TILE;
   const subZ = lz * SUBCELLS_PER_TILE;
@@ -616,16 +761,23 @@ export function getCapitalGateExteriorSpots(
 
 /** 建物の門・出入口のローカル位置（回転前・建物内部側） */
 export function getBuildingGateLocal(type: BuildingType, size: number, sizeZ?: number): { mx: number; mz: number } {
-  const lz = sizeZ ?? (type === 'gate_large' ? 1 : size);
+  const lz = sizeZ ?? (type === 'gate_large' ? 1 : type === 'fishery' ? 5 : size);
   if (type === 'capital') return { mx: 0, mz: 2.15 };
   if (type === 'office') return { mx: 0, mz: lz / 2 - 0.55 };
   if (type === 'market') return { mx: 0, mz: lz / 2 - 0.55 };
   if (type === 'barracks') return { mx: 0, mz: lz / 2 - 0.5 };
-  if (type === 'house') return { mx: -0.22, mz: lz / 2 - 0.22 };
+  if (type === 'house') return size === 2 ? { mx: -0.22, mz: lz / 2 - 0.22 } : { mx: 0, mz: lz / 2 - 0.3 };
   if (type === 'farm') return { mx: 0.25, mz: lz / 2 - 0.3 };
-  if (type === 'lumber') return { mx: -0.35, mz: lz / 2 - 0.3 };
+  if (type === 'lumber') return { mx: -0.45, mz: lz / 2 - 0.32 };
   if (type === 'quarry') return { mx: -0.05, mz: lz / 2 - 0.32 };
+  if (type === 'fishery') return { mx: 0.55, mz: 0.15 }; // 陸上波止場側（mz=0.15, 北寄り小屋から海桟橋手前）
   if (type === 'warehouse') return { mx: 0, mz: lz / 2 - 0.48 };
+  if (type === 'watchtower' || type === 'ballista') return { mx: 0, mz: lz / 2 - 0.32 };
+  if (type === 'inn') return { mx: 0, mz: lz / 2 - 0.32 };
+  if (type === 'plaza') return { mx: 0, mz: lz / 2 - 0.32 };
+  if (type === 'teahouse' || type === 'shrine' || type === 'merchant_house' || type === 'guard_post') {
+    return { mx: 0, mz: lz / 2 - 0.28 };
+  }
   if (type === 'gate_small' || type === 'gate_large') return { mx: 0, mz: 0 };
   return { mx: 0, mz: lz / 2 - 0.45 };
 }
@@ -634,12 +786,21 @@ export function getBuildingGateLocal(type: BuildingType, size: number, sizeZ?: n
 export const MARKET_STALL_OFFSETS_X: readonly number[] = [-2.4, -1.2, 0.0, 1.2, 2.4];
 
 /**
- * 仕様書12：出入り口（緑色の点）— 道・橋・城壁・城門以外の全建物で必ず建物内部に1つ持つ
+ * 仕様書12：出入り口（緑色の点）— 1×1通行不可建物・道・橋以外の全建物で必ず建物内部に1つ持つ
  */
 export function getBuildingEntrancePointLocal(
   b: Pick<BuildingInstance, 'type' | 'size' | 'sizeX' | 'sizeZ'>
 ): { mx: number; mz: number } | null {
-  if (b.type === 'road' || b.type === 'bridge' || b.type === 'wall' || b.type === 'gate_small' || b.type === 'gate_large') {
+  if (
+    b.type === 'road' ||
+    b.type === 'bridge' ||
+    b.type === 'wall' ||
+    b.type === 'palisade' ||
+    b.type === 'well' ||
+    b.type === 'bonfire' ||
+    b.type === 'gate_small' ||
+    b.type === 'gate_large'
+  ) {
     return null;
   }
   const { lz } = getBuildingLocalDims(b);
@@ -647,7 +808,7 @@ export function getBuildingEntrancePointLocal(
 }
 
 /**
- * 仕様書12：荷物位置（緑色の点）— 全資源取扱建物（宮廷・倉庫・農場・伐採所・石切場・市場）で積荷/荷下に使用
+ * 仕様書12：荷物位置（緑色の点）— 全資源取扱建物（宮廷・倉庫・農場・伐採所・石切場・市場・漁港）で積荷/荷下に使用
  */
 export function getBuildingCargoPointsLocal(
   b: Pick<BuildingInstance, 'type' | 'size' | 'sizeX' | 'sizeZ'>
@@ -660,9 +821,11 @@ export function getBuildingCargoPointsLocal(
     case 'farm':
       return [{ mx: 0.75, mz: 1.22 }];
     case 'lumber':
-      return [{ mx: 0.58, mz: 1.15 }];
+      return [{ mx: 0.65, mz: 1.05 }];
     case 'quarry':
       return [{ mx: 0.55, mz: 1.22 }];
+    case 'fishery':
+      return [{ mx: 0.85, mz: -0.25 }]; // 陸3×3側の波止場積荷場
     case 'market':
       return [{ mx: 2.15, mz: 1.88 }];
     default:
@@ -683,6 +846,56 @@ export function getBuildingStaffPointsLocal(
     return MARKET_STALL_OFFSETS_X.map((mx) => ({ mx, mz: -2.45 }));
   }
   return [];
+}
+
+/** 見張り台上の弓兵配置ローカル座標（最大4名） */
+export function getWatchtowerArcherSpotsLocal(): Array<{ mx: number; my: number; mz: number }> {
+  return [
+    { mx: -0.52, my: 2.24, mz: -0.52 },
+    { mx: 0.52, my: 2.24, mz: -0.52 },
+    { mx: -0.52, my: 2.24, mz: 0.52 },
+    { mx: 0.52, my: 2.24, mz: 0.52 },
+  ];
+}
+
+/** 漁港の回転に応じた陸側3×3タイルと海側桟橋3×2タイルの絶対座標一覧 */
+export function getFisheryTileRoles(
+  originX: number,
+  originZ: number,
+  rotation: number
+): {
+  landTiles: Array<{ tx: number; tz: number }>;
+  pierTiles: Array<{ tx: number; tz: number }>;
+} {
+  const r = ((rotation % 4) + 4) % 4;
+  const landTiles: Array<{ tx: number; tz: number }> = [];
+  const pierTiles: Array<{ tx: number; tz: number }> = [];
+  const spanX = r % 2 === 1 ? 5 : 3;
+  const spanZ = r % 2 === 1 ? 3 : 5;
+  for (let dz = 0; dz < spanZ; dz++) {
+    for (let dx = 0; dx < spanX; dx++) {
+      const tx = originX + dx;
+      const tz = originZ + dz;
+      // rotation=0: mz<0.5 が dz=0..2 (陸), mz>=0.5 が dz=3..4 (桟橋)
+      // rotation=1: wx=cx+mz -> dx=0..2 (陸), dx=3..4 (桟橋)
+      // rotation=2: wz=cz-mz -> dz=2..4 (陸), dz=0..1 (桟橋)
+      // rotation=3: wx=cx-mz -> dx=2..4 (陸), dx=0..1 (桟橋)
+      const isPier =
+        r === 0
+          ? dz >= 3
+          : r === 1
+          ? dx >= 3
+          : r === 2
+          ? dz <= 1
+          : dx <= 1;
+      if (isPier) {
+        pierTiles.push({ tx, tz });
+      } else {
+        landTiles.push({ tx, tz });
+      }
+    }
+  }
+  return { landTiles, pierTiles };
 }
 
 /** 市場の買い手が屋台前で並ぶローカル座標（5屋台それぞれに対応） */
@@ -725,7 +938,19 @@ export function getBuildingPointFloorHeight(type: BuildingType, mx: number, mz: 
       return 0.12;
     case 'quarry':
       return 0.16;
+    case 'fishery':
+      return mz >= 0.5 ? 0.32 : 0.18;
     case 'house':
+      return 0.16;
+    case 'watchtower':
+    case 'ballista':
+      return 0.18;
+    case 'plaza':
+    case 'inn':
+    case 'teahouse':
+    case 'shrine':
+    case 'merchant_house':
+    case 'guard_post':
       return 0.16;
     default:
       return 0.16;
@@ -768,6 +993,9 @@ export function getBuildingQueueCandidatesWorld(
       case 'quarry':
         locals.push([1.15, 1.22], [1.15, 2.0], [-1.15, 2.0], [-1.15, 1.22]);
         break;
+      case 'fishery':
+        locals.push([1.1, 0.2], [-1.05, 0.2], [1.1, -0.8], [0.0, 0.35]);
+        break;
       case 'market':
         locals.push([1.45, 2.3], [2.6, 2.3], [1.45, 1.45], [2.6, 0.75], [2.05, 2.7]);
         break;
@@ -798,7 +1026,9 @@ export function getBuildingEntranceWorld(
   const { lz } = getBuildingLocalDims(b);
   const gate = getBuildingGateLocal(b.type, b.size, lz);
   const inside = buildingLocalToWorld(b, gate.mx, gate.mz, mapSize);
-  const outside = buildingLocalToWorld(b, gate.mx, lz / 2 + 0.52, mapSize);
+  // 漁港は陸上(-Z側)から出入りするため、outside座標も陸側（-Z方向へずらした位置）にする
+  const outsideLocalZ = b.type === 'fishery' ? gate.mz - 0.85 : lz / 2 + 0.52;
+  const outside = buildingLocalToWorld(b, gate.mx, outsideLocalZ, mapSize);
   const ang = (b.rotation * Math.PI) / 2;
   return {
     wx: inside.wx,

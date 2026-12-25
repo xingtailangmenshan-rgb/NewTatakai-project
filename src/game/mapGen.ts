@@ -1940,6 +1940,13 @@ function generateSingleAttemptBaseTerrainV2(seedStr: string, seed: number): MapD
   }
   if (!picked) return null;
 
+  ensureSwampFarmsNearCapitals(
+    tiles,
+    MAP_SIZE,
+    picked.map((p) => ({ x: p.x, z: p.z })),
+    biomeCounts
+  );
+
   return {
     size: MAP_SIZE,
     seed: seedStr,
@@ -1949,6 +1956,141 @@ function generateSingleAttemptBaseTerrainV2(seedStr: string, seed: number): MapD
     biomeCounts,
     capitalSpots: picked.map((p) => ({ x: p.x, z: p.z })),
   };
+}
+
+/**
+ * 仕様書18：どの国も領土内（宮廷中心から半径30マス）に農場(3×3)を2軒建てられる平らな沼地が存在するよう保証
+ */
+function ensureSwampFarmsNearCapitals(
+  tiles: TileData[],
+  size: number,
+  capitalOrigins: Array<{ x: number; z: number }>,
+  biomeCounts: Record<BiomeType, number>
+): void {
+  const capRadius = Math.max(8, (GAME_CONFIG.map.territoryRadius ?? 30) - 4);
+  const usedOrigins: Array<{ ox: number; oz: number }> = [];
+
+  for (const cap of capitalOrigins) {
+    const cx = cap.x + 2;
+    const cz = cap.z + 2;
+    let foundCount = 0;
+
+    // 1) 既存の平らな3×3沼地を確認
+    const existingCenters: Array<{ x: number; z: number }> = [];
+    for (let dz = -capRadius; dz <= capRadius - 2 && foundCount < 2; dz++) {
+      for (let dx = -capRadius; dx <= capRadius - 2 && foundCount < 2; dx++) {
+        const ox = cx + dx;
+        const oz = cz + dz;
+        if (ox < 3 || oz < 3 || ox + 3 > size - 3 || oz + 3 > size - 3) continue;
+        if (Math.hypot(ox + 1.5 - cx, oz + 1.5 - cz) > capRadius) continue;
+        if (existingCenters.some((e) => Math.abs(e.x - ox) < 4 && Math.abs(e.z - oz) < 4)) continue;
+        let ok = true;
+        let h0 = -1;
+        for (let tz = oz; tz < oz + 3 && ok; tz++) {
+          for (let tx = ox; tx < ox + 3 && ok; tx++) {
+            const t = tiles[tz * size + tx];
+            if (t.biome !== 'swamp' || t.isRiver || t.height < GAME_CONFIG.map.seaLevel) {
+              ok = false;
+              break;
+            }
+            if (h0 < 0) h0 = t.height;
+            else if (Math.abs(t.height - h0) > 0.01) ok = false;
+          }
+        }
+        if (ok) {
+          foundCount++;
+          existingCenters.push({ x: ox, z: oz });
+          usedOrigins.push({ ox, oz });
+        }
+      }
+    }
+
+    // 2) 足りない分は領土内の平坦寄り非水域（宮廷5×5や他パッチと重複しない位置）を平らな沼地へ調整
+    for (let need = foundCount; need < 2; need++) {
+      let bestCandidate = null as { ox: number; oz: number; h: number; score: number } | null;
+      for (let r = 7; r <= capRadius; r++) {
+        for (let dz = -r; dz <= r; dz++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+            const ox = cx + dx - 1;
+            const oz = cz + dz - 1;
+            if (ox < 4 || oz < 4 || ox + 3 > size - 4 || oz + 3 > size - 4) continue;
+            if (Math.hypot(ox + 1.5 - cx, oz + 1.5 - cz) > capRadius) continue;
+            if (Math.hypot(ox + 1.5 - cx, oz + 1.5 - cz) < 6.0) continue;
+            if (usedOrigins.some((u) => Math.abs(u.ox - ox) < 4 && Math.abs(u.oz - oz) < 4)) continue;
+            // 他国の首都近辺も避ける
+            if (capitalOrigins.some((oc) => Math.hypot(ox + 1.5 - (oc.x + 2), oz + 1.5 - (oc.z + 2)) < 6.5)) continue;
+
+            let minH = Infinity;
+            let maxH = -Infinity;
+            let blocked = false;
+            let waterNearbyBonus = 0;
+            for (let tz = oz; tz < oz + 3 && !blocked; tz++) {
+              for (let tx = ox; tx < ox + 3 && !blocked; tx++) {
+                const t = tiles[tz * size + tx];
+                if (t.biome === 'water' || t.isRiver || t.biome === 'snow' || t.height >= GAME_CONFIG.map.mountainMinHeight) {
+                  blocked = true;
+                  break;
+                }
+                if (t.height < minH) minH = t.height;
+                if (t.height > maxH) maxH = t.height;
+              }
+            }
+            if (blocked) continue;
+            if (maxH - minH > 0.5) continue;
+
+            // 川・海の近くかつ標高が低いほど沼地として自然
+            for (const [nx, nz] of [[ox - 2, oz + 1], [ox + 4, oz + 1], [ox + 1, oz - 2], [ox + 1, oz + 4]]) {
+              if (inBounds(nx, nz, size)) {
+                const nt = tiles[nz * size + nx];
+                if (nt.biome === 'water' || nt.isRiver || nt.biome === 'swamp') waterNearbyBonus += 2;
+              }
+            }
+            const score = (maxH - minH) * 10 + minH * 2 + Math.abs(r - 13) * 0.25 - waterNearbyBonus;
+            if (!bestCandidate || score < bestCandidate.score) {
+              bestCandidate = { ox, oz, h: Math.max(GAME_CONFIG.map.seaLevel, minH), score };
+            }
+          }
+        }
+        if (bestCandidate && bestCandidate.score < 3.5) break;
+      }
+
+      if (bestCandidate) {
+        const { ox, oz, h } = bestCandidate;
+        usedOrigins.push({ ox, oz });
+        for (let tz = oz; tz < oz + 3; tz++) {
+          for (let tx = ox; tx < ox + 3; tx++) {
+            const t = tiles[tz * size + tx];
+            if (t.biome !== 'swamp') {
+              biomeCounts[t.biome] = Math.max(0, biomeCounts[t.biome] - 1);
+              biomeCounts.swamp++;
+            }
+            t.height = h;
+            t.biome = 'swamp';
+            t.surface = 'swamp';
+            t.buildable = false;
+            t.slope = 0;
+          }
+        }
+        // 周囲の傾斜を再計算して急崖にならないよう緩やかに整える
+        for (let tz = Math.max(1, oz - 1); tz <= Math.min(size - 2, oz + 3); tz++) {
+          for (let tx = Math.max(1, ox - 1); tx <= Math.min(size - 2, ox + 3); tx++) {
+            const t = tiles[tz * size + tx];
+            const nH = tiles[(tz - 1) * size + tx].height;
+            const sH = tiles[(tz + 1) * size + tx].height;
+            const wH = tiles[tz * size + (tx - 1)].height;
+            const eH = tiles[tz * size + (tx + 1)].height;
+            t.slope = Math.max(
+              Math.abs(t.height - nH),
+              Math.abs(t.height - sH),
+              Math.abs(t.height - wH),
+              Math.abs(t.height - eH)
+            );
+          }
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -2013,6 +2155,7 @@ function generateRelaxedFallbackV2(seedStr: string, seed: number): MapData {
     counts[t.biome]++;
   }
   base.biomeCounts = counts;
+  ensureSwampFarmsNearCapitals(base.tiles, size, base.capitalSpots, base.biomeCounts);
   return base;
 }
 

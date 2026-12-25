@@ -1,3 +1,4 @@
+import { getBuildingWorldSpan, getFisheryTileRoles } from './buildingFootprints';
 import { GAME_CONFIG, type BuildingType } from './config';
 import type {
   BuildingInstance,
@@ -27,14 +28,82 @@ function canBuildOnTile(
 ): boolean {
   if (!inMap(tx, tz, map.size)) return false;
   const t = map.tiles[idx(tx, tz, map.size)];
-  if (t.biome === 'water' || t.isRiver || t.biome === 'swamp' || t.biome === 'snow') return false;
-  if (buildingType === 'farm' && t.biome === 'sand') return false;
+  if (t.biome === 'water' || t.isRiver || t.biome === 'snow') return false;
+  if (buildingType === 'farm') {
+    if (t.biome !== 'swamp') return false;
+  } else if (t.biome === 'swamp') {
+    return false;
+  }
   const cfg = GAME_CONFIG.buildings[buildingType];
   if (!cfg.allowOutsideTerritory && t.nationId !== nationId) return false;
   if (cfg.allowOutsideTerritory && t.nationId > 0 && t.nationId !== nationId) return false;
   if (t.buildingId !== null) return false;
   if (t.road !== 'none') return false;
   return true;
+}
+
+function findFisheryRotationForSlot(
+  map: MapData,
+  ox: number,
+  oz: number,
+  nationId: number,
+  occupiedKeys: Set<string>,
+  roadKeys: Set<string>
+): number | null {
+  for (let rot = 0; rot < 4; rot++) {
+    const roles = getFisheryTileRoles(ox, oz, rot);
+    let ok = true;
+    let refH = -1;
+    for (const lt of roles.landTiles) {
+      if (!inMap(lt.tx, lt.tz, map.size)) {
+        ok = false;
+        break;
+      }
+      const key = `${lt.tx},${lt.tz}`;
+      if (occupiedKeys.has(key) || roadKeys.has(key)) {
+        ok = false;
+        break;
+      }
+      const t = map.tiles[idx(lt.tx, lt.tz, map.size)];
+      if (
+        t.nationId !== nationId ||
+        t.buildingId !== null ||
+        t.road !== 'none' ||
+        t.biome === 'water' ||
+        t.isRiver ||
+        t.biome === 'swamp' ||
+        t.biome === 'snow'
+      ) {
+        ok = false;
+        break;
+      }
+      if (refH < 0) refH = t.height;
+      else if (Math.abs(t.height - refH) > 0.01) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    for (const pt of roles.pierTiles) {
+      if (pt.tx < 1 || pt.tz < 1 || pt.tx >= map.size - 1 || pt.tz >= map.size - 1) {
+        ok = false;
+        break;
+      }
+      const key = `${pt.tx},${pt.tz}`;
+      if (occupiedKeys.has(key) || roadKeys.has(key)) {
+        ok = false;
+        break;
+      }
+      const t = map.tiles[idx(pt.tx, pt.tz, map.size)];
+      const wk = t.waterKind ?? (t.isRiver ? 'river' : t.biome === 'water' ? 'sea' : 'none');
+      if (t.biome !== 'water' || t.isRiver || wk !== 'sea' || t.buildingId !== null || t.road !== 'none') {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return rot;
+  }
+  return null;
 }
 
 function canPlaceSlotFootprint(
@@ -230,8 +299,8 @@ export function computeWallRingForPlan(
     if (added.has(key) || !inMap(tx, tz, map.size)) return;
     added.add(key);
     const t = map.tiles[idx(tx, tz, map.size)];
-    // Natural walls: water, river, steep snow/mountain cliff
-    if (t.biome === 'water' || t.isRiver || t.biome === 'snow' || t.slope > 0.5) return;
+    // Natural walls: water, river, swamp, steep snow/mountain cliff
+    if (t.biome === 'water' || t.isRiver || t.biome === 'swamp' || t.biome === 'snow' || t.slope > 0.5) return;
     if (t.buildingId !== null) return;
 
     const isGate = mainRoadSet.has(key) || roadSet.has(key);
@@ -386,11 +455,14 @@ export function generateTownPlan(
     return placed;
   };
 
-  // 1. Central district: Market (7x7) + Warehouses (3x3) near capital
+  // 1. Central district: Market (7x7) + Warehouses (3x3) + Commerce/Culture near capital
   placeInRing('central', 'market', cx + crossDx * 6, cz + crossDz * 6, 0, 14, 1);
   placeInRing('central', 'warehouse', cx - crossDx * 6, cz - crossDz * 6, 0, 12, 2);
+  placeInRing('central', 'merchant_house', cx + crossDx * 5, cz + crossDz * 5, 2, 15, 2);
+  placeInRing('central', 'inn', cx + crossDx * 5 - mainDx * 3, cz + crossDz * 5 - mainDz * 3, 2, 16, 1);
+  placeInRing('central', 'plaza', cx, cz, 3, 12, 1);
 
-  // 2. Military district: Barracks (5x5) along main road toward enemy
+  // 2. Military district: Barracks (5x5), Watchtower (3x3), Ballista (3x3), Guard Post & Palisade toward enemy
   placeInRing(
     'military',
     'barracks',
@@ -400,29 +472,61 @@ export function generateTownPlan(
     14,
     2
   );
+  placeInRing('military', 'watchtower', cx + mainDx * 9, cz + mainDz * 9, 0, 14, 2);
+  placeInRing('military', 'watchtower', cx - mainDx * 8, cz - mainDz * 8, 0, 14, 1);
+  placeInRing('military', 'ballista', cx + mainDx * 8, cz + mainDz * 8, 0, 14, 2);
+  placeInRing('military', 'guard_post', cx + mainDx * 7, cz + mainDz * 7, 1, 14, 2);
+  placeInRing('military', 'palisade', cx + mainDx * 11, cz + mainDz * 11, 1, 15, 3);
 
-  // 3. Residential district: Houses (2x2) outside central
-  placeInRing('residential', 'house', cx - mainDx * 9, cz - mainDz * 9, 0, 14, 6);
+  // 3. Residential district: 3x3 Houses + living need facilities (well, teahouse, shrine, bonfire)
+  placeInRing('residential', 'house', cx - mainDx * 9, cz - mainDz * 9, 0, 16, 6);
+  placeInRing('residential', 'well', cx - mainDx * 7, cz - mainDz * 7, 1, 15, 2);
+  placeInRing('residential', 'teahouse', cx - mainDx * 8 + crossDx * 4, cz - mainDz * 8 + crossDz * 4, 1, 15, 2);
+  placeInRing('residential', 'shrine', cx - mainDx * 10 - crossDx * 5, cz - mainDz * 10 - crossDz * 5, 1, 16, 1);
+  placeInRing('residential', 'bonfire', cx, cz, 3, 15, 2);
   // 2nd market near residential district
   placeInRing('central', 'market', cx - mainDx * 12 + crossDx * 6, cz - mainDz * 12 + crossDz * 6, 0, 12, 1);
 
-  // 4. Resource district: Lumber (3x3) near trees, Quarry (3x3) near rocks
+  // 4. Resource district: Lumber (3x3) near trees, Quarry (3x3) near rocks, Fishery (3x5) on coast
   placeInRing('resource', 'lumber', cx, cz, 4, 24, 3, (ox, oz, sz) =>
     helpers.countTreesInRadius(ox, oz, sz, GAME_CONFIG.economy.lumberChopRadius) > 0
   );
   placeInRing('resource', 'quarry', cx, cz, 5, 26, 3, (ox, oz, sz) =>
     helpers.countRocksInRadius(ox, oz, sz, GAME_CONFIG.economy.quarryRadius) > 0
   );
-
-  // 5. Agriculture district: Farms (3x3) grouped together on flat non-sand land outside residential
-  const agriAnchorX = cx - crossDx * 14 - mainDx * 4;
-  const agriAnchorZ = cz - crossDz * 14 - mainDz * 4;
-  let farmsPlaced = placeInRing('agriculture', 'farm', agriAnchorX, agriAnchorZ, 0, 14, 5);
-  if (farmsPlaced < 3) {
-    farmsPlaced += placeInRing('agriculture', 'farm', cx + crossDx * 14, cz + crossDz * 14, 0, 16, 5 - farmsPlaced);
+  {
+    let fisheriesPlaced = 0;
+    const fCfg = GAME_CONFIG.buildings.fishery;
+    for (let r = 4; r <= 34 && fisheriesPlaced < (GAME_CONFIG.buildingLimits.fishery ?? 2); r++) {
+      for (let dz = -r; dz <= r && fisheriesPlaced < (GAME_CONFIG.buildingLimits.fishery ?? 2); dz++) {
+        for (let dx = -r; dx <= r && fisheriesPlaced < (GAME_CONFIG.buildingLimits.fishery ?? 2); dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+          const ox = cx + dx;
+          const oz = cz + dz;
+          const rot = findFisheryRotationForSlot(map, ox, oz, nationId, occupiedKeys, roadKeys);
+          if (rot === null) continue;
+          const span = getBuildingWorldSpan('fishery', fCfg.size, rot, fCfg.sizeX, fCfg.sizeZ);
+          markSlotOccupied(ox, oz, span.spanX, span.spanZ, occupiedKeys);
+          slots.push({
+            kind: 'resource',
+            buildingType: 'fishery',
+            originX: ox,
+            originZ: oz,
+            sizeX: fCfg.sizeX ?? 3,
+            sizeZ: fCfg.sizeZ ?? 5,
+            rotation: rot,
+            builtBuildingId: null,
+          });
+          fisheriesPlaced++;
+        }
+      }
+    }
   }
-  if (farmsPlaced < 2) {
-    placeInRing('agriculture', 'farm', cx, cz, 6, 22, 3 - farmsPlaced);
+
+  // 5. Agriculture district: Swamp-only Farms (3x3)
+  let farmsPlaced = placeInRing('agriculture', 'farm', cx - crossDx * 10, cz - crossDz * 10, 0, 26, 5);
+  if (farmsPlaced < 4) {
+    farmsPlaced += placeInRing('agriculture', 'farm', cx, cz, 4, 34, 5 - farmsPlaced);
   }
 
   // Compute bounding district rects for inspection overlay
@@ -536,6 +640,10 @@ export function extendTownPlanFromOffice(
     helpers.countTreesInRadius(x, z, sz, GAME_CONFIG.economy.lumberChopRadius) > 0
   );
   addNear('residential', 'house', 3);
+  addNear('residential', 'well', 1);
+  addNear('central', 'merchant_house', 1);
+  addNear('military', 'guard_post', 1);
+  addNear('military', 'watchtower', 1);
   addNear('agriculture', 'farm', 2);
   addNear('central', 'warehouse', 1);
   plan.expansionLevel += 1;

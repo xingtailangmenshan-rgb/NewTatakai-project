@@ -222,5 +222,113 @@ export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }>
           <rect x="1" y="5" width="30" height="4.5" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
         </svg>
       );
+    case 'watchtower':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="6" y="17" width="20" height="11" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.4" />
+          <rect x="7" y="10" width="18" height="7" fill="#9c6c3b" stroke="#3c230e" strokeWidth="1.3" />
+          <path d="M5 10.5L10 5h12l5 5.5H5z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+          <rect x="13.5" y="12" width="5" height="5" fill="#2b2620" />
+        </svg>
+      );
+    case 'ballista':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="6" y="17" width="20" height="11" fill="#7d7b74" stroke="#2e2d2a" strokeWidth="1.4" />
+          <path d="M7 11c5-3 13-3 18 0" stroke="#5c4026" strokeWidth="2.4" strokeLinecap="round" />
+          <path d="M16 5v12" stroke="#9aa6b5" strokeWidth="2.4" strokeLinecap="round" />
+          <polygon points="16,3 19,8 13,8" fill="#eab308" stroke="#423209" strokeWidth="1" />
+        </svg>
+      );
+    case 'fishery':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="2" y="19" width="28" height="9" fill="#2e7599" />
+          <rect x="4" y="11" width="11" height="10" fill="#efe9d8" stroke="#2a2926" strokeWidth="1.3" />
+          <path d="M2.5 11.5L9.5 6.5l7 5h-14z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+          <rect x="14" y="18" width="15" height="3.2" fill="#9c6c3b" stroke="#3c230e" strokeWidth="1.1" />
+          <path d="M20 25c2-1.5 5-1.5 7 0-2 1.5-5 1.5-7 0z" fill="#f5cb5c" />
+        </svg>
+      );
+    case 'well':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="8" y="17" width="16" height="10" rx="2" fill="#8b8a83" stroke="#2e2d2a" strokeWidth="1.4" />
+          <path d="M10 17V9h12v8" stroke="#5c4026" strokeWidth="2" />
+          <path d="M7 9l9-4 9 4H7z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+          <rect x="14" y="11" width="4" height="4" fill="#38bdf8" />
+        </svg>
+      );
+    case 'teahouse':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="5" y="14" width="16" height="12" fill="#b4844c" stroke="#3c230e" strokeWidth="1.3" />
+          <path d="M3 14l4-5h12l4 5H3z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+          <rect x="18" y="19" width="10" height="6" fill="#c2362a" stroke="#4d140f" strokeWidth="1.2" />
+          <path d="M20 14h8l-4-4-4 4z" fill="#e04f3e" stroke="#4d140f" strokeWidth="1.1" />
+        </svg>
+      );
+    case 'shrine':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <path d="M5 10h22M7 14h18" stroke="#b82c1f" strokeWidth="2.4" strokeLinecap="round" />
+          <path d="M10 10v17M22 10v17" stroke="#b82c1f" strokeWidth="2.8" strokeLinecap="round" />
+          <rect x="12" y="17" width="8" height="10" fill="#efe9d8" stroke="#2a2926" strokeWidth="1.1" />
+          <circle cx="16" cy="10" r="1.8" fill="#eab308" />
+        </svg>
+      );
+    case 'plaza':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="8" width="26" height="17" rx="2" fill="#b5afa0" stroke="#4f4d47" strokeWidth="1.4" />
+          <path d="M16 8v17M3 16.5h26" stroke="#7d7b74" strokeWidth="2" />
+          <circle cx="16" cy="16.5" r="3" fill="#f5cb5c" stroke="#5c4026" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'merchant_house':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="5" y="13" width="22" height="14" fill="#efe9d8" stroke="#2a2926" strokeWidth="1.4" />
+          <rect x="7" y="18" width="18" height="3.5" fill="#b83324" />
+          <path d="M3 13l5-5h16l5 5H3z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+          <circle cx="16" cy="24" r="2" fill="#eab308" />
+        </svg>
+      );
+    case 'inn':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="4" y="16" width="24" height="11" fill="#efe9d8" stroke="#2a2926" strokeWidth="1.3" />
+          <rect x="7" y="9" width="18" height="7" fill="#efe9d8" stroke="#2a2926" strokeWidth="1.3" />
+          <path d="M3 16.5L7 12h18l4 4.5H3z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+          <path d="M5 9.5L9 5h14l4 4.5H5z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.3" />
+          <rect x="13" y="20" width="6" height="7" fill="#5c4026" />
+          <rect x="9" y="11" width="4" height="3" fill="#ffd27d" />
+          <rect x="19" y="11" width="4" height="3" fill="#ffd27d" />
+        </svg>
+      );
+    case 'palisade':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <path d="M6 26V9l2.5-3 2.5 3v17M13.5 26V8l2.5-3 2.5 3v18M21 26V9l2.5-3 2.5 3v17" fill="#9c6c3b" stroke="#3c230e" strokeWidth="1.3" />
+          <rect x="4" y="15" width="24" height="3" fill="#6b4829" stroke="#2b1c10" strokeWidth="1" />
+        </svg>
+      );
+    case 'guard_post':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="6" y="13" width="20" height="14" fill="#9c6c3b" stroke="#3c230e" strokeWidth="1.4" />
+          <path d="M4 13.5L9 7.5h14l5 6H4z" fill="#3a4552" stroke="#1d242c" strokeWidth="1.4" />
+          <rect x="10" y="18" width="5" height="9" fill="#4a311a" />
+          <rect x="18" y="17" width="4" height="4" fill="#ffd27d" stroke="#4a311a" strokeWidth="1" />
+        </svg>
+      );
+    case 'bonfire':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <ellipse cx="16" cy="24" rx="10" ry="3.5" fill="#6b6861" stroke="#2e2d2a" strokeWidth="1.3" />
+          <path d="M16 5c4 5 6 9 6 13a6 6 0 11-12 0c0-4 2-8 6-13z" fill="#ef4444" stroke="#7f1d1d" strokeWidth="1.2" />
+          <path d="M16 11c2.5 3 3.5 5.5 3.5 8a3.5 3.5 0 11-7 0c0-2.5 1-5 3.5-8z" fill="#fbbf24" />
+        </svg>
+      );
   }
 };
