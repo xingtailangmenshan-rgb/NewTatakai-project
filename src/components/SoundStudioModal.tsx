@@ -3,10 +3,14 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Headphones,
   ListMusic,
+  Music,
   Play,
   Sliders,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -14,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BGM_PLAYLIST,
   SOUND_CATALOG,
   gameAudio,
   type AmbientId,
@@ -164,14 +169,14 @@ interface SoundStudioModalProps {
   onClose: () => void;
 }
 
-type StudioTab = 'catalog' | 'ambient' | 'history';
+type StudioTab = 'bgm' | 'catalog' | 'ambient' | 'history';
 
 const AMBIENT_ITEMS: Array<{ id: AmbientId; name: string; key: 'wind' | 'birds' | 'river' | 'waves'; desc: string }> = [
   {
     id: 'amb_wind',
     name: '風',
     key: 'wind',
-    desc: '常に小さく鳴り、拡大・縮小操作中は少し大きくなってなめらかに戻ります',
+    desc: '視点の高さだけで音量が決まり、上空ほど大きく・限界まで拡大すると完全に無音（0）になります',
   },
   {
     id: 'amb_birds',
@@ -195,57 +200,93 @@ const AMBIENT_ITEMS: Array<{ id: AmbientId; name: string; key: 'wind' | 'birds' 
 
 export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) => {
   const snap = useAudioSnapshot();
-  const [tab, setTab] = useState<StudioTab>('catalog');
+  const [tab, setTab] = useState<StudioTab>('bgm');
   const [categoryFilter, setCategoryFilter] = useState<string>('すべて');
+  const [openCatGroups, setOpenCatGroups] = useState<Record<string, boolean>>({
+    操作: true,
+    開発: false,
+    経済: false,
+    軍事: false,
+    節目: false,
+    環境音: false,
+    その他: false,
+  });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        gameAudio.stopBgmPreview();
         gameAudio.play('ui_cancel', 'SoundStudioModal(Escape)');
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      gameAudio.stopBgmPreview();
+    };
   }, [onClose]);
 
   const categories = ['すべて', '操作', '開発', '経済', '軍事', '節目', '環境音', 'その他'];
-  const filteredCatalog: readonly SoundCatalogEntry[] =
+  const groupedCategories =
     categoryFilter === 'すべて'
-      ? SOUND_CATALOG
-      : SOUND_CATALOG.filter((item) => item.category === categoryFilter);
+      ? categories.slice(1)
+      : [categoryFilter];
 
   const handleClose = () => {
+    gameAudio.stopBgmPreview();
     gameAudio.play('ui_cancel', 'SoundStudioModal(閉じる)');
     onClose();
   };
 
+  const stopMapEvent = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const toggleCatGroup = (cat: string) => {
+    setOpenCatGroups((prev) => ({ ...prev, [cat]: !prev[cat] }));
+  };
+
+  const enabledBgmCount = BGM_PLAYLIST.filter((t) => snap.bgmEnabledMap[t.id] !== false).length;
+
   return (
     <div
-      className="ui-panel pointer-events-auto fixed inset-0 z-[60] flex items-center justify-center bg-black/70 px-3 py-4"
+      className="ui-panel pointer-events-auto fixed inset-0 z-[60] flex items-center justify-center bg-black/72 p-2 sm:p-4"
+      data-ui-block="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="効果音・環境音・BGM 試聴画面"
+      onPointerDown={stopMapEvent}
+      onTouchStart={stopMapEvent}
+      onTouchMove={stopMapEvent}
+      onWheel={stopMapEvent}
       onClick={handleClose}
     >
       <div
-        className="ui-panel flex max-h-[90vh] w-full max-w-3xl flex-col border border-[#594f40] bg-[#1a1815]/98 text-[#f3efe6] shadow-[0_20px_50px_rgba(0,0,0,0.8)]"
-        onClick={(e) => e.stopPropagation()}
+        className="ui-panel flex max-h-[88dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#6a5d47] bg-[#1a1815]/98 text-[#f3efe6] shadow-[0_22px_56px_rgba(0,0,0,0.82)]"
+        data-ui-block="true"
+        onClick={stopMapEvent}
+        onPointerDown={stopMapEvent}
+        onTouchStart={stopMapEvent}
+        onWheel={stopMapEvent}
       >
-        {/* ヘッダー */}
-        <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-3">
-          <div className="flex items-center gap-2">
+        {/* ヘッダー（右上の閉じるボタン位置固定） */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#3a342a] bg-[#24201b] px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
             <Sliders className="h-4 w-4 text-[#d4af6a]" />
-            <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
-              効果音・環境音 試聴＆確認画面
+            <h2 className="text-sm sm:text-base font-bold tracking-wider text-[#f5e7c4]">
+              効果音・環境音・BGM 試聴画面
             </h2>
-            <span className="border border-[#3d362b] bg-[#24201a] px-2 py-0.5 text-[10px] text-[#b9b09f]">
-              Web Audio 合成
+            <span className="border border-[#3d362b] bg-[#1a1815] px-2 py-0.5 text-[10px] text-[#b9b09f]">
+              Web Audio / MP3
             </span>
           </div>
           <button
             type="button"
             onClick={handleClose}
             aria-label="閉じる"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded border border-[#4a4134] bg-[#26221c] text-[#dfd7c8] transition-colors hover:border-[#C9A227] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -340,21 +381,37 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
         </div>
 
         {/* タブ切替 */}
-        <div className="flex border-b border-[#342f26] bg-[#181613] px-3 pt-2">
+        <div className="flex shrink-0 overflow-x-auto border-b border-[#342f26] bg-[#181613] px-3 pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              gameAudio.play('ui_confirm', 'SoundStudioModal(BGMタブ)');
+              setTab('bgm');
+            }}
+            className={`flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
+              tab === 'bgm'
+                ? 'border-[#9fc5e8] text-[#bfe0ff]'
+                : 'border-transparent text-[#a89f8e] hover:text-white'
+            }`}
+          >
+            <Music className="h-3.5 w-3.5" />
+            <span>BGM試聴・設定 ({enabledBgmCount}/{BGM_PLAYLIST.length})</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
               gameAudio.play('ui_confirm', 'SoundStudioModal(一覧タブ)');
               setTab('catalog');
             }}
-            className={`flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
+            className={`flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
               tab === 'catalog'
                 ? 'border-[#d4af6a] text-[#f5cb5c]'
                 : 'border-transparent text-[#a89f8e] hover:text-white'
             }`}
           >
             <ListMusic className="h-3.5 w-3.5" />
-            <span>一覧表・試聴 ({SOUND_CATALOG.length})</span>
+            <span>効果音一覧 ({SOUND_CATALOG.length})</span>
           </button>
 
           <button
@@ -363,7 +420,7 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
               gameAudio.play('ui_confirm', 'SoundStudioModal(環境音タブ)');
               setTab('ambient');
             }}
-            className={`flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
+            className={`flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
               tab === 'ambient'
                 ? 'border-[#7fd17c] text-[#8be388]'
                 : 'border-transparent text-[#a89f8e] hover:text-white'
@@ -379,7 +436,7 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
               gameAudio.play('ui_confirm', 'SoundStudioModal(履歴タブ)');
               setTab('history');
             }}
-            className={`flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
+            className={`flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition-colors ${
               tab === 'history'
                 ? 'border-[#9fc5e8] text-[#9fc5e8]'
                 : 'border-transparent text-[#a89f8e] hover:text-white'
@@ -393,7 +450,101 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
         </div>
 
         {/* コンテンツ領域 */}
-        <div className="game-scroll flex-1 overflow-y-auto p-4">
+        <div className="game-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-3 sm:p-4">
+          {tab === 'bgm' && (
+            <div className="flex flex-col gap-3">
+              <div className="rounded-lg border border-[#3a4a5a] bg-[#19212a] p-3 text-xs leading-relaxed text-[#cfe2f5]">
+                平穏時（開戦中・襲撃中・自軍の戦闘／侵攻中でない時）に、オンになっている楽曲を上から順番に繰り返し再生します。
+                平穏でなくなると徐々に音量を下げて停止し、再び平穏になると徐々に戻ります。すべてオフにした場合は何も鳴りません。
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                {BGM_PLAYLIST.map((track, idx) => {
+                  const isEnabled = snap.bgmEnabledMap[track.id] !== false;
+                  const isPreviewing = snap.bgmPreviewTrackId === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      className={`flex flex-col gap-3 rounded-lg border p-3.5 sm:flex-row sm:items-center sm:justify-between ${
+                        isEnabled
+                          ? 'border-[#4a5f75] bg-[#1f242a]'
+                          : 'border-[#3a342b] bg-[#1f1d19] opacity-75'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded border border-[#4a5f75] bg-[#14191f] px-1.5 py-0.5 text-[10px] font-bold text-[#9fc5e8] tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          <span className="text-sm font-bold text-[#f7f1e3]">{track.name}</span>
+                          {isPreviewing && (
+                            <span className="rounded border border-[#6ca8e0] bg-[#183047] px-1.5 py-0.5 text-[10px] font-bold text-[#bfe0ff]">
+                              試聴中
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#b8c4d0]">{track.description}</p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            gameAudio.unlock();
+                            if (isPreviewing) {
+                              gameAudio.stopBgmPreview();
+                            } else {
+                              gameAudio.previewBgmTrack(track.id);
+                            }
+                          }}
+                          className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded border px-3 text-xs font-bold transition-colors ${
+                            isPreviewing
+                              ? 'border-[#e06c6c] bg-[#3f1c1c] text-[#ffe1e1] hover:bg-[#522424]'
+                              : 'border-[#6ca8e0] bg-[#1a334a] text-[#e6f3ff] hover:bg-[#234563]'
+                          }`}
+                        >
+                          {isPreviewing ? (
+                            <>
+                              <Square className="h-3 w-3" />
+                              <span>停止</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3.5 w-3.5" />
+                              <span>試聴</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-pressed={isEnabled}
+                          onClick={() => {
+                            gameAudio.unlock();
+                            gameAudio.setBgmTrackEnabled(track.id, !isEnabled);
+                          }}
+                          className={`flex h-9 min-w-[78px] cursor-pointer items-center justify-center rounded border px-3 text-xs font-bold transition-colors ${
+                            isEnabled
+                              ? 'border-[#4c9655] bg-[#1b3620] text-[#d9ffe0] hover:bg-[#24482a]'
+                              : 'border-[#594f40] bg-[#26221c] text-[#a9a08f] hover:border-[#8f7a53]'
+                          }`}
+                        >
+                          {isEnabled ? '再生 ON' : '再生 OFF'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {enabledBgmCount === 0 && (
+                <div className="rounded border border-amber-500/50 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+                  すべてのBGMがオフになっています。平穏時のBGMは再生されません。
+                </div>
+              )}
+            </div>
+          )}
+
           {tab === 'catalog' && (
             <div className="flex flex-col gap-3">
               {/* カテゴリフィルタ */}
@@ -404,8 +555,13 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`cursor-pointer border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                      onClick={() => {
+                        setCategoryFilter(cat);
+                        if (cat !== 'すべて') {
+                          setOpenCatGroups((prev) => ({ ...prev, [cat]: true }));
+                        }
+                      }}
+                      className={`cursor-pointer rounded border px-2.5 py-1 text-[11px] font-bold transition-colors ${
                         active
                           ? 'border-[#d4af6a] bg-[#362f1f] text-[#fffaf0]'
                           : 'border-[#3a342b] bg-[#24211c] text-[#bcb3a2] hover:border-[#8f7a53]'
@@ -417,85 +573,115 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
                 })}
               </div>
 
-              {/* 一覧表 */}
+              {/* カテゴリ別アコーディオン一覧 */}
               <div className="flex flex-col gap-2">
-                {filteredCatalog.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className={`flex flex-col gap-2 border p-2.5 sm:flex-row sm:items-center sm:justify-between ${
-                      entry.supported
-                        ? 'border-[#3a342b] bg-[#23201b]'
-                        : 'border-[#5a3531] bg-[#261a19]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="border border-[#4a4134] bg-[#191714] px-1.5 py-0.5 text-[10px] font-bold text-[#d4af6a]">
-                          {entry.category}
-                        </span>
-                        <span className="text-xs font-bold text-[#f7f1e3]">{entry.name}</span>
-                        {entry.supported ? (
-                          <span className="inline-flex items-center gap-0.5 border border-[#3d7a46] bg-[#18301c] px-1.5 py-0.5 text-[10px] font-bold text-[#8be388]">
-                            <CheckCircle2 className="h-2.5 w-2.5" />
-                            対応済
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-0.5 border border-[#9e3a32] bg-[#3d1714] px-1.5 py-0.5 text-[10px] font-bold text-[#fca5a5]">
-                            <AlertCircle className="h-2.5 w-2.5" />
-                            未対応
-                          </span>
-                        )}
-                        {entry.bypassCulling && (
-                          <span className="border border-[#8c7852] bg-[#332a18] px-1.5 py-0.5 text-[10px] text-[#f5cb5c]">
-                            画面外でも鳴らす
-                          </span>
-                        )}
-                        {entry.ducksBgm && (
-                          <span className="border border-[#4a6b8c] bg-[#172636] px-1.5 py-0.5 text-[10px] text-[#9fc5e8]">
-                            BGMを少し下げる
-                          </span>
-                        )}
-                        {!entry.isAmbient && entry.cooldownMs > 0 && (
-                          <span className="text-[10px] text-[#9e9585] tabular-nums">
-                            間隔 {entry.cooldownMs}ms / 同時 {entry.maxConcurrent}音
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-1 text-[11px] text-[#d6cdbc]">{entry.condition}</div>
-                      <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-[#a79e8d]">
-                        <span className="font-bold text-[#bfb5a3]">呼出:</span>
-                        {entry.callSites.map((cs, i) => (
-                          <span
-                            key={i}
-                            className="border border-[#332e25] bg-[#191714] px-1.5 py-0.2 font-mono text-[10px]"
-                          >
-                            {cs}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => gameAudio.play(entry.id, '試聴画面', { isPreview: true })}
-                      className={`flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 border px-3 text-xs font-bold transition-colors ${
-                        entry.supported
-                          ? 'border-[#d4af6a] bg-[#362f1f] text-[#fffaf0] hover:bg-[#4b402a]'
-                          : 'border-[#7a443e] bg-[#331b19] text-[#fca5a5] hover:bg-[#462320]'
-                      }`}
+                {groupedCategories.map((cat) => {
+                  const items: readonly SoundCatalogEntry[] = SOUND_CATALOG.filter(
+                    (entry) => entry.category === cat
+                  );
+                  if (items.length === 0) return null;
+                  const isOpen = categoryFilter !== 'すべて' || Boolean(openCatGroups[cat]);
+                  return (
+                    <section
+                      key={cat}
+                      className="overflow-hidden rounded-lg border border-[#3d362c] bg-[#221f1a]"
                     >
-                      <Play className="h-3.5 w-3.5" />
-                      <span>
-                        {entry.supported
-                          ? entry.isAmbient || entry.isBgm
-                            ? '3秒試聴'
-                            : '試聴'
-                          : '未対応確認'}
-                      </span>
-                    </button>
-                  </div>
-                ))}
+                      <button
+                        type="button"
+                        onClick={() => toggleCatGroup(cat)}
+                        aria-expanded={isOpen}
+                        className="flex w-full cursor-pointer items-center justify-between px-4 py-2.5 text-left text-xs sm:text-sm font-bold text-[#f5e7c4] hover:bg-[#2a261f]"
+                      >
+                        <span>
+                          {cat} <span className="text-[11px] font-normal text-[#a89f8e]">（{items.length}件）</span>
+                        </span>
+                        {isOpen ? (
+                          <ChevronDown className="h-4 w-4 text-[#d4af6a]" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 text-[#a89f8e]" />
+                        )}
+                      </button>
+                      {isOpen && (
+                        <div className="flex flex-col gap-2 border-t border-[#342f26] bg-[#1a1815] p-3">
+                          {items.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className={`flex flex-col gap-2 border p-2.5 sm:flex-row sm:items-center sm:justify-between ${
+                                entry.supported
+                                  ? 'border-[#3a342b] bg-[#23201b]'
+                                  : 'border-[#5a3531] bg-[#261a19]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-bold text-[#f7f1e3]">{entry.name}</span>
+                                  {entry.supported ? (
+                                    <span className="inline-flex items-center gap-0.5 border border-[#3d7a46] bg-[#18301c] px-1.5 py-0.5 text-[10px] font-bold text-[#8be388]">
+                                      <CheckCircle2 className="h-2.5 w-2.5" />
+                                      対応済
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-0.5 border border-[#9e3a32] bg-[#3d1714] px-1.5 py-0.5 text-[10px] font-bold text-[#fca5a5]">
+                                      <AlertCircle className="h-2.5 w-2.5" />
+                                      未対応
+                                    </span>
+                                  )}
+                                  {entry.bypassCulling && (
+                                    <span className="border border-[#8c7852] bg-[#332a18] px-1.5 py-0.5 text-[10px] text-[#f5cb5c]">
+                                      画面外でも鳴らす
+                                    </span>
+                                  )}
+                                  {entry.ducksBgm && (
+                                    <span className="border border-[#4a6b8c] bg-[#172636] px-1.5 py-0.5 text-[10px] text-[#9fc5e8]">
+                                      BGMを少し下げる
+                                    </span>
+                                  )}
+                                  {!entry.isAmbient && entry.cooldownMs > 0 && (
+                                    <span className="text-[10px] text-[#9e9585] tabular-nums">
+                                      間隔 {entry.cooldownMs}ms / 同時 {entry.maxConcurrent}音
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="mt-1 text-[11px] text-[#d6cdbc]">{entry.condition}</div>
+                                <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-[#a79e8d]">
+                                  <span className="font-bold text-[#bfb5a3]">呼出:</span>
+                                  {entry.callSites.map((cs, i) => (
+                                    <span
+                                      key={i}
+                                      className="border border-[#332e25] bg-[#191714] px-1.5 py-0.2 font-mono text-[10px]"
+                                    >
+                                      {cs}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => gameAudio.play(entry.id, '試聴画面', { isPreview: true })}
+                                className={`flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded border px-3 text-xs font-bold transition-colors ${
+                                  entry.supported
+                                    ? 'border-[#d4af6a] bg-[#362f1f] text-[#fffaf0] hover:bg-[#4b402a]'
+                                    : 'border-[#7a443e] bg-[#331b19] text-[#fca5a5] hover:bg-[#462320]'
+                                }`}
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                <span>
+                                  {entry.supported
+                                    ? entry.isAmbient || entry.isBgm
+                                      ? '3秒試聴'
+                                      : '試聴'
+                                    : '未対応確認'}
+                                </span>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
             </div>
           )}

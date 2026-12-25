@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Compass, HelpCircle, History, Menu, Settings, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Compass, HelpCircle, History, Menu, Settings, X } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import { CHEAT_SECRET_SEED } from '../game/cheatConfig';
 import { GAME_CONFIG } from '../game/config';
@@ -66,6 +66,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [openModal, setOpenModal] = useState<
     'load' | 'menu' | 'settings' | 'help' | 'changelog' | 'soundStudio' | null
   >(null);
+  const [expandedSec, setExpandedSec] = useState<Record<string, boolean>>({
+    audio: true,
+    time: false,
+    display: false,
+    cheat: false,
+    camera: false,
+  });
+  const toggleSec = (key: string) => {
+    setExpandedSec((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
   const [hasUnreadChangelog, setHasUnreadChangelog] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(CHANGELOG_SEEN_KEY) !== GAME_CONFIG.version;
@@ -475,20 +485,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       {openModal === 'settings' && (
         <div
-          className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/58 px-4"
+          className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-2 sm:p-4"
+          data-ui-block="true"
+          role="dialog"
+          aria-modal="true"
+          aria-label="設定"
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
           onClick={() => {
             gameAudio.play('ui_cancel', 'TitleScreen(設定閉じる)');
             setOpenModal(null);
           }}
         >
           <div
-            className="ui-panel max-h-[90vh] w-full max-w-sm overflow-y-auto border border-[#594f40] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_18px_42px_rgba(0,0,0,0.72)]"
+            className="ui-panel flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#6a5d47] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_20px_52px_rgba(0,0,0,0.78)]"
+            data-ui-block="true"
             onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2.5">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#3a342a] bg-[#24201b] px-4 py-3">
               <div className="flex items-center gap-2">
                 <Settings className="h-4 w-4 text-[#d4af6a]" />
-                <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">設定</h2>
+                <h2 className="text-sm sm:text-base font-bold tracking-wider text-[#f5e7c4]">設定</h2>
               </div>
               <button
                 type="button"
@@ -497,161 +519,258 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   setOpenModal(null);
                 }}
                 aria-label="閉じる"
-                className="flex h-7 w-7 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
+                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded border border-[#4a4134] bg-[#26221c] text-[#dfd7c8] transition-colors hover:border-[#C9A227] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex flex-col gap-4 p-4">
-              <AudioSettingsSection
-                muted={muted}
-                onToggleMute={onToggleMute}
-                onOpenStudio={() => setOpenModal('soundStudio')}
-              />
-
-              <div className="border border-[#353027] bg-[#24211c] p-3">
-                <div className="text-xs font-bold text-[#f7f1e3]">時間の進み方</div>
-                <div className="mt-0.5 text-[11px] text-[#a79e8d]">
-                  等速（1×）時のゲーム内1時間あたりの実時間
-                </div>
-                <div className="mt-2.5 flex flex-col gap-1.5">
-                  {SPEED_OPTIONS.map((opt) => {
-                    const active = Math.abs(realSecondsPerGameHour - opt.seconds) < 1;
-                    return (
-                      <button
-                        key={opt.seconds}
-                        type="button"
-                        onClick={() => onSetRealSecondsPerGameHour(opt.seconds)}
-                        className={`flex h-9 w-full cursor-pointer items-center justify-between border px-3 text-xs font-bold transition-colors ${
-                          active
-                            ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
-                            : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
-                        }`}
-                      >
-                        <span>{opt.label}</span>
-                        {active && <span className="text-[11px] text-[#f5cb5c]">適用中</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {onSetAutosaveIntervalHours && (
-                <div className="border border-[#353027] bg-[#24211c] p-3">
-                  <div className="text-xs font-bold text-[#f7f1e3]">オートセーブ間隔</div>
-                  <div className="mt-0.5 text-[11px] text-[#a79e8d]">
-                    ゲーム内時間で自動保存する間隔（手動スロットとは別の専用枠）
+            <div className="game-scroll flex-1 min-h-0 space-y-2.5 overflow-y-auto overscroll-contain touch-pan-y p-3 sm:p-4">
+              {/* サウンド */}
+              <section className="overflow-hidden rounded-lg border border-[#3d362c] bg-[#221f1a]">
+                <button
+                  type="button"
+                  onClick={() => toggleSec('audio')}
+                  aria-expanded={expandedSec.audio}
+                  className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs sm:text-sm font-bold text-[#f5e7c4] hover:bg-[#2a261f]"
+                >
+                  <span>サウンド・BGM</span>
+                  {expandedSec.audio ? (
+                    <ChevronDown className="h-4 w-4 text-[#d4af6a]" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-[#a89f8e]" />
+                  )}
+                </button>
+                {expandedSec.audio && (
+                  <div className="border-t border-[#342f26] p-3">
+                    <AudioSettingsSection
+                      muted={muted}
+                      onToggleMute={onToggleMute}
+                      onOpenStudio={() => setOpenModal('soundStudio')}
+                    />
                   </div>
-                  <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-                    {AUTOSAVE_OPTIONS.map((opt) => {
-                      const active = autosaveIntervalHours === opt.hours;
-                      return (
-                        <button
-                          key={opt.hours}
-                          type="button"
-                          onClick={() => {
-                            gameAudio.play('ui_confirm', `TitleScreen(オートセーブ:${opt.hours}h)`);
-                            onSetAutosaveIntervalHours(opt.hours);
-                          }}
-                          className={`flex h-9 w-full cursor-pointer items-center justify-center border px-2 text-xs font-bold transition-colors ${
-                            active
-                              ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
-                              : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+                )}
+              </section>
 
-              {cheatActive && (
-                <div className="border border-emerald-600/45 bg-emerald-950/35 p-3">
-                  <div className="text-xs font-bold text-emerald-200">製作者チート設定</div>
-                  <div className="mt-0.5 text-[11px] text-emerald-300/75">
-                    停止すると表示・メニュー項目を隠します（変更済みの値は維持）
-                  </div>
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    {onDisableCheat && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          gameAudio.play('ui_cancel', 'TitleScreen(チート仕様を停止)');
-                          onDisableCheat();
-                        }}
-                        className="h-9 flex-1 cursor-pointer border border-emerald-500/60 bg-[#182921] px-2 text-xs font-bold text-emerald-100 hover:bg-emerald-900/60"
-                      >
-                        チート仕様を停止
-                      </button>
+              {/* 時間・オートセーブ */}
+              <section className="overflow-hidden rounded-lg border border-[#3d362c] bg-[#221f1a]">
+                <button
+                  type="button"
+                  onClick={() => toggleSec('time')}
+                  aria-expanded={expandedSec.time}
+                  className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs sm:text-sm font-bold text-[#f5e7c4] hover:bg-[#2a261f]"
+                >
+                  <span>時間の進み方・オートセーブ</span>
+                  {expandedSec.time ? (
+                    <ChevronDown className="h-4 w-4 text-[#d4af6a]" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-[#a89f8e]" />
+                  )}
+                </button>
+                {expandedSec.time && (
+                  <div className="grid grid-cols-1 gap-3 border-t border-[#342f26] p-3 md:grid-cols-2">
+                    <div className="border border-[#353027] bg-[#1a1815] p-3">
+                      <div className="text-xs font-bold text-[#f7f1e3]">時間の進み方</div>
+                      <div className="mt-0.5 text-[11px] text-[#a79e8d]">
+                        等速（1×）時のゲーム内1時間あたりの実時間
+                      </div>
+                      <div className="mt-2.5 flex flex-col gap-1.5">
+                        {SPEED_OPTIONS.map((opt) => {
+                          const active = Math.abs(realSecondsPerGameHour - opt.seconds) < 1;
+                          return (
+                            <button
+                              key={opt.seconds}
+                              type="button"
+                              onClick={() => onSetRealSecondsPerGameHour(opt.seconds)}
+                              className={`flex h-9 w-full cursor-pointer items-center justify-between border px-3 text-xs font-bold transition-colors ${
+                                active
+                                  ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                  : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {active && <span className="text-[11px] text-[#f5cb5c]">適用中</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {onSetAutosaveIntervalHours && (
+                      <div className="border border-[#353027] bg-[#1a1815] p-3">
+                        <div className="text-xs font-bold text-[#f7f1e3]">オートセーブ間隔</div>
+                        <div className="mt-0.5 text-[11px] text-[#a79e8d]">
+                          ゲーム内時間で自動保存する間隔（手動スロットとは別の専用枠）
+                        </div>
+                        <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                          {AUTOSAVE_OPTIONS.map((opt) => {
+                            const active = autosaveIntervalHours === opt.hours;
+                            return (
+                              <button
+                                key={opt.hours}
+                                type="button"
+                                onClick={() => {
+                                  gameAudio.play('ui_confirm', `TitleScreen(オートセーブ:${opt.hours}h)`);
+                                  onSetAutosaveIntervalHours(opt.hours);
+                                }}
+                                className={`flex h-9 w-full cursor-pointer items-center justify-center border px-2 text-xs font-bold transition-colors ${
+                                  active
+                                    ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                    : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
-                    {onResetAllCheats && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          gameAudio.play('ui_cancel', 'TitleScreen(チート初期値戻し)');
-                          onResetAllCheats();
-                        }}
-                        className="h-9 flex-1 cursor-pointer border border-amber-500/60 bg-[#2b2316] px-2 text-xs font-bold text-amber-100 hover:bg-amber-900/60"
-                      >
-                        すべて初期値に戻す
-                      </button>
-                    )}
                   </div>
-                </div>
-              )}
+                )}
+              </section>
 
+              {/* 表示・負荷計測 */}
               {onSetShowPerfOverlay && (
-                <div className="border border-[#353027] bg-[#24211c] p-3">
-                  <div className="text-xs font-bold text-[#f7f1e3]">パフォーマンス表示</div>
-                  <div className="mt-0.5 text-[11px] text-[#a79e8d]">
-                    画面上にFPS・描画回数・処理時間を常時表示するか設定します
-                  </div>
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        gameAudio.play('ui_confirm', 'TitleScreen(パフォーマンス表示:on)');
-                        onSetShowPerfOverlay(true);
-                      }}
-                      className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors ${
-                        showPerfOverlay
-                          ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
-                          : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
-                      }`}
-                    >
-                      表示する
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        gameAudio.play('ui_confirm', 'TitleScreen(パフォーマンス表示:off)');
-                        onSetShowPerfOverlay(false);
-                      }}
-                      className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors ${
-                        !showPerfOverlay
-                          ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
-                          : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
-                      }`}
-                    >
-                      非表示
-                    </button>
-                  </div>
-                </div>
+                <section className="overflow-hidden rounded-lg border border-[#3d362c] bg-[#221f1a]">
+                  <button
+                    type="button"
+                    onClick={() => toggleSec('display')}
+                    aria-expanded={expandedSec.display}
+                    className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs sm:text-sm font-bold text-[#f5e7c4] hover:bg-[#2a261f]"
+                  >
+                    <span>表示・負荷計測</span>
+                    {expandedSec.display ? (
+                      <ChevronDown className="h-4 w-4 text-[#d4af6a]" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4 text-[#a89f8e]" />
+                    )}
+                  </button>
+                  {expandedSec.display && (
+                    <div className="border-t border-[#342f26] p-3">
+                      <div className="border border-[#353027] bg-[#1a1815] p-3">
+                        <div className="text-xs font-bold text-[#f7f1e3]">パフォーマンス・原因調査オーバーレイ</div>
+                        <div className="mt-0.5 text-[11px] text-[#a79e8d]">
+                          画面右下にFPS・描画回数・三角形数・各処理時間・解像度と個別切替ボタンを表示します
+                        </div>
+                        <div className="mt-2.5 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              gameAudio.play('ui_confirm', 'TitleScreen(パフォーマンス表示:on)');
+                              onSetShowPerfOverlay(true);
+                            }}
+                            className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors ${
+                              showPerfOverlay
+                                ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                            }`}
+                          >
+                            表示する
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              gameAudio.play('ui_confirm', 'TitleScreen(パフォーマンス表示:off)');
+                              onSetShowPerfOverlay(false);
+                            }}
+                            className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors ${
+                              !showPerfOverlay
+                                ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                            }`}
+                          >
+                            非表示
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </section>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  onResetCamera();
-                  setOpenModal(null);
-                }}
-                className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
-              >
-                <Compass className="h-4 w-4 text-[#d4af6a]" />
-                <span>視点を初期位置に戻す</span>
-              </button>
+              {/* 製作者チート */}
+              {cheatActive && (
+                <section className="overflow-hidden rounded-lg border border-emerald-600/45 bg-emerald-950/25">
+                  <button
+                    type="button"
+                    onClick={() => toggleSec('cheat')}
+                    aria-expanded={expandedSec.cheat}
+                    className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs sm:text-sm font-bold text-emerald-200 hover:bg-emerald-950/40"
+                  >
+                    <span>製作者チート設定</span>
+                    {expandedSec.cheat ? (
+                      <ChevronDown className="h-4 w-4 text-emerald-300" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4 text-emerald-400" />
+                    )}
+                  </button>
+                  {expandedSec.cheat && (
+                    <div className="border-t border-emerald-700/40 p-3">
+                      <div className="mb-2.5 text-[11px] text-emerald-300/80">
+                        停止すると表示・メニュー項目を隠します（変更済みの値は維持）
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {onDisableCheat && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              gameAudio.play('ui_cancel', 'TitleScreen(チート仕様を停止)');
+                              onDisableCheat();
+                            }}
+                            className="h-9 flex-1 cursor-pointer border border-emerald-500/60 bg-[#182921] px-2 text-xs font-bold text-emerald-100 hover:bg-emerald-900/60"
+                          >
+                            チート仕様を停止
+                          </button>
+                        )}
+                        {onResetAllCheats && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              gameAudio.play('ui_cancel', 'TitleScreen(チート初期値戻し)');
+                              onResetAllCheats();
+                            }}
+                            className="h-9 flex-1 cursor-pointer border border-amber-500/60 bg-[#2b2316] px-2 text-xs font-bold text-amber-100 hover:bg-amber-900/60"
+                          >
+                            すべて初期値に戻す
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* 視点 */}
+              <section className="overflow-hidden rounded-lg border border-[#3d362c] bg-[#221f1a]">
+                <button
+                  type="button"
+                  onClick={() => toggleSec('camera')}
+                  aria-expanded={expandedSec.camera}
+                  className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs sm:text-sm font-bold text-[#f5e7c4] hover:bg-[#2a261f]"
+                >
+                  <span>視点・カメラ</span>
+                  {expandedSec.camera ? (
+                    <ChevronDown className="h-4 w-4 text-[#d4af6a]" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-[#a89f8e]" />
+                  )}
+                </button>
+                {expandedSec.camera && (
+                  <div className="border-t border-[#342f26] p-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetCamera();
+                        setOpenModal(null);
+                      }}
+                      className="mc-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-xs font-bold text-[#f3efe6]"
+                    >
+                      <Compass className="h-4 w-4 text-[#d4af6a]" />
+                      <span>視点を初期位置に戻す</span>
+                    </button>
+                  </div>
+                )}
+              </section>
             </div>
           </div>
         </div>

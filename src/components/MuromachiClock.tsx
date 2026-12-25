@@ -1,37 +1,54 @@
 import React from 'react';
 import { Pause, Play } from 'lucide-react';
-import { GAME_CONFIG } from '../game/config';
 
 export type ClockEra = 'muromachi' | 'edo' | 'modern';
 
 interface MuromachiClockProps {
   hour: number;
   minute: number;
-  speedIndex: number;
   isPaused: boolean;
   azimuth: number; // radians; 0 means camera looks toward -Z (North = screen up)
   era?: ClockEra;
   onTogglePause: () => void;
-  onSelectSpeed: (idx: number) => void;
 }
 
 /**
- * 室町時代・十二色十二支の和時計
- * 伝統十二色（華やかかつ主張しすぎない落ち着いた鉱物・染織色）
+ * 仕様書16：室町時代・指定十二色の和時計盤
+ * 指定パレット：
+ * #1F1A17 #3C3530 #C9A227 #B5813A #C8452D #8E2F3A
+ * #23466E #4A9DA6 #3F6B45 #9BB36A #E8A9A6 #EFE6CF
+ */
+const PALETTE = {
+  sumi: '#1F1A17',      // 墨黒
+  kurogane: '#3C3530',  // 焦茶
+  gold: '#C9A227',      // 黄金
+  brass: '#B5813A',     // 真鍮・赤銅
+  shu: '#C8452D',       // 朱色
+  enji: '#8E2F3A',      // 臙脂
+  ai: '#23466E',        // 藍色
+  seiji: '#4A9DA6',     // 青磁
+  tokiwa: '#3F6B45',    // 常盤緑
+  moegi: '#9BB36A',     // 萌黄
+  sakura: '#E8A9A6',    // 鴇桜
+  washi: '#EFE6CF',     // 生成り和紙
+} as const;
+
+/**
+ * 十二支の扇形リング（指定12色すべてを落ち着いた調和で配分）
  */
 const MUROMACHI_12_COLORS = [
-  '#4f628e', // 子: 群青（深夜・北）
-  '#3e5c76', // 丑: 紺碧
-  '#4a7c82', // 寅: 浅葱
-  '#5a8f6e', // 卯: 若竹（東）
-  '#7e9b5c', // 辰: 柳
-  '#9ab057', // 巳: 萌黄
-  '#c99738', // 午: 山吹（正午・南）
-  '#d28b7c', // 未: 鴇色
-  '#b86d7f', // 申: 紅梅
-  '#8c4755', // 酉: 蘇芳（夕・西）
-  '#745385', // 戌: 紫
-  '#7c76a3', // 亥: 藤
+  PALETTE.ai,       // 子 (深夜・北)
+  PALETTE.kurogane, // 丑
+  PALETTE.seiji,    // 寅 (明け方)
+  PALETTE.tokiwa,   // 卯 (朝・東)
+  PALETTE.moegi,    // 辰
+  PALETTE.gold,     // 巳
+  PALETTE.shu,      // 午 (正午・南)
+  PALETTE.sakura,   // 未
+  PALETTE.brass,    // 申
+  PALETTE.enji,     // 酉 (夕・西)
+  PALETTE.sumi,     // 戌
+  PALETTE.washi,    // 亥 (控えめな不透明度で使用)
 ] as const;
 
 const TWELVE_BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'] as const;
@@ -61,12 +78,10 @@ function sectorPath(cx: number, cy: number, rInner: number, rOuter: number, star
 export const MuromachiClock: React.FC<MuromachiClockProps> = ({
   hour,
   minute,
-  speedIndex,
   isPaused,
   azimuth,
   era = 'muromachi',
   onTogglePause,
-  onSelectSpeed,
 }) => {
   // 画面上方向が北(-Z)になるaz=0に対し、方位盤の外縁は +azimuth（度）で回転
   const compassDeg = (azimuth * 180) / Math.PI;
@@ -78,38 +93,55 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
   const cy = 64;
 
   const cardinals: Array<{ label: string; deg: number; color: string }> = [
-    { label: '北', deg: 0, color: '#fca5a5' },
-    { label: '東', deg: 90, color: '#f3dfb6' },
-    { label: '南', deg: 180, color: '#f3dfb6' },
-    { label: '西', deg: 270, color: '#f3dfb6' },
+    { label: '北', deg: 0, color: PALETTE.shu },
+    { label: '東', deg: 90, color: PALETTE.washi },
+    { label: '南', deg: 180, color: PALETTE.gold },
+    { label: '西', deg: 270, color: PALETTE.washi },
   ];
 
   // 将来の時代追加に備えた時代ラベル
   const eraTitle = era === 'muromachi' ? '室町刻盤' : era === 'edo' ? '和時計' : '時計盤';
 
+  const stopMapEvent = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
-      className="flex flex-col items-center gap-1.5 select-none pointer-events-auto"
+      className="ui-panel flex flex-col items-center select-none pointer-events-auto"
+      data-ui-block="true"
       aria-label={`${eraTitle} ${pad(hour)}:${pad(minute)}`}
+      onPointerDown={stopMapEvent}
+      onTouchStart={stopMapEvent}
+      onWheel={stopMapEvent}
     >
       <button
         type="button"
-        onClick={onTogglePause}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePause();
+        }}
         aria-label={isPaused ? '時間を再開（タップまたはSpace/Enter）' : '時間を停止（タップまたはSpace/Enter）'}
         aria-pressed={isPaused}
-        className="group relative flex h-[112px] w-[112px] sm:h-[124px] sm:w-[124px] items-center justify-center rounded-full shadow-[0_8px_24px_rgba(0,0,0,0.52)] transition-transform active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f0c766]"
-        style={{ background: 'radial-gradient(circle, #2a2019 52%, #19130f 100%)' }}
+        title={isPaused ? 'タップして停止前の速度で再開' : 'タップして時間を停止'}
+        className="group relative flex h-[92px] w-[92px] sm:h-[112px] sm:w-[112px] items-center justify-center rounded-full shadow-[0_8px_22px_rgba(0,0,0,0.5)] transition-transform active:scale-95 focus:outline-none focus-visible:ring-2"
+        style={{
+          background: `radial-gradient(circle, ${PALETTE.kurogane} 50%, ${PALETTE.sumi} 100%)`,
+          boxShadow: isPaused
+            ? `0 0 0 2px ${PALETTE.shu}, 0 8px 22px rgba(0,0,0,0.55)`
+            : `0 0 0 1px ${PALETTE.brass}, 0 8px 22px rgba(0,0,0,0.5)`,
+        }}
       >
         <svg viewBox="0 0 128 128" className="h-full w-full overflow-visible">
           <defs>
-            <radialGradient id="muromachi-core" cx="50%" cy="45%" r="55%">
-              <stop offset="0%" stopColor="#35281f" />
-              <stop offset="100%" stopColor="#1b1410" />
+            <radialGradient id="muromachi-core-v22" cx="50%" cy="45%" r="58%">
+              <stop offset="0%" stopColor={PALETTE.kurogane} />
+              <stop offset="100%" stopColor={PALETTE.sumi} />
             </radialGradient>
-            <linearGradient id="muromachi-gold" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#f3d68b" />
-              <stop offset="50%" stopColor="#c99b44" />
-              <stop offset="100%" stopColor="#8c6726" />
+            <linearGradient id="muromachi-gold-v22" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor={PALETTE.washi} />
+              <stop offset="45%" stopColor={PALETTE.gold} />
+              <stop offset="100%" stopColor={PALETTE.brass} />
             </linearGradient>
           </defs>
 
@@ -119,20 +151,20 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
               cx={cx}
               cy={cy}
               r={60}
-              fill="#221914"
-              stroke="url(#muromachi-gold)"
-              strokeWidth="1.8"
+              fill={PALETTE.sumi}
+              stroke="url(#muromachi-gold-v22)"
+              strokeWidth="2"
             />
-            <circle cx={cx} cy={cy} r={47} fill="none" stroke="#9e7f47" strokeWidth="0.9" strokeOpacity="0.65" />
+            <circle cx={cx} cy={cy} r={47} fill="none" stroke={PALETTE.brass} strokeWidth="0.9" strokeOpacity="0.8" />
 
             {/* 方位の細かい目盛り（16方位） */}
             {Array.from({ length: 16 }).map((_, i) => {
               const deg = i * 22.5;
               const isCard = i % 4 === 0;
               const isInter = i % 2 === 0;
-              const p1 = polar(cx, cy, isCard ? 47.5 : isInter ? 48.2 : 49.0, deg);
-              const p2 = polar(cx, cy, isCard ? 47.5 : 51.0, deg);
               if (isCard) return null;
+              const p1 = polar(cx, cy, isInter ? 47.8 : 49.0, deg);
+              const p2 = polar(cx, cy, 51.4, deg);
               return (
                 <line
                   key={deg}
@@ -140,9 +172,9 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
                   y1={p1.y}
                   x2={p2.x}
                   y2={p2.y}
-                  stroke="#d4b473"
+                  stroke={isInter ? PALETTE.gold : PALETTE.brass}
                   strokeWidth={isInter ? 1.1 : 0.7}
-                  strokeOpacity={isInter ? 0.7 : 0.4}
+                  strokeOpacity={isInter ? 0.78 : 0.5}
                 />
               );
             })}
@@ -161,7 +193,7 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
                     textAnchor="middle"
                     dominantBaseline="central"
                     fill={c.color}
-                    fontSize="9.5"
+                    fontSize="9.6"
                     fontWeight="700"
                     style={{ fontFamily: 'serif' }}
                   >
@@ -171,39 +203,40 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
               );
             })}
 
-            {/* 北の赤い菱飾り */}
-            <polygon points={`${cx},3 ${cx - 2.6},6.5 ${cx + 2.6},6.5`} fill="#dc4c4c" opacity="0.9" />
+            {/* 北の朱の菱飾り */}
+            <polygon points={`${cx},2.6 ${cx - 2.8},6.4 ${cx + 2.8},6.4`} fill={PALETTE.shu} />
           </g>
 
-          {/* 内側：室町伝統12色の扇形リング（2時間ごと12支） */}
+          {/* 内側：室町・指定12色の扇形リング（2時間ごと12支） */}
           <g>
             {MUROMACHI_12_COLORS.map((col, idx) => {
               const startDeg = idx * 30 - 15;
               const endDeg = idx * 30 + 15;
               const activeIdx = Math.floor(((hour + 1) % 24) / 2);
               const isCurrent = idx === activeIdx;
+              const isLightWedge = col === PALETTE.washi || col === PALETTE.sakura || col === PALETTE.moegi;
               const textPos = polar(cx, cy, 38.2, idx * 30);
               return (
                 <g key={TWELVE_BRANCHES[idx]}>
                   <path
-                    d={sectorPath(cx, cy, 31.5, 45.2, startDeg, endDeg)}
+                    d={sectorPath(cx, cy, 31.3, 45.3, startDeg, endDeg)}
                     fill={col}
-                    fillOpacity={isCurrent ? 0.94 : 0.68}
-                    stroke="#1e1712"
-                    strokeWidth="0.9"
+                    fillOpacity={isCurrent ? (col === PALETTE.washi ? 0.88 : 0.96) : col === PALETTE.washi ? 0.42 : 0.72}
+                    stroke={PALETTE.sumi}
+                    strokeWidth="0.95"
                   />
                   <path
-                    d={sectorPath(cx, cy, 43.2, 45.2, startDeg, endDeg)}
-                    fill="#e7c677"
-                    fillOpacity={isCurrent ? 0.72 : 0.22}
+                    d={sectorPath(cx, cy, 43.3, 45.3, startDeg, endDeg)}
+                    fill={isCurrent ? PALETTE.gold : PALETTE.brass}
+                    fillOpacity={isCurrent ? 0.9 : 0.35}
                   />
                   <text
                     x={textPos.x}
                     y={textPos.y + 0.5}
                     textAnchor="middle"
                     dominantBaseline="central"
-                    fill={isCurrent ? '#fff9e6' : '#f1ead8'}
-                    fontSize={isCurrent ? '8.6' : '7.4'}
+                    fill={isLightWedge && isCurrent ? PALETTE.sumi : isLightWedge ? PALETTE.sumi : PALETTE.washi}
+                    fontSize={isCurrent ? '8.5' : '7.4'}
                     fontWeight={isCurrent ? '800' : '600'}
                     style={{ fontFamily: 'serif' }}
                   >
@@ -214,73 +247,52 @@ export const MuromachiClock: React.FC<MuromachiClockProps> = ({
             })}
           </g>
 
-          {/* 中央の漆盤 */}
-          <circle cx={cx} cy={cy} r={31.2} fill="url(#muromachi-core)" stroke="url(#muromachi-gold)" strokeWidth="1.2" />
-          <circle cx={cx} cy={cy} r={27.5} fill="none" stroke="#c9a55c" strokeWidth="0.5" strokeDasharray="1.8 2.2" opacity="0.55" />
+          {/* 中央の漆盤と装飾罫線 */}
+          <circle cx={cx} cy={cy} r={31.2} fill="url(#muromachi-core-v22)" stroke="url(#muromachi-gold-v22)" strokeWidth="1.25" />
+          <circle cx={cx} cy={cy} r={27.3} fill="none" stroke={PALETTE.brass} strokeWidth="0.6" strokeDasharray="2 2.2" opacity="0.65" />
 
-          {/* 分針（細い金針） */}
+          {/* 分針（真鍮の細針） */}
           <g transform={`rotate(${minuteHandDeg.toFixed(1)} ${cx} ${cy})`}>
-            <line x1={cx} y1={cy + 3} x2={cx} y2={cy - 24} stroke="#ebd398" strokeWidth="1.2" strokeLinecap="round" opacity="0.65" />
+            <line x1={cx} y1={cy + 3} x2={cx} y2={cy - 23.5} stroke={PALETTE.washi} strokeWidth="1.15" strokeLinecap="round" opacity="0.68" />
           </g>
 
-          {/* 時刻針（十二支の現在刻を指す） */}
+          {/* 時刻針（黄金の十二支針） */}
           <g transform={`rotate(${branchHandDeg.toFixed(1)} ${cx} ${cy})`}>
-            <polygon points={`${cx},${cy - 29.5} ${cx - 2.6},${cy - 18} ${cx + 2.6},${cy - 18}`} fill="#f6d887" />
-            <line x1={cx} y1={cy + 4} x2={cx} y2={cy - 21} stroke="#d4aa4f" strokeWidth="2.1" strokeLinecap="round" />
+            <polygon points={`${cx},${cy - 29.4} ${cx - 2.7},${cy - 18} ${cx + 2.7},${cy - 18}`} fill={PALETTE.gold} />
+            <line x1={cx} y1={cy + 4} x2={cx} y2={cy - 21} stroke={PALETTE.brass} strokeWidth="2.1" strokeLinecap="round" />
           </g>
 
-          {/* 中心金具 */}
-          <circle cx={cx} cy={cy} r={3.2} fill="url(#muromachi-gold)" stroke="#241913" strokeWidth="0.8" />
+          {/* 中心金具（朱の芯を囲む金座金） */}
+          <circle cx={cx} cy={cy} r={3.5} fill="url(#muromachi-gold-v22)" stroke={PALETTE.sumi} strokeWidth="0.8" />
+          <circle cx={cx} cy={cy} r={1.2} fill={isPaused ? PALETTE.shu : PALETTE.ai} />
         </svg>
 
-        {/* 中央デジタル時刻 & 停止/再生アイコンオーバーレイ */}
+        {/* 中央デジタル時刻 */}
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pt-5">
           <span
-            className="rounded px-1.5 py-[1px] font-mono text-[11px] font-bold tracking-tight tabular-nums shadow-sm"
+            className="rounded px-1.5 py-[1px] font-mono text-[10px] sm:text-[11px] font-bold tracking-tight tabular-nums shadow-sm"
             style={{
-              backgroundColor: isPaused ? 'rgba(130, 32, 32, 0.88)' : 'rgba(22, 17, 13, 0.84)',
-              color: isPaused ? '#ffe4e6' : '#f7e5b7',
-              border: '1px solid rgba(212, 170, 79, 0.45)',
+              backgroundColor: isPaused ? PALETTE.enji : PALETTE.sumi,
+              color: PALETTE.washi,
+              border: `1px solid ${isPaused ? PALETTE.shu : PALETTE.brass}`,
             }}
           >
             {pad(hour)}:{pad(minute)}
           </span>
         </div>
 
-        {/* ホバー／停止中アイコン（左上の小徽章） */}
+        {/* 停止/再生インジケーター（右下） */}
         <div
-          className={`pointer-events-none absolute bottom-1 right-1 flex h-6 w-6 items-center justify-center rounded-full border shadow-md transition-colors ${
-            isPaused
-              ? 'border-rose-300/70 bg-rose-900/95 text-rose-100'
-              : 'border-[#d6b267]/60 bg-[#231a14]/90 text-[#f3d68b] group-hover:bg-[#36281f]'
-          }`}
+          className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full border shadow-md transition-colors"
+          style={{
+            borderColor: isPaused ? PALETTE.sakura : PALETTE.gold,
+            backgroundColor: isPaused ? PALETTE.enji : PALETTE.kurogane,
+            color: PALETTE.washi,
+          }}
         >
-          {isPaused ? <Play className="h-3 w-3 ml-0.5" /> : <Pause className="h-3 w-3" />}
+          {isPaused ? <Play className="h-2.5 w-2.5 sm:h-3 sm:w-3 ml-0.5" /> : <Pause className="h-2.5 w-2.5 sm:h-3 sm:w-3" />}
         </div>
       </button>
-
-      {/* コンパクト速度切替（キーボード＆タッチ対応） */}
-      <div className="flex flex-wrap items-center justify-center gap-0.5 rounded-lg border border-[#b6944b]/35 bg-[#1b1511]/90 p-0.5 shadow-md">
-        {GAME_CONFIG.time.speeds.map((spd, idx) => {
-          const active = idx === speedIndex;
-          return (
-            <button
-              key={spd}
-              type="button"
-              onClick={() => onSelectSpeed(idx)}
-              className={`min-w-[24px] rounded px-1 py-0.5 text-[10px] font-bold tabular-nums transition focus:outline-none focus-visible:ring-1 focus-visible:ring-[#f0c766] ${
-                active
-                  ? idx === 0
-                    ? 'bg-rose-700 text-white'
-                    : 'bg-[#c99b44] text-[#1a130e]'
-                  : 'text-[#dfd3bc] hover:bg-white/10'
-              }`}
-            >
-              {spd === 0 ? '止' : `${spd}×`}
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 };

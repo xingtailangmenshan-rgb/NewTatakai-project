@@ -34,6 +34,157 @@ function createGroundPixelTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * 仕様書16 第6部：隣り合う沼地が有機的につながるドット調ワールド連続テクスチャ
+ * - 暗い緑・湿った茶・泥・浅い水たまりを連続値ノイズで混ぜる
+ * - 非沼地との境界を不規則に欠けさせて幾何学的な四角を避ける
+ * - 1枚のテクスチャ＋1メッシュ（+1ドローコール）で描画負荷を最小化
+ */
+function createSeamlessSwampTexture(map: MapData): THREE.CanvasTexture {
+  const size = map.size;
+  const pxPerTile = 8;
+  const w = size * pxPerTile;
+  const h = size * pxPerTile;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  const seed = map.numericSeed ^ 0x5a7f319d;
+  const hash2 = (ix: number, iy: number): number => {
+    let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+    n = (n ^ (n >>> 13)) >>> 0;
+    n = Math.imul(n, 1274126177) >>> 0;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+  };
+  const smoothNoise = (x: number, y: number): number => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy);
+    const b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1);
+    const d = hash2(ix + 1, iy + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  };
+  const fbm = (x: number, y: number): number => {
+    return (
+      smoothNoise(x, y) * 0.56 +
+      smoothNoise(x * 2.13 + 7.1, y * 2.13 - 3.4) * 0.28 +
+      smoothNoise(x * 4.31 - 5.2, y * 4.31 + 11.7) * 0.16
+    );
+  };
+
+  const isSwamp = (tx: number, tz: number): boolean => {
+    if (tx < 0 || tz < 0 || tx >= size || tz >= size) return false;
+    const t = map.tiles[tz * size + tx];
+    return t.biome === 'swamp' && !t.isRiver;
+  };
+
+  // パレット（ドット調：暗い緑・湿った土・泥・浅い水たまり）
+  const cMossDark: [number, number, number] = [34, 52, 31];
+  const cMossMid: [number, number, number] = [48, 68, 38];
+  const cMossLight: [number, number, number] = [66, 86, 44];
+  const cMudDark: [number, number, number] = [48, 37, 25];
+  const cMudMid: [number, number, number] = [69, 53, 35];
+  const cSoilWet: [number, number, number] = [84, 67, 46];
+  const cPuddleDeep: [number, number, number] = [31, 56, 56];
+  const cPuddleShallow: [number, number, number] = [46, 79, 75];
+  const cPuddleGlint: [number, number, number] = [74, 110, 102];
+
+  for (let tz = 0; tz < size; tz++) {
+    for (let tx = 0; tx < size; tx++) {
+      if (!isSwamp(tx, tz)) continue;
+      const nN = isSwamp(tx, tz - 1);
+      const nS = isSwamp(tx, tz + 1);
+      const nW = isSwamp(tx - 1, tz);
+      const nE = isSwamp(tx + 1, tz);
+      const nNW = isSwamp(tx - 1, tz - 1);
+      const nNE = isSwamp(tx + 1, tz - 1);
+      const nSW = isSwamp(tx - 1, tz + 1);
+      const nSE = isSwamp(tx + 1, tz + 1);
+
+      for (let py = 0; py < pxPerTile; py++) {
+        const v = (py + 0.5) / pxPerTile; // 0..1 (N..S)
+        const wy = tz * pxPerTile + py;
+        for (let px = 0; px < pxPerTile; px++) {
+          const u = (px + 0.5) / pxPerTile; // 0..1 (W..E)
+          const wx = tx * pxPerTile + px;
+
+          // 連続ワールド座標によるノイズ（タイル境界を完全にまたいで繋がる）
+          const edgeNoise = fbm(wx * 0.19, wy * 0.19);
+          const puddleNoise = fbm(wx * 0.11 + 31.4, wy * 0.11 - 19.2);
+          const mudNoise = fbm(wx * 0.16 - 12.8, wy * 0.16 + 41.9);
+          const speck = hash2(wx, wy);
+
+          // 隣が沼地でない辺だけ不規則に後退させ、沼地同士は隙間なく接続
+          let edgeDist = 1.0;
+          if (!nN) edgeDist = Math.min(edgeDist, v);
+          if (!nS) edgeDist = Math.min(edgeDist, 1 - v);
+          if (!nW) edgeDist = Math.min(edgeDist, u);
+          if (!nE) edgeDist = Math.min(edgeDist, 1 - u);
+          // 隣接2辺は沼地だが斜めが非沼地（内角）の時は軽く削って有機的に丸める
+          if (nN && nW && !nNW) edgeDist = Math.min(edgeDist, Math.hypot(u, v) * 0.92);
+          if (nN && nE && !nNE) edgeDist = Math.min(edgeDist, Math.hypot(1 - u, v) * 0.92);
+          if (nS && nW && !nSW) edgeDist = Math.min(edgeDist, Math.hypot(u, 1 - v) * 0.92);
+          if (nS && nE && !nSE) edgeDist = Math.min(edgeDist, Math.hypot(1 - u, 1 - v) * 0.92);
+
+          // 境界の欠け幅（不規則なピクセル輪郭）
+          const indentThreshold = 0.08 + edgeNoise * 0.34;
+          const idx = ((h - 1 - wy) * w + wx) * 4;
+          if (edgeDist < indentThreshold) {
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          // 浅い水たまり（境界から少し内側で不規則に広がる）
+          const puddleMask = puddleNoise + Math.min(0.18, (edgeDist - indentThreshold) * 0.45);
+          let col: [number, number, number];
+          if (puddleMask > 0.78 && edgeDist > 0.18) {
+            if (puddleMask > 0.87) {
+              col = speck > 0.84 ? cPuddleGlint : cPuddleDeep;
+            } else {
+              col = speck > 0.68 ? cPuddleDeep : cPuddleShallow;
+            }
+          } else if (puddleMask > 0.71 && edgeDist > 0.15) {
+            // 水たまりの泥縁
+            col = speck > 0.45 ? cMudDark : cMudMid;
+          } else if (mudNoise > 0.56 || edgeDist < indentThreshold + 0.12) {
+            // 湿った土・泥パッチ
+            if (speck > 0.72) col = cSoilWet;
+            else if (speck > 0.28) col = cMudMid;
+            else col = cMudDark;
+          } else {
+            // 暗い沼の苔・草地
+            if (speck > 0.78) col = cMossLight;
+            else if (speck > 0.32) col = cMossMid;
+            else col = cMossDark;
+          }
+
+          data[idx] = col[0];
+          data[idx + 1] = col[1];
+          data[idx + 2] = col[2];
+          data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 const SEASON_TINTS: Record<string, Record<BiomeType, THREE.Color>> = {
   春: {
     water: new THREE.Color(0x216b87),
@@ -126,6 +277,8 @@ export interface TerrainVisuals {
   restoreDecorState: (saved: SavedDecorState[]) => void;
   setGridVisible: (visible: boolean) => void;
   setTreesVisible: (visible: boolean) => void;
+  setTerrainVisible: (visible: boolean) => void;
+  setWaterFxVisible: (visible: boolean) => void;
   removeDecorAtTile: (tx: number, tz: number) => boolean;
   animateWater: (timeSec: number) => void;
   setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
@@ -189,6 +342,26 @@ export function createTerrainVisuals(
   horizonWater.position.set(0, GAME_CONFIG.map.seaLevel - 0.12, 0);
   horizonWater.receiveShadow = false;
   root.add(horizonWater);
+
+  // 仕様書16 第6部：沼地の連続ドットテクスチャメッシュ（+1ドローコール）
+  const swampTex = createSeamlessSwampTexture(map);
+  const swampMat = new THREE.MeshStandardMaterial({
+    map: swampTex,
+    color: 0xffffff,
+    alphaTest: 0.5,
+    roughness: 0.72,
+    metalness: 0.06,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const swampMesh = new THREE.Mesh(new THREE.BufferGeometry(), swampMat);
+  swampMesh.name = 'swamp_overlay';
+  swampMesh.receiveShadow = true;
+  swampMesh.castShadow = false;
+  swampMesh.renderOrder = 1;
+  root.add(swampMesh);
+  let waterFxEnabled = true;
 
   const decorGroup = new THREE.Group();
   root.add(decorGroup);
@@ -819,6 +992,16 @@ export function createTerrainVisuals(
     const chunkTiles = Math.ceil(size / CHUNK_DIV);
     const baseFloor = -1.5;
 
+    // 季節ごとの沼地色味（テクスチャ自体は再生成せず軽く色調整）
+    if (season === '秋') swampMat.color.setHex(0xe8d9b8);
+    else if (season === '冬') swampMat.color.setHex(0xd4dfe6);
+    else if (season === '夏') swampMat.color.setHex(0xeef5e4);
+    else swampMat.color.setHex(0xffffff);
+
+    const sPos: number[] = [];
+    const sNorm: number[] = [];
+    const sUv: number[] = [];
+
     for (let ccz = 0; ccz < CHUNK_DIV; ccz++) {
       for (let ccx = 0; ccx < CHUNK_DIV; ccx++) {
         const xStart = ccx * chunkTiles;
@@ -886,6 +1069,21 @@ export function createTerrainVisuals(
               0, 1, 0,
               _color.r, _color.g, _color.b
             );
+
+            // 沼地オーバーレイクワッド（連続ドットテクスチャを1ドローコールで重ねる）
+            if (t.biome === 'swamp' && !t.isRiver) {
+              const sy = topY + 0.014;
+              const u0 = x / size;
+              const u1 = (x + 1) / size;
+              const v0 = 1 - (z + 1) / size; // South (+Z)
+              const v1 = 1 - z / size;       // North (-Z)
+              sPos.push(
+                wx0, sy, wz1, wx1, sy, wz1, wx1, sy, wz0,
+                wx0, sy, wz1, wx1, sy, wz0, wx0, sy, wz0
+              );
+              for (let i = 0; i < 6; i++) sNorm.push(0, 1, 0);
+              sUv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+            }
 
             if (t.isRiver) {
               const wy = topY + 0.14;
@@ -971,6 +1169,18 @@ export function createTerrainVisuals(
         }
       }
     }
+
+    // 沼地オーバーレイジオメトリ更新（1メッシュのみ）
+    const sGeo = new THREE.BufferGeometry();
+    if (sPos.length > 0) {
+      sGeo.setAttribute('position', new THREE.Float32BufferAttribute(sPos, 3));
+      sGeo.setAttribute('normal', new THREE.Float32BufferAttribute(sNorm, 3));
+      sGeo.setAttribute('uv', new THREE.Float32BufferAttribute(sUv, 2));
+      sGeo.computeBoundingSphere();
+    }
+    swampMesh.geometry.dispose();
+    swampMesh.geometry = sGeo;
+    swampMesh.visible = sPos.length > 0;
 
     // グリッド線（水域・橋建設時にも見えるよう全マス描画）
     const gPos: number[] = [];
@@ -1349,6 +1559,18 @@ export function createTerrainVisuals(
     treeGroup.visible = visible;
   };
 
+  const setTerrainVisible = (visible: boolean) => {
+    terrainChunkGroup.visible = visible;
+    swampMesh.visible = visible && (swampMesh.geometry.getAttribute('position')?.count ?? 0) > 0;
+    roadGroup.visible = visible;
+  };
+
+  const setWaterFxVisible = (visible: boolean) => {
+    waterFxEnabled = visible;
+    waterChunkGroup.visible = visible;
+    horizonWater.visible = visible;
+  };
+
   const removeDecorAtTile = (tx: number, tz: number): boolean => {
     let changed = false;
     for (const d of decorItems) {
@@ -1367,6 +1589,8 @@ export function createTerrainVisuals(
   const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
     terrainMat.emissive.copy(skyColor);
     terrainMat.emissiveIntensity = weight * 0.28;
+    swampMat.emissive.copy(skyColor);
+    swampMat.emissiveIntensity = weight * 0.24;
     roadMat.emissive.copy(skyColor);
     roadMat.emissiveIntensity = weight * 0.22;
     waterMat.emissive.copy(skyColor);
@@ -1387,6 +1611,7 @@ export function createTerrainVisuals(
   };
 
   const animateWater = (timeSec: number) => {
+    if (!waterFxEnabled) return;
     // 仕様書11：タイトル画面等で生きている水面に見えるよう微細な波の揺らぎを加える
     waterChunkGroup.position.y = Math.sin(timeSec * 1.15) * 0.025;
     horizonWater.position.y = GAME_CONFIG.map.seaLevel - 0.12 + Math.sin(timeSec * 0.9 + 0.7) * 0.02;
@@ -1424,6 +1649,8 @@ export function createTerrainVisuals(
     restoreDecorState,
     setGridVisible,
     setTreesVisible,
+    setTerrainVisible,
+    setWaterFxVisible,
     removeDecorAtTile,
     animateWater,
     setAtmosphereTint,
@@ -1436,6 +1663,9 @@ export function createTerrainVisuals(
       });
       terrainMesh.geometry.dispose();
       terrainMat.dispose();
+      swampMesh.geometry.dispose();
+      swampMat.dispose();
+      swampTex.dispose();
       roadMesh.geometry.dispose();
       roadMat.dispose();
       waterMesh.geometry.dispose();

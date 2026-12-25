@@ -42,7 +42,7 @@ import {
   SQUAD_ORDER_TYPES,
   type SquadOrderType,
 } from '../game/commanderAi';
-import { gameAudio } from '../game/audio';
+import { BGM_PLAYLIST, gameAudio } from '../game/audio';
 import type { SavedGameData } from '../game/saveDb';
 import type { CitizenSnapshot, GameSnapshot, GroundTileInfoSnapshot } from '../game/types';
 import { BuildingInfoPanel } from './BuildingInfoPanel';
@@ -503,86 +503,149 @@ const GroundInfoPanel: React.FC<{
 };
 
 function GameBgmPlayer({ snap }: { snap: GameSnapshot }) {
-  const peaceAudioRef = useRef<HTMLAudioElement | null>(null);
-  const warAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const fadeTimerRef = useRef<number | null>(null);
+  const currentGainRef = useRef<number>(0);
   const [hasInteracted, setHasInteracted] = useState(false);
+  const [trackIndex, setTrackIndex] = useState(0);
+  const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>(() =>
+    gameAudio.getBgmEnabledMap()
+  );
+  const [previewActive, setPreviewActive] = useState<boolean>(
+    () => gameAudio.getDebugSnapshot().bgmPreviewTrackId !== null
+  );
 
-  const isAtWar = snap.wars.some((w) => w.nationA === 0 || w.nationB === 0);
+  // 仕様書16：平穏時（開戦中・襲撃中・自軍戦闘／侵攻中でない）のみ再生
+  const isPeaceful = snap.isPeaceful !== false;
+
+  const enabledTracks = BGM_PLAYLIST.filter((t) => enabledMap[t.id] !== false);
+  const activeTrack =
+    enabledTracks.length > 0 ? enabledTracks[trackIndex % enabledTracks.length] : null;
+  const shouldPlay =
+    hasInteracted && !snap.muted && !previewActive && isPeaceful && activeTrack !== null;
 
   useEffect(() => {
-    const syncVolume = () => {
-      const vol = gameAudio.getEffectiveBgmVolume();
-      if (peaceAudioRef.current) peaceAudioRef.current.volume = vol;
-      if (warAudioRef.current) warAudioRef.current.volume = vol;
+    const syncAudioState = () => {
+      const dbg = gameAudio.getDebugSnapshot();
+      setEnabledMap({ ...dbg.bgmEnabledMap });
+      setPreviewActive(dbg.bgmPreviewTrackId !== null);
+      if (audioRef.current && shouldPlay) {
+        const target = gameAudio.getEffectiveBgmVolume();
+        if (fadeTimerRef.current === null) {
+          currentGainRef.current = target;
+          audioRef.current.volume = target;
+        }
+      }
     };
-    syncVolume();
-    return gameAudio.subscribe(syncVolume);
-  }, []);
+    syncAudioState();
+    return gameAudio.subscribe(syncAudioState);
+  }, [shouldPlay]);
 
   useEffect(() => {
-    const peaceAudio = peaceAudioRef.current;
-    const warAudio = warAudioRef.current;
-    if (!peaceAudio || !warAudio) return;
+    const audio = audioRef.current;
+    if (!audio) return;
 
-    const vol = gameAudio.getEffectiveBgmVolume();
-    peaceAudio.muted = snap.muted;
-    warAudio.muted = snap.muted;
-    peaceAudio.volume = vol;
-    warAudio.volume = vol;
+    const clearFade = () => {
+      if (fadeTimerRef.current !== null) {
+        window.clearInterval(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+      }
+    };
 
-    if (snap.muted || !hasInteracted) {
-      peaceAudio.pause();
-      warAudio.pause();
+    clearFade();
+    audio.muted = snap.muted;
+
+    if (!activeTrack) {
+      audio.pause();
+      currentGainRef.current = 0;
+      audio.volume = 0;
       return;
     }
 
-    if (isAtWar) {
-      peaceAudio.pause();
-      peaceAudio.currentTime = 0;
-      if (warAudio.paused) {
-        warAudio.play().catch(() => {});
+    const nextSrc = activeTrack.src;
+    if (!audio.src.endsWith(nextSrc)) {
+      audio.src = nextSrc;
+      audio.load();
+    }
+
+    if (shouldPlay) {
+      audio.volume = currentGainRef.current;
+      if (audio.paused) {
+        audio.play().catch(() => {});
       }
+      // フェードイン（平穏時復帰・開始時）
+      fadeTimerRef.current = window.setInterval(() => {
+        const desired = Math.max(0, Math.min(1, gameAudio.getEffectiveBgmVolume()));
+        const cur = currentGainRef.current;
+        const step = Math.max(0.015, desired * 0.08);
+        if (Math.abs(desired - cur) <= step) {
+          currentGainRef.current = desired;
+          audio.volume = desired;
+          clearFade();
+        } else {
+          const next = cur < desired ? cur + step : cur - step;
+          currentGainRef.current = Math.max(0, Math.min(1, next));
+          audio.volume = currentGainRef.current;
+        }
+      }, 60);
     } else {
-      warAudio.pause();
-      warAudio.currentTime = 0;
-      if (peaceAudio.paused) {
-        peaceAudio.play().catch(() => {});
+      // 平穏でなくなった／ミュート／試聴中：徐々にフェードアウトして一時停止
+      if (audio.paused || currentGainRef.current <= 0.01) {
+        currentGainRef.current = 0;
+        audio.volume = 0;
+        audio.pause();
+      } else {
+        fadeTimerRef.current = window.setInterval(() => {
+          const next = Math.max(0, currentGainRef.current - 0.045);
+          currentGainRef.current = next;
+          audio.volume = next;
+          if (next <= 0.005) {
+            audio.pause();
+            clearFade();
+          }
+        }, 60);
       }
     }
-  }, [snap.muted, isAtWar, hasInteracted]);
+
+    return clearFade;
+  }, [shouldPlay, activeTrack, snap.muted]);
 
   useEffect(() => {
     const handleInteraction = () => {
       gameAudio.unlock();
       if (!hasInteracted) setHasInteracted(true);
     };
-
     window.addEventListener('pointerdown', handleInteraction, { once: true });
     window.addEventListener('keydown', handleInteraction, { once: true });
-
     return () => {
       window.removeEventListener('pointerdown', handleInteraction);
       window.removeEventListener('keydown', handleInteraction);
-      if (peaceAudioRef.current) peaceAudioRef.current.pause();
-      if (warAudioRef.current) warAudioRef.current.pause();
+      if (fadeTimerRef.current !== null) {
+        window.clearInterval(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+      }
+      if (audioRef.current) audioRef.current.pause();
     };
   }, [hasInteracted]);
 
+  const handleEnded = () => {
+    if (enabledTracks.length <= 1) {
+      const audio = audioRef.current;
+      if (audio && shouldPlay) {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+      }
+      return;
+    }
+    setTrackIndex((prev) => (prev + 1) % enabledTracks.length);
+  };
+
   return (
-    <>
-      <audio
-        ref={peaceAudioRef}
-        src="/assets/aistudio/bgm_peace_a5bbff1e.mp3"
-        loop
-        preload="auto"
-      />
-      <audio
-        ref={warAudioRef}
-        src="/assets/aistudio/bgm_war_283414c6.mp3"
-        loop
-        preload="auto"
-      />
-    </>
+    <audio
+      ref={audioRef}
+      preload="auto"
+      onEnded={handleEnded}
+    />
   );
 }
 
@@ -785,8 +848,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     >
       <GameBgmPlayer snap={snap} />
       {/* === 上部バー === */}
-      <header className="pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 px-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]">
-        <div className="flex min-w-0 items-center gap-3 overflow-x-auto">
+      <header
+        className="ui-panel pointer-events-auto flex w-full items-center justify-between gap-2 border-b border-[#3a342b] bg-[#1c1a17]/94 px-2 sm:px-3 py-1.5 text-[#f3efe6] shadow-[0_4px_16px_rgba(0,0,0,0.4)]"
+        data-ui-block="true"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 overflow-x-auto">
           <div data-guide-id="guide-date" className="flex shrink-0 flex-col leading-tight">
             <span className="whitespace-nowrap text-xs font-bold tracking-wide text-[#f7f1e3] tabular-nums">
               {snap.year}年 {snap.month}月 {snap.day}日
@@ -928,6 +997,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           })()}
         </div>
 
+        {/* 仕様書16：速度切替（止〜10×）は時計から分離して上部バーに戻す */}
+        <div
+          className="flex shrink-0 items-center gap-0.5 rounded border border-[#594f40]/70 bg-[#14120f]/90 p-0.5"
+          role="group"
+          aria-label="ゲーム速度"
+        >
+          {GAME_CONFIG.time.speeds.map((spd, idx) => {
+            const active = idx === snap.speedIndex;
+            return (
+              <button
+                key={spd}
+                type="button"
+                aria-pressed={active}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  gameAudio.play('ui_confirm', `GameHUD.tsx(速度:${spd})`);
+                  onSetSpeed(idx);
+                }}
+                className={`min-w-[24px] sm:min-w-[26px] cursor-pointer rounded px-1 py-0.5 text-[10px] font-bold tabular-nums transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#f0c766] ${
+                  active
+                    ? idx === 0
+                      ? 'bg-[#b83324] text-[#fffaf0]'
+                      : 'bg-[#C9A227] text-[#1F1A17]'
+                    : 'text-[#dfd3bc] hover:bg-white/10'
+                }`}
+              >
+                {spd === 0 ? '止' : `${spd}×`}
+              </button>
+            );
+          })}
+        </div>
+
         <TopUtilityControls
           seed={snap.seed}
           muted={snap.muted}
@@ -960,17 +1061,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       </header>
 
-      {/* === 画面左側：室町時代の12色時計盤 & 回転方位盤 === */}
-      <div data-guide-id="guide-clock" className="fixed left-3 top-14 z-20">
+      {/* === 画面左下：室町時代の12色時計盤 & 回転方位盤（画面サイズに応じて下部ドックと重ならない位置に配置） === */}
+      <div
+        data-guide-id="guide-clock"
+        className="fixed left-2 bottom-[68px] md:left-3 md:bottom-3 z-20"
+      >
         <MuromachiClock
           hour={snap.hour}
           minute={snap.minute}
-          speedIndex={snap.speedIndex}
           isPaused={snap.isPaused}
           azimuth={snap.cameraAzimuth ?? 0}
           era="muromachi"
           onTogglePause={onTogglePause}
-          onSelectSpeed={onSetSpeed}
         />
       </div>
 
@@ -1001,25 +1103,76 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* パフォーマンス指標オーバーレイ（仕様書15 拡張版） */}
+      {/* パフォーマンス指標オーバーレイ（仕様書16：右下端＋原因調査トグル） */}
       {showPerfOverlay && snap.perf && (
-        <div className="pointer-events-none fixed bottom-16 left-4 z-40 border border-[#594f40]/80 bg-[#1c1a17]/92 px-3 py-2 text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.6)]">
+        <div
+          className="ui-panel pointer-events-auto fixed right-2 bottom-[68px] md:right-3 md:bottom-3 z-40 w-[232px] sm:w-[258px] rounded border border-[#594f40]/85 bg-[#1c1a17]/95 px-2.5 py-2 text-[10px] sm:text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.65)]"
+          data-ui-block="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+        >
           <div className="mb-1 border-b border-[#3b352c] pb-1 text-[10px] font-bold tracking-wider text-[#d4af6a]">
-            パフォーマンス指標
+            負荷計測・原因調査
           </div>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 tabular-nums">
+          <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 tabular-nums">
             <div>FPS: <span className="font-bold text-[#eab308]">{snap.perf.fps}</span></div>
             <div>描画回数: <span className="font-bold text-[#eab308]">{snap.perf.drawCalls}</span></div>
+            <div className="col-span-2">
+              三角形数: <span className="font-bold text-[#eab308]">{(snap.perf.triangles ?? 0).toLocaleString()}</span>
+            </div>
             <div>総人数: <span className="font-bold text-[#eab308]">{snap.perf.citizenCount}名</span></div>
             <div>兵士数: <span className="font-bold text-[#eab308]">{snap.perf.soldierCount ?? 0}名</span></div>
-            <div>探索回数: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingCount ?? 0}</span></div>
+            <div>計算: <span className="font-bold text-[#eab308]">{snap.perf.computeMs ?? 0}ms</span></div>
             <div>描画: <span className="font-bold text-[#eab308]">{snap.perf.renderMs}ms</span></div>
+            <div>UI更新: <span className="font-bold text-[#eab308]">{snap.perf.uiUpdateMs ?? 0}ms</span></div>
+            <div>探索回数: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingCount ?? 0}</span></div>
+            <div className="col-span-2">
+              解像度: <span className="font-bold text-[#eab308]">{snap.perf.renderWidth ?? 0}×{snap.perf.renderHeight ?? 0}</span>
+              {' '} / PR <span className="font-bold text-[#eab308]">{snap.perf.pixelRatio ?? 1}</span>
+              <span className="text-[#a89f8e]"> (端末{snap.perf.devicePixelRatio ?? 1})</span>
+            </div>
             <div>経路探索: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingMs}ms</span></div>
             <div>索敵: <span className="font-bold text-[#eab308]">{snap.perf.enemySearchMs ?? 0}ms</span></div>
             <div>衝突回避: <span className="font-bold text-[#eab308]">{snap.perf.collisionMs ?? 0}ms</span></div>
             <div>視界判定: <span className="font-bold text-[#eab308]">{snap.perf.visionMs}ms</span></div>
             <div>演出FX: <span className="font-bold text-[#eab308]">{snap.perf.fxMs ?? 0}ms</span></div>
           </div>
+          {snap.perf.debugToggles && (
+            <div className="mt-1.5 border-t border-[#3b352c] pt-1.5">
+              <div className="mb-1 text-[9px] text-[#a89f8e]">個別切替（調査用）</div>
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    { key: 'shadows', label: '影' },
+                    { key: 'lowRes', label: '低解像度(PR1)' },
+                    { key: 'waterFx', label: '水演出' },
+                    { key: 'terrain', label: '地形表示' },
+                  ] as const
+                ).map((item) => {
+                  const isOn = snap.perf!.debugToggles![item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      aria-pressed={isOn}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setRenderDebugOption(item.key, !isOn);
+                      }}
+                      className={`cursor-pointer rounded border px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                        isOn
+                          ? 'border-[#C9A227]/80 bg-[#3a3019] text-[#EFE6CF]'
+                          : 'border-[#4a4134] bg-[#24211c] text-[#9c9384] hover:text-[#dfd7c8]'
+                      }`}
+                    >
+                      {item.label}: {isOn ? 'ON' : 'OFF'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2800,7 +2953,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* 下部アイコンバー（5つ：建築・職業・軍事行動・研究・レポート） */}
-        <footer className="pointer-events-auto mb-2.5 flex items-center gap-1.5 border border-[#4a4134] bg-[#1c1a17]/95 p-1.5 shadow-[0_6px_22px_rgba(0,0,0,0.45)]">
+        <footer
+          className="ui-panel pointer-events-auto mb-2.5 flex items-center gap-1.5 border border-[#4a4134] bg-[#1c1a17]/95 p-1.5 shadow-[0_6px_22px_rgba(0,0,0,0.45)]"
+          data-ui-block="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+        >
           {(
             [
               { id: 'build', label: '建築', Icon: Hammer },
@@ -2817,7 +2976,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 key={id}
                 type="button"
                 onClick={() => toggleTab(id)}
-                className={`flex h-12 min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 px-2.5 text-[11px] font-bold transition-colors sm:min-w-[78px] sm:px-3 ${
+                className={`flex h-12 min-w-[60px] cursor-pointer flex-col items-center justify-center gap-0.5 px-2 text-[11px] font-bold transition-colors sm:min-w-[78px] sm:px-3 ${
                   guideBottomHighlight
                     ? 'border-2 border-[#ef4444] ring-2 ring-[#ef4444] bg-[#3b1f1c] text-[#fffaf0] shadow-[0_0_14px_rgba(239,68,68,0.85)]'
                     : active
@@ -2832,9 +2991,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           })}
         </footer>
 
-        <div className="pointer-events-none fixed right-3 bottom-3 hidden text-[10px] font-medium text-[#f3efe6]/80 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] lg:block">
-          移動 WASD・右ドラッグ ／ 回転 Q・E ／ 建物回転 R ／ 拡縮 ホイール ／ 速度 Space・1-5
-        </div>
+        {!showPerfOverlay && (
+          <div className="pointer-events-none fixed right-3 bottom-3 hidden text-[10px] font-medium text-[#f3efe6]/80 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] xl:block">
+            移動 WASD・右ドラッグ ／ 回転 Q・E ／ 建物回転 R ／ 拡縮 ホイール ／ 速度 Space・1-5
+          </div>
+        )}
       </div>
       )}
 

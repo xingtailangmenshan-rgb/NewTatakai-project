@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { GitBranch, History, ScrollText, ShieldAlert, Swords, Target, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, GitBranch, History, ScrollText, ShieldAlert, Swords, Target, X } from 'lucide-react';
 import type { EnemyActionKind } from '../game/config';
 import type { AiCallHistoryEntry, EnemyActionLogEntry, LastAiCallStatus } from '../game/types';
 
@@ -71,6 +71,18 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
 }) => {
   const [filterAction, setFilterAction] = useState<EnemyActionKind | 'all'>('all');
   const [filterNationId, setFilterNationId] = useState<number | 'all'>('all');
+  const [collapsedNations, setCollapsedNations] = useState<Record<number, boolean>>({});
+  const [collapsedGoals, setCollapsedGoals] = useState<Record<string, boolean>>({});
+
+  const toggleNation = (id: number) => {
+    setCollapsedNations((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+  const toggleGoal = (key: string) => {
+    setCollapsedGoals((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+  const stopMapEvent = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -164,21 +176,33 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
 
   return (
     <div
-      className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 px-4 py-6"
+      className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2 sm:p-4"
+      data-ui-block="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="敵の行動記録"
+      onPointerDown={stopMapEvent}
+      onTouchStart={stopMapEvent}
+      onTouchMove={stopMapEvent}
+      onWheel={stopMapEvent}
       onClick={onClose}
     >
       <div
-        className="ui-panel flex max-h-[88vh] w-full max-w-4xl flex-col border border-[#594f40] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_18px_48px_rgba(0,0,0,0.75)]"
-        onClick={(e) => e.stopPropagation()}
+        className="ui-panel flex max-h-[88dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#6a5d47] bg-[#1c1a17]/98 text-[#f3efe6] shadow-[0_20px_52px_rgba(0,0,0,0.78)]"
+        data-ui-block="true"
+        onClick={stopMapEvent}
+        onPointerDown={stopMapEvent}
+        onTouchStart={stopMapEvent}
+        onWheel={stopMapEvent}
       >
         {/* ヘッダー */}
-        <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2.5">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#3a342a] bg-[#24201b] px-4 py-3">
           <div className="flex items-center gap-2">
             <ScrollText className="h-4 w-4 text-[#d4af6a]" />
-            <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
+            <h2 className="text-sm sm:text-base font-bold tracking-wider text-[#f5e7c4]">
               敵の行動記録（国別・目標ツリー）
             </h2>
-            <span className="border border-[#4a4134] bg-[#26221c] px-1.5 py-0.5 text-[10px] font-bold text-[#d4af6a] tabular-nums">
+            <span className="border border-[#4a4134] bg-[#1c1915] px-1.5 py-0.5 text-[10px] font-bold text-[#d4af6a] tabular-nums">
               {filtered.length} 件
             </span>
           </div>
@@ -186,7 +210,7 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="閉じる"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded border border-[#4a4134] bg-[#26221c] text-[#dfd7c8] transition-colors hover:border-[#C9A227] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -264,22 +288,33 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
             </p>
           </div>
         ) : (
-          <div className="game-scroll min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          <div className="game-scroll min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 sm:p-4">
             {nationTrees.map((nation) => {
               const color = nationColorMap[nation.nationId] ?? '#d4af6a';
+              const isNationOpen = !collapsedNations[nation.nationId];
               return (
                 <section
                   key={nation.nationId}
-                  className="border border-[#463e32] bg-[#221f1a]"
+                  className="overflow-hidden rounded-lg border border-[#463e32] bg-[#221f1a]"
                 >
-                  {/* 国ヘッダー */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#342f26] bg-[#29251f] px-3.5 py-2">
+                  {/* 国ヘッダー（折りたたみ対応） */}
+                  <button
+                    type="button"
+                    onClick={() => toggleNation(nation.nationId)}
+                    aria-expanded={isNationOpen}
+                    className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 bg-[#29251f] px-3.5 py-2.5 text-left hover:bg-[#322c24]"
+                  >
                     <div className="flex items-center gap-2">
+                      {isNationOpen ? (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[#d4af6a]" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[#a89f8e]" />
+                      )}
                       <span
                         className="inline-block h-3 w-3 shrink-0"
                         style={{ backgroundColor: color }}
                       />
-                      <h3 className="text-xs font-bold tracking-wider text-[#f7f1e3]">
+                      <h3 className="text-xs sm:text-sm font-bold tracking-wider text-[#f7f1e3]">
                         {nation.nationName}
                       </h3>
                       <span className="border border-[#4a4134] bg-[#1a1815] px-1.5 py-0.5 text-[10px] font-bold text-[#d4af6a]">
@@ -289,63 +324,83 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
                     <span className="text-[10px] font-bold text-[#afa695] tabular-nums">
                       目標 {nation.goals.length}件 ／ 行動 {nation.totalCount}件
                     </span>
-                  </div>
+                  </button>
 
                   {/* 目標ノード一覧 */}
-                  <div className="space-y-3 p-3.5">
-                    {nation.goals.map((g) => (
-                      <div key={g.goal} className="border border-[#3a3329] bg-[#1a1815] p-3">
-                        <div className="flex items-center gap-2">
-                          <Target className="h-3.5 w-3.5 shrink-0 text-[#f5cb5c]" />
-                          <span className="text-[10px] font-bold text-[#d4af6a]">目標</span>
-                          <span className="text-xs font-bold text-[#fffaf0]">{g.goal}</span>
-                        </div>
-
-                        {/* 第2階層：そのためにすること（施策） */}
-                        <div className="mt-2.5 ml-2 space-y-2.5 border-l-2 border-[#6e5c3e] pl-3">
-                          {g.subGoals.map((sg) => (
-                            <div key={sg.subGoal}>
-                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#e6d5a9]">
-                                <GitBranch className="h-3 w-3 shrink-0 text-[#c9a86a]" />
-                                <span className="text-[10px] text-[#9e937f]">施策：</span>
-                                <span>{sg.subGoal}</span>
+                  {isNationOpen && (
+                    <div className="space-y-2.5 border-t border-[#342f26] p-3.5">
+                      {nation.goals.map((g) => {
+                        const gKey = `${nation.nationId}:${g.goal}`;
+                        const isGoalOpen = !collapsedGoals[gKey];
+                        return (
+                          <div key={g.goal} className="overflow-hidden rounded border border-[#3a3329] bg-[#1a1815]">
+                            <button
+                              type="button"
+                              onClick={() => toggleGoal(gKey)}
+                              aria-expanded={isGoalOpen}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[#221f19]"
+                            >
+                              <div className="flex items-center gap-2">
+                                <Target className="h-3.5 w-3.5 shrink-0 text-[#f5cb5c]" />
+                                <span className="text-[10px] font-bold text-[#d4af6a]">目標</span>
+                                <span className="text-xs font-bold text-[#fffaf0]">{g.goal}</span>
                               </div>
+                              {isGoalOpen ? (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#d4af6a]" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#a89f8e]" />
+                              )}
+                            </button>
 
-                              {/* 第3階層：それのためにすること（実行行動） */}
-                              <div className="mt-1.5 ml-2 space-y-1 border-l border-[#423b30] pl-3">
-                                {sg.items.map((entry) => {
-                                  const meta = actionBadgeMeta(entry.action);
-                                  return (
-                                    <div
-                                      key={entry.id}
-                                      className="flex flex-wrap items-start justify-between gap-2 bg-[#23201b] px-2.5 py-1.5"
-                                    >
-                                      <div className="flex min-w-0 flex-1 items-start gap-2">
-                                        <span
-                                          className={`mt-0.5 inline-flex shrink-0 items-center gap-1 border px-1.5 py-0.5 text-[9px] font-bold ${meta.className}`}
-                                        >
-                                          {entry.action === '侵攻' && (
-                                            <Swords className="h-2.5 w-2.5 shrink-0" />
-                                          )}
-                                          <span>{meta.label}</span>
-                                        </span>
-                                        <span className="text-[11px] leading-relaxed text-[#e6dfd1]">
-                                          {entry.detail?.trim() || entry.reason}
-                                        </span>
-                                      </div>
-                                      <span className="shrink-0 font-mono text-[10px] text-[#9e9585] tabular-nums">
-                                        {entry.inGameDateText}
-                                      </span>
+                            {/* 第2階層：そのためにすること（施策） */}
+                            {isGoalOpen && (
+                              <div className="ml-3 mr-2 mb-3 mt-1 space-y-2.5 border-l-2 border-[#6e5c3e] pl-3">
+                                {g.subGoals.map((sg) => (
+                                  <div key={sg.subGoal}>
+                                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#e6d5a9]">
+                                      <GitBranch className="h-3 w-3 shrink-0 text-[#c9a86a]" />
+                                      <span className="text-[10px] text-[#9e937f]">施策：</span>
+                                      <span>{sg.subGoal}</span>
                                     </div>
-                                  );
-                                })}
+
+                                    {/* 第3階層：それのためにすること（実行行動） */}
+                                    <div className="mt-1.5 ml-2 space-y-1 border-l border-[#423b30] pl-3">
+                                      {sg.items.map((entry) => {
+                                        const meta = actionBadgeMeta(entry.action);
+                                        return (
+                                          <div
+                                            key={entry.id}
+                                            className="flex flex-wrap items-start justify-between gap-2 bg-[#23201b] px-2.5 py-1.5"
+                                          >
+                                            <div className="flex min-w-0 flex-1 items-start gap-2">
+                                              <span
+                                                className={`mt-0.5 inline-flex shrink-0 items-center gap-1 border px-1.5 py-0.5 text-[9px] font-bold ${meta.className}`}
+                                              >
+                                                {entry.action === '侵攻' && (
+                                                  <Swords className="h-2.5 w-2.5 shrink-0" />
+                                                )}
+                                                <span>{meta.label}</span>
+                                              </span>
+                                              <span className="text-[11px] leading-relaxed text-[#e6dfd1]">
+                                                {entry.detail?.trim() || entry.reason}
+                                              </span>
+                                            </div>
+                                            <span className="shrink-0 font-mono text-[10px] text-[#9e9585] tabular-nums">
+                                              {entry.inGameDateText}
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
               );
             })}

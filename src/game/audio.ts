@@ -45,6 +45,28 @@ export type SoundId =
 
 export type AmbientId = 'amb_wind' | 'amb_birds' | 'amb_river' | 'amb_waves';
 
+export interface BgmTrackEntry {
+  id: string;
+  name: string;
+  src: string;
+  description: string;
+}
+
+export const BGM_PLAYLIST: readonly BgmTrackEntry[] = [
+  {
+    id: 'peace_town',
+    name: '平穏の町（Town Peace）',
+    src: '/assets/aistudio/Town_Peace_630c48c0.mp3',
+    description: '添付BGM 1：明るく落ち着いた平穏時の楽曲',
+  },
+  {
+    id: 'peace_theme_2',
+    name: '穏やかな風土（添付BGM 2）',
+    src: '/assets/aistudio/_______22b157eb.mp3',
+    description: '添付BGM 2：広がりのある平穏時の楽曲',
+  },
+] as const;
+
 export interface SoundCatalogEntry {
   id: SoundId;
   category: SoundCategory;
@@ -294,8 +316,8 @@ export const SOUND_CATALOG: readonly SoundCatalogEntry[] = [
     id: 'amb_wind',
     category: '環境音',
     name: '風（環境音）',
-    condition: '常に小さく鳴り、拡大・縮小操作中は少し大きくなってなめらかに戻る',
-    callSites: ['GameEngine.updateAmbientAudio / handleWheel / touchZoom'],
+    condition: '視点の高さに連動して音量が変化（上空ほど大きく、限界まで拡大すると無音）',
+    callSites: ['GameEngine.loop / updateAmbientAudio'],
     supported: true,
     isAmbient: true,
     cooldownMs: 0,
@@ -388,9 +410,9 @@ export const SOUND_CATALOG: readonly SoundCatalogEntry[] = [
   {
     id: 'bgm_game',
     category: 'その他',
-    name: 'ゲーム中BGM',
-    condition: 'プレイ画面中の常時BGM（平時：bgm_peace.mp3 ／ 戦闘中：bgm_war.mp3、自動で重ならず切替）',
-    callSites: ['GameHUD.tsx（GameBgmPlayer：wars状態に応じて自動切替）'],
+    name: 'ゲーム中BGM（平穏時プレイリスト）',
+    condition: '平穏時（攻撃を受けておらず軍事行動もしていない状態）に添付BGMを順次ループ再生',
+    callSites: ['GameHUD.tsx（GameBgmPlayer：平穏状態に応じてフェード切替）'],
     supported: true,
     isBgm: true,
     cooldownMs: 0,
@@ -437,6 +459,8 @@ export interface AudioDebugSnapshot {
   bgmVolume: number;
   bgmDuckFactor: number;
   effectiveBgmVolume: number;
+  bgmEnabledMap: Record<string, boolean>;
+  bgmPreviewTrackId: string | null;
   contextState: AudioContextState | 'uninitialized';
   ambientLevels: AmbientLevels;
   ambientPreviewId: AmbientId | null;
@@ -472,13 +496,16 @@ class GameAudioEngine {
   private bgmDuckFactor = 1.0;
 
   // 環境音レベル（シミュレーション値 & 試聴オーバーライド）
-  private targetAmbient: AmbientLevels = { wind: 0.18, birds: 0, river: 0, waves: 0 };
-  private smoothedAmbient: AmbientLevels = { wind: 0.18, birds: 0, river: 0, waves: 0 };
+  private targetAmbient: AmbientLevels = { wind: 0, birds: 0, river: 0, waves: 0 };
+  private smoothedAmbient: AmbientLevels = { wind: 0, birds: 0, river: 0, waves: 0 };
   private ambientPreviewId: AmbientId | null = null;
   private ambientPreviewUntilMs = 0;
-  private zoomWindBoost = 0;
   private bgmPreviewAudio: HTMLAudioElement | null = null;
   private bgmPreviewTimer: number | null = null;
+  private bgmPreviewTrackId: string | null = null;
+  private bgmEnabledMap: Record<string, boolean> = Object.fromEntries(
+    BGM_PLAYLIST.map((t) => [t.id, true])
+  );
 
   // 同時再生制限・間隔制限
   private lastPlayedAt = new Map<SoundId, number>();
@@ -499,9 +526,18 @@ class GameAudioEngine {
         const savedSfx = window.localStorage.getItem('tatakai_sfx_vol');
         const savedAmb = window.localStorage.getItem('tatakai_amb_vol');
         const savedBgm = window.localStorage.getItem('tatakai_bgm_vol');
+        const savedBgmMap = window.localStorage.getItem('tatakai_bgm_enabled_map');
         if (savedSfx !== null) this.sfxVolume = Math.max(0, Math.min(1, Number(savedSfx)));
         if (savedAmb !== null) this.ambientVolume = Math.max(0, Math.min(1, Number(savedAmb)));
         if (savedBgm !== null) this.bgmVolume = Math.max(0, Math.min(1, Number(savedBgm)));
+        if (savedBgmMap) {
+          const parsed = JSON.parse(savedBgmMap) as Record<string, unknown>;
+          for (const tr of BGM_PLAYLIST) {
+            if (typeof parsed[tr.id] === 'boolean') {
+              this.bgmEnabledMap[tr.id] = parsed[tr.id] as boolean;
+            }
+          }
+        }
       } catch {
         // ignore storage errors
       }
@@ -575,9 +611,28 @@ class GameAudioEngine {
       // ignore
     }
     if (this.bgmPreviewAudio) {
-      this.bgmPreviewAudio.volume = Math.max(0.15, this.bgmVolume);
+      this.bgmPreviewAudio.volume = Math.max(0.05, this.bgmVolume);
     }
     this.notifyListeners(true);
+  }
+
+  public getBgmEnabledMap(): Record<string, boolean> {
+    return { ...this.bgmEnabledMap };
+  }
+
+  public setBgmTrackEnabled(trackId: string, enabled: boolean): void {
+    if (!(trackId in this.bgmEnabledMap)) return;
+    this.bgmEnabledMap[trackId] = enabled;
+    try {
+      window.localStorage.setItem('tatakai_bgm_enabled_map', JSON.stringify(this.bgmEnabledMap));
+    } catch {
+      // ignore
+    }
+    this.notifyListeners(true);
+  }
+
+  public getEnabledBgmTracks(): BgmTrackEntry[] {
+    return BGM_PLAYLIST.filter((t) => this.bgmEnabledMap[t.id] !== false);
   }
 
   private syncMasterGains(): void {
@@ -732,9 +787,9 @@ class GameAudioEngine {
     waveLfo.start();
   }
 
-  /** ズーム操作中に風の音量を少し上げる */
-  public notifyZoomActivity(intensity = 0.65): void {
-    this.zoomWindBoost = Math.max(this.zoomWindBoost, Math.min(0.75, intensity));
+  /** 互換保持（仕様書16：風の音量は視点の高さ連動に変更） */
+  public notifyZoomActivity(_intensity = 0): void {
+    // no-op
   }
 
   /** 試聴画面で特定環境音を3秒間プレビュー再生 */
@@ -749,10 +804,8 @@ class GameAudioEngine {
     this.notifyListeners(true);
   }
 
-  /** 試聴画面でゲーム中BGMを3秒間プレビュー再生（ファイル名参照・重複防止） */
-  public previewBgm(): void {
-    this.unlock();
-    if (typeof window === 'undefined') return;
+  /** 試聴画面でBGMプレビューを停止 */
+  public stopBgmPreview(): void {
     if (this.bgmPreviewTimer !== null) {
       window.clearTimeout(this.bgmPreviewTimer);
       this.bgmPreviewTimer = null;
@@ -760,28 +813,50 @@ class GameAudioEngine {
     if (this.bgmPreviewAudio) {
       this.bgmPreviewAudio.pause();
       this.bgmPreviewAudio.currentTime = 0;
-    } else {
-      this.bgmPreviewAudio = new Audio('/assets/aistudio/bgm_peace_a5bbff1e.mp3');
     }
-    this.bgmPreviewAudio.volume = Math.max(0.15, this.bgmVolume);
-    this.bgmPreviewAudio.play().catch(() => {});
-    this.bgmPreviewTimer = window.setTimeout(() => {
-      if (this.bgmPreviewAudio) {
-        this.bgmPreviewAudio.pause();
-        this.bgmPreviewAudio.currentTime = 0;
-      }
-      this.bgmPreviewTimer = null;
-    }, 3200);
+    this.bgmPreviewTrackId = null;
+    this.notifyListeners(true);
+  }
+
+  /** 試聴画面で指定BGMトラックをフル試聴（再タップで停止） */
+  public previewBgmTrack(trackId: string): void {
+    this.unlock();
+    if (typeof window === 'undefined') return;
+    if (this.bgmPreviewTrackId === trackId && this.bgmPreviewAudio && !this.bgmPreviewAudio.paused) {
+      this.stopBgmPreview();
+      return;
+    }
+    const track = BGM_PLAYLIST.find((t) => t.id === trackId) ?? BGM_PLAYLIST[0];
+    if (!track) return;
+    this.stopBgmPreview();
+    this.bgmPreviewAudio = new Audio(track.src);
+    this.bgmPreviewAudio.volume = Math.max(0.08, this.bgmVolume);
+    this.bgmPreviewAudio.onended = () => {
+      this.bgmPreviewTrackId = null;
+      this.notifyListeners(true);
+    };
+    this.bgmPreviewTrackId = track.id;
+    this.bgmPreviewAudio.play().catch(() => {
+      this.bgmPreviewTrackId = null;
+      this.notifyListeners(true);
+    });
     const entry = CATALOG_MAP.get('bgm_game');
     if (entry) {
-      this.recordPlayback(entry, '試聴画面プレビュー', true);
+      this.recordPlayback(entry, `BGM試聴（${track.name}）`, true);
     }
+    this.notifyListeners(true);
+  }
+
+  /** 試聴画面でゲーム中BGMをプレビュー再生 */
+  public previewBgm(): void {
+    const first = BGM_PLAYLIST[0];
+    if (first) this.previewBgmTrack(first.id);
   }
 
   /** 毎フレーム呼ばれる環境音＆BGMダッキング更新 */
   public updateFrame(
     dtReal: number,
-    spatialTargets: { birds: number; river: number; waves: number; isPlaying: boolean }
+    spatialTargets: { birds: number; river: number; waves: number; windHeightFactor?: number; isPlaying: boolean }
   ): void {
     const nowMs = performance.now();
 
@@ -794,11 +869,10 @@ class GameAudioEngine {
       this.notifyListeners(false);
     }
 
-    // ズームによる風ブーストをなめらかに戻す
-    this.zoomWindBoost = Math.max(0, this.zoomWindBoost - dtReal * 0.9);
+    // 仕様書16：風の音量は視点の高さだけで決める（上空ほど大、限界まで拡大=0で無音）
     const isPlaying = spatialTargets.isPlaying;
-    const baseWind = isPlaying ? 0.16 : 0;
-    this.targetAmbient.wind = isPlaying ? Math.min(1, baseWind + this.zoomWindBoost) : 0;
+    const hFactor = Math.max(0, Math.min(1, spatialTargets.windHeightFactor ?? 0));
+    this.targetAmbient.wind = isPlaying ? hFactor : 0;
     this.targetAmbient.birds = isPlaying ? spatialTargets.birds : 0;
     this.targetAmbient.river = isPlaying ? spatialTargets.river : 0;
     this.targetAmbient.waves = isPlaying ? spatialTargets.waves : 0;
@@ -1033,6 +1107,8 @@ class GameAudioEngine {
       bgmVolume: this.bgmVolume,
       bgmDuckFactor: this.bgmDuckFactor,
       effectiveBgmVolume: this.getEffectiveBgmVolume(),
+      bgmEnabledMap: { ...this.bgmEnabledMap },
+      bgmPreviewTrackId: this.bgmPreviewTrackId,
       contextState: this.ctx ? this.ctx.state : 'uninitialized',
       ambientLevels: {
         wind: Math.min(1, this.smoothedAmbient.wind * scale),

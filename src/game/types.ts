@@ -523,21 +523,37 @@ export interface GameSnapshot {
   cheatActive: boolean;
   autosaving: boolean;
   cheatTool: 'none' | 'spawn_citizen' | 'spawn_soldier' | 'delete';
+  isPeaceful?: boolean;
   perf: GamePerfSnapshot;
+}
+
+export interface RenderDebugOptions {
+  shadows: boolean;
+  lowRes: boolean; // pixelRatio = 1
+  waterFx: boolean;
+  terrain: boolean;
 }
 
 export interface GamePerfSnapshot {
   fps: number;
   drawCalls: number;
+  triangles: number;
   citizenCount: number;
   soldierCount: number;
   pathfindingCount: number;
+  computeMs: number;
   renderMs: number;
+  uiUpdateMs: number;
+  renderWidth: number;
+  renderHeight: number;
+  pixelRatio: number;
+  devicePixelRatio: number;
   pathfindingMs: number;
   enemySearchMs: number;
   collisionMs: number;
   visionMs: number;
   fxMs: number;
+  debugToggles: RenderDebugOptions;
 }
 
 export type AiPersonality = '内政重視' | '好戦的' | '防備寄り' | '機会主義';

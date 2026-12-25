@@ -170,19 +170,38 @@ export const CheatModal: React.FC<CheatModalProps> = ({
 
   const enemyNations = snap.nations.filter((n) => !n.isPlayer);
 
+  const stopMapEvent = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4"
+      className="ui-panel fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 select-none"
+      data-ui-block="true"
       role="dialog"
       aria-modal="true"
       aria-label="製作者チート"
+      onPointerDown={stopMapEvent}
+      onPointerMove={stopMapEvent}
+      onPointerUp={stopMapEvent}
+      onTouchStart={stopMapEvent}
+      onTouchMove={stopMapEvent}
+      onTouchEnd={stopMapEvent}
+      onWheel={stopMapEvent}
       onClick={(e) => {
+        e.stopPropagation();
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-emerald-500/45 bg-[#121a16] text-stone-100 shadow-2xl">
+      <div
+        className="ui-panel flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-emerald-500/45 bg-[#121a16] text-stone-100 shadow-2xl"
+        data-ui-block="true"
+        onPointerDown={stopMapEvent}
+        onTouchStart={stopMapEvent}
+        onWheel={stopMapEvent}
+      >
         {/* ヘッダー */}
-        <div className="flex items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-950/60 px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-950/60 px-4 py-3">
           <div className="flex items-center gap-2">
             <Wrench className="h-5 w-5 text-emerald-400" />
             <div>
@@ -245,7 +264,11 @@ export const CheatModal: React.FC<CheatModalProps> = ({
         </div>
 
         {/* 本体スクロール領域 */}
-        <div className="flex-1 space-y-2 overflow-y-auto p-3 sm:p-4">
+        <div
+          className="flex-1 min-h-0 space-y-2 overflow-y-auto overscroll-contain touch-pan-y p-3 sm:p-4 select-text"
+          onTouchMove={stopMapEvent}
+          onWheel={stopMapEvent}
+        >
           {CHEAT_CATEGORIES.map((cat) => {
             const isOpen = expanded[cat.id];
             if (cat.id === 'special') {
@@ -581,7 +604,10 @@ export const CheatModal: React.FC<CheatModalProps> = ({
                               step={p.step}
                               value={Math.max(p.min, Math.min(p.max, currentVal))}
                               onChange={(e) => handleParamChange(p.key, Number(e.target.value))}
-                              className="h-2 flex-1 cursor-pointer accent-emerald-500"
+                              onPointerDown={stopMapEvent}
+                              onTouchStart={stopMapEvent}
+                              onTouchMove={stopMapEvent}
+                              className="h-2.5 flex-1 cursor-pointer touch-pan-x accent-emerald-500"
                             />
                             <input
                               type="number"

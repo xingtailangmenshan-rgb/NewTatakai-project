@@ -17,6 +17,7 @@ export function initTouchGestureManager(
     onPan: (dx: number, dy: number) => void;
     onZoom: (factor: number) => void;
     onRotate: (dTheta: number) => void;
+    isBlocked?: () => boolean;
   }
 ): TouchGestureManager {
   const touches = new Map<number, { x: number; y: number }>();
@@ -27,6 +28,21 @@ export function initTouchGestureManager(
   let isDragging = false;
   let isTapCandidate = false;
   let startTime = 0;
+
+  const isUiTarget = (target: EventTarget | null): boolean => {
+    if (callbacks.isBlocked?.()) return true;
+    if (!(target instanceof HTMLElement)) return false;
+    return Boolean(
+      target.closest('button') ||
+        target.closest('input') ||
+        target.closest('textarea') ||
+        target.closest('select') ||
+        target.closest('label') ||
+        target.closest('[role="dialog"]') ||
+        target.closest('[data-ui-block="true"]') ||
+        target.closest('.ui-panel')
+    );
+  };
 
   const getCenter = () => {
     let sx = 0, sy = 0;
@@ -51,8 +67,10 @@ export function initTouchGestureManager(
   };
 
   const onTouchStart = (e: TouchEvent) => {
-    const target = e.target as HTMLElement | null;
-    if (target && (target.closest('button') || target.closest('input') || target.closest('.ui-panel'))) {
+    if (isUiTarget(e.target)) {
+      touches.clear();
+      isDragging = false;
+      isTapCandidate = false;
       return;
     }
 
@@ -84,8 +102,10 @@ export function initTouchGestureManager(
 
   const onTouchMove = (e: TouchEvent) => {
     if (touches.size === 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target && (target.closest('button') || target.closest('input') || target.closest('.ui-panel'))) {
+    if (isUiTarget(e.target)) {
+      touches.clear();
+      isDragging = false;
+      isTapCandidate = false;
       return;
     }
 
@@ -140,8 +160,10 @@ export function initTouchGestureManager(
   };
 
   const onTouchEnd = (e: TouchEvent) => {
-    const target = e.target as HTMLElement | null;
-    if (target && (target.closest('button') || target.closest('input') || target.closest('.ui-panel'))) {
+    if (isUiTarget(e.target)) {
+      touches.clear();
+      isDragging = false;
+      isTapCandidate = false;
       return;
     }
 

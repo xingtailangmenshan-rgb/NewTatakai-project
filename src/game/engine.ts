@@ -132,6 +132,7 @@ import type {
   MapData,
   NationState,
   PlacementValidation,
+  RenderDebugOptions,
   RescueLogEntry,
   ResourceBreakdown,
   RoadBatchSummary,
@@ -409,7 +410,15 @@ export class GameEngine {
   private lastFxMs = 0;
   private lastPathMs = 0;
   private lastPathCount = 0;
+  private lastComputeMs = 0;
+  private lastUiUpdateMs = 0;
   private currentFps = 60;
+  private renderDebugOptions: RenderDebugOptions = {
+    shadows: true,
+    lowRes: false,
+    waterFx: true,
+    terrain: true,
+  };
 
   // 仕様書15：軍事軽量化（部隊共有経路・経路探索上限・兵士空間グリッド・エフェクトプール）
   private soldierGrid = new Map<number, CitizenActor[]>();
@@ -827,6 +836,7 @@ export class GameEngine {
       onRotate: (dTheta) => {
         this.azimuthDesired += dTheta;
       },
+      isBlocked: () => this.overlayPauseDepth > 0 || this.screen !== 'playing',
     });
 
     this.updateCameraTransform(1);
@@ -13203,7 +13213,7 @@ export class GameEngine {
 
   private handlePointerDown(e: PointerEvent): void {
     gameAudio.unlock();
-    if (this.screen !== 'playing') return;
+    if (this.screen !== 'playing' || this.overlayPauseDepth > 0) return;
     if (e.pointerType === 'touch') return;
     if (e.button === 2) {
       this.isRightDragging = true;
@@ -13285,10 +13295,9 @@ export class GameEngine {
   }
 
   private handleWheel(e: WheelEvent): void {
-    if (this.screen !== 'playing') return;
+    if (this.screen !== 'playing' || this.overlayPauseDepth > 0) return;
     e.preventDefault();
     gameAudio.unlock();
-    gameAudio.notifyZoomActivity(Math.min(0.72, Math.max(0.32, Math.abs(e.deltaY) * 0.0045)));
     const factor = Math.exp(e.deltaY * GAME_CONFIG.camera.zoomSensitivity);
     this.frustumDesired = THREE.MathUtils.clamp(
       this.frustumDesired * factor,
@@ -14097,18 +14106,27 @@ export class GameEngine {
           : null,
       aiCallInFlight: this.aiCallInFlight,
       warUpdateInFlight: this.warUpdateInFlight,
+      isPeaceful: this.computeIsPlayerPeaceful(),
       perf: {
         fps: this.currentFps,
         drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
         citizenCount: this.citizens.length,
         soldierCount: this.scratchSoldiers.length,
         pathfindingCount: this.lastPathCount,
+        computeMs: Number(this.lastComputeMs.toFixed(2)),
         renderMs: Number(this.renderTimeMsAcc.toFixed(2)),
+        uiUpdateMs: Number(this.lastUiUpdateMs.toFixed(2)),
+        renderWidth: this.renderer.domElement.width,
+        renderHeight: this.renderer.domElement.height,
+        pixelRatio: Number(this.renderer.getPixelRatio().toFixed(2)),
+        devicePixelRatio: Number((window.devicePixelRatio || 1).toFixed(2)),
         pathfindingMs: Number(this.lastPathMs.toFixed(2)),
         enemySearchMs: Number(this.lastEnemySearchMs.toFixed(2)),
         collisionMs: Number(this.lastCollisionMs.toFixed(2)),
         visionMs: Number(this.lastVisionMs.toFixed(2)),
         fxMs: Number(this.lastFxMs.toFixed(2)),
+        debugToggles: { ...this.renderDebugOptions },
       },
     });
   }
@@ -14192,6 +14210,74 @@ export class GameEngine {
     };
   }
 
+  private computeIsPlayerPeaceful(): boolean {
+    if (this.wars.some((w) => w.nationA === 0 || w.nationB === 0)) {
+      return false;
+    }
+    const aggressiveOrders = new Set([
+      'advance',
+      'plunder',
+      'raze',
+      'battle',
+      'intercept',
+      'counter',
+      'siege',
+      'feint',
+      'pursue',
+    ]);
+    for (const s of this.squads) {
+      if (s.nationId === 0) {
+        if (aggressiveOrders.has(s.order)) return false;
+      } else {
+        if (s.targetType === 'nation' && s.targetId === '0') return false;
+        if (s.targetType === 'building' && s.targetId) {
+          const b = this.buildings.find((item) => item.id === s.targetId);
+          if (b && b.nationId === 0) return false;
+        }
+      }
+    }
+    for (const c of this.citizens) {
+      if (!c.combatTargetId) continue;
+      if (c.nationId === 0) return false;
+      const target = this.citizens.find((other) => other.id === c.combatTargetId);
+      if (target && target.nationId === 0) return false;
+    }
+    return true;
+  }
+
+  public getRenderDebugOptions(): RenderDebugOptions {
+    return { ...this.renderDebugOptions };
+  }
+
+  public setRenderDebugOption<K extends keyof RenderDebugOptions>(
+    key: K,
+    value: RenderDebugOptions[K]
+  ): void {
+    this.renderDebugOptions[key] = value;
+    if (key === 'shadows') {
+      const enabled = !this.isSoftwareGl && Boolean(value);
+      this.renderer.shadowMap.enabled = enabled;
+      this.sunLight.castShadow = enabled;
+      this.renderer.shadowMap.needsUpdate = true;
+    } else if (key === 'lowRes') {
+      const nextRatio = value
+        ? 1
+        : this.isSoftwareGl
+        ? 1
+        : Math.min(window.devicePixelRatio || 1, 1.5);
+      this.renderer.setPixelRatio(nextRatio);
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+      this.renderer.setSize(w, h);
+    } else if (key === 'waterFx') {
+      this.terrainVisuals?.setWaterFxVisible(Boolean(value));
+    } else if (key === 'terrain') {
+      this.terrainVisuals?.setTerrainVisible(Boolean(value));
+    }
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+  }
+
   private loop = (): void => {
     if (this.isDisposed) return;
     const now = performance.now();
@@ -14199,20 +14285,28 @@ export class GameEngine {
     this.lastTimeMs = now;
     this.elapsedSec += dtReal;
 
+    const tCompute0 = performance.now();
     this.pathCallsThisFrame = 0;
     this.simulate(dtReal);
     this.updateCameraTransform(dtReal);
     this.updateLighting();
+    this.lastComputeMs = performance.now() - tCompute0;
 
     this.ambientSampleTimer += dtReal;
     if (this.ambientSampleTimer >= 0.1) {
       this.ambientSampleTimer = 0;
       this.cachedAmbientSpatial = this.computeAmbientSpatialTargets();
     }
+    const minF = GAME_CONFIG.camera.minFrustumSize;
+    const maxF = GAME_CONFIG.camera.maxFrustumSize;
+    const rawHeightT = THREE.MathUtils.clamp((this.frustumSize - minF) / Math.max(1, maxF - minF), 0, 1);
+    // 限界まで拡大(rawHeightT<=0.025)で完全無音(0)、上空ほど強く風が鳴る
+    const windHeightFactor = rawHeightT <= 0.025 ? 0 : Math.pow((rawHeightT - 0.025) / 0.975, 1.1);
     gameAudio.updateFrame(dtReal, {
       birds: this.cachedAmbientSpatial.birds,
       river: this.cachedAmbientSpatial.river,
       waves: this.cachedAmbientSpatial.waves,
+      windHeightFactor,
       isPlaying: this.screen === 'playing',
     });
 
@@ -14244,6 +14338,7 @@ export class GameEngine {
     this.collisionMsAcc = 0;
     this.fxMsAcc = 0;
 
+    const tUi0 = performance.now();
     // カメラ更新・シミュレーション進行・状態変更時のみラベル位置を再投影
     if (this.onLabelsFrame && this.screen === 'playing') {
       const camChanged =
@@ -14261,6 +14356,7 @@ export class GameEngine {
       }
     }
     this.emitSnapshot(false);
+    this.lastUiUpdateMs = performance.now() - tUi0;
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.loop);
