@@ -255,7 +255,7 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   const plainsField = new Float32Array(total);
 
   // =====================================================================
-  // STEP 1: ベース地形生成（緩やかなパーリンノイズ＋控えめなリッジ変形）
+  // STEP 1: ベース地形生成（仕様書15 第4部：6つの配置パターン＋山脈/盆地/高原＋峠）
   // =====================================================================
   const ang1 = hash2D(3, 7, seed) * Math.PI;
   const ang2 = ang1 + 0.85 + hash2D(11, 17, seed) * 0.65;
@@ -264,9 +264,52 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
   const c2 = Math.cos(ang2);
   const s2 = Math.sin(ang2);
 
-  const seaAngle = hash2D(29, 43, seed) * Math.PI * 2;
-  const seaDx = Math.cos(seaAngle);
-  const seaDz = Math.sin(seaAngle);
+  // シードから6種類の大陸配置型を決定
+  const archetypeIndex = Math.floor(hash2D(29, 43, seed) * 6) % 6;
+  // 0: 中央大陸・周囲海 / 1: 中央内海・周囲陸 / 2: 2大陸＋地峡 / 3: 半島・湾多め / 4: ほぼ陸＋大きな湖 / 5: 複数方向に海
+  const orientAngle = hash2D(53, 67, seed) * Math.PI * 2;
+  const oCos = Math.cos(orientAngle);
+  const oSin = Math.sin(orientAngle);
+  const scaleVar = 0.86 + hash2D(83, 97, seed) * 0.28;
+
+  // 湖パターン用の大きな湖座標
+  const lakeCount = 2 + Math.floor(hash2D(101, 107, seed) * 3);
+  const lakes: Array<{ x: number; z: number; rx: number; rz: number }> = [];
+  for (let li = 0; li < lakeCount; li++) {
+    lakes.push({
+      x: (hash2D(113 + li * 7, 127, seed) - 0.5) * 1.15,
+      z: (hash2D(131 + li * 7, 139, seed) - 0.5) * 1.15,
+      rx: 0.16 + hash2D(149 + li * 5, 151, seed) * 0.14,
+      rz: 0.14 + hash2D(157 + li * 5, 163, seed) * 0.14,
+    });
+  }
+
+  // 複数方向の海用の角度（2〜3方向）
+  const multiSeaAngles: number[] = [];
+  const multiSeaCount = 2 + (hash2D(173, 179, seed) > 0.5 ? 1 : 0);
+  for (let si = 0; si < multiSeaCount; si++) {
+    multiSeaAngles.push(orientAngle + (si * Math.PI * 2) / multiSeaCount + (hash2D(181 + si, 191, seed) - 0.5) * 0.55);
+  }
+
+  // 盆地・高原の中心座標
+  const basinX = (hash2D(211, 223, seed) - 0.5) * 0.7;
+  const basinZ = (hash2D(227, 229, seed) - 0.5) * 0.7;
+  const plateauX = (hash2D(233, 239, seed) - 0.5) * 0.85;
+  const plateauZ = (hash2D(241, 251, seed) - 0.5) * 0.85;
+
+  // 山脈を通る峠（必ず人が通れる谷筋）を2本定義
+  const passAng1 = hash2D(263, 269, seed) * Math.PI;
+  const passAng2 = passAng1 + Math.PI * 0.42 + (hash2D(271, 277, seed) - 0.5) * 0.35;
+  const passCos1 = Math.cos(passAng1);
+  const passSin1 = Math.sin(passAng1);
+  const passCos2 = Math.cos(passAng2);
+  const passSin2 = Math.sin(passAng2);
+  const passOff1 = (hash2D(281, 283, seed) - 0.5) * 0.4;
+  const passOff2 = (hash2D(293, 307, seed) - 0.5) * 0.4;
+
+  // 盆地・内海などの高さを保持する配列
+  const mountainBoostField = new Float32Array(total);
+  const passCarveField = new Float32Array(total);
 
   let maxRaw = -Infinity;
   let minRaw = Infinity;
@@ -280,46 +323,109 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       const tsz = z * terrainScale;
 
       const e = perlinFbm(x, z, seed, terrainScale);
-      const warpX = tsx + (perlin2D(tsx + 40, tsz + 15, 96, seed + 131) - 0.5) * 32;
-      const warpZ = tsz + (perlin2D(tsx + 190, tsz + 75, 96, seed + 173) - 0.5) * 32;
+      const warpX = tsx + (perlin2D(tsx + 40, tsz + 15, 96, seed + 131) - 0.5) * 34;
+      const warpZ = tsz + (perlin2D(tsx + 190, tsz + 75, 96, seed + 173) - 0.5) * 34;
 
       const u1 = warpX * c1 - warpZ * s1;
       const v1 = warpX * s1 + warpZ * c1;
-      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.82 + 120, v1 * 1.45 + 120, 74, seed + 201) * 2.0 - 1.0);
+      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.8 + 120, v1 * 1.48 + 120, 76, seed + 201) * 2.0 - 1.0);
 
       const u2 = warpX * c2 - warpZ * s2;
       const v2 = warpX * s2 + warpZ * c2;
-      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 1.05 + 40, v2 * 1.45 + 200, 42, seed + 257) * 2.0 - 1.0);
+      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 1.0 + 40, v2 * 1.45 + 200, 46, seed + 257) * 2.0 - 1.0);
 
       const detailRidge =
         1.0 - Math.abs(perlin2D(warpX * 1.35 + 80, warpZ * 1.35 + 160, 26, seed + 293) * 2.0 - 1.0);
 
-      // 仕様書13：山の数と規模をおよそ2倍にするための追加峰ノイズ
-      const peakCluster = Math.max(
-        0,
-        perlin2D(tsx * 1.45 + 150, tsz * 1.45 + 80, 48, seed + 613) * 1.0 - 0.44
-      );
-      const peakBoost = Math.pow(peakCluster / 0.56, 1.45) * 0.24;
-
+      // 正規化座標 & 回転座標（海岸線ゆらぎつき）
       const nx = (x - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
       const nz = (z - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
-      const seaProj = nx * seaDx + nz * seaDz;
+      const coastWarp = (perlin2D(tsx + 90, tsz + 240, 66, seed + 443) - 0.5) * 0.34;
+      const rnx = (nx * oCos - nz * oSin) * scaleVar + coastWarp * 0.45;
+      const rnz = (nx * oSin + nz * oCos) * scaleVar + coastWarp * 0.35;
       const edgeDist = Math.hypot(nx, nz);
-      const seaDrop = Math.max(0, seaProj - 0.22) * 0.36 + Math.max(0, edgeDist - 0.84) * 0.28;
-      const basinGuard = Math.max(0, 0.48 - Math.hypot(nx * 1.02, nz * 1.02)) * 0.12;
 
-      const passVal = perlin2D(tsx + 260, tsz + 170, 80, seed + 307);
-      const passCut = Math.max(0, 0.40 - passVal) * 0.08;
+      // 6種の大陸型シェイピング（低いほど海、高いほど陸）
+      let shapeBias = 0;
+      if (archetypeIndex === 0) {
+        // 中央に大陸があり、周りが海
+        shapeBias = 0.24 - Math.pow(Math.max(0, edgeDist + coastWarp * 0.35 - 0.52), 1.4) * 1.05;
+      } else if (archetypeIndex === 1) {
+        // 中央に内海があり、周りが陸
+        const centerDist = Math.hypot(rnx * 1.08, rnz * 0.94);
+        const outerLand = 0.22 - Math.max(0, edgeDist - 0.92) * 0.42;
+        const innerSea = Math.max(0, 0.46 - centerDist) * 1.15;
+        shapeBias = outerLand - innerSea;
+      } else if (archetypeIndex === 2) {
+        // 2つの大陸が、陸の細い道（地峡）でつながる
+        const cLeft = Math.hypot(rnx + 0.55, rnz * 0.9);
+        const cRight = Math.hypot(rnx - 0.55, rnz * 0.9);
+        const isthmusDist = Math.abs(rnz + Math.sin(rnx * 3.1) * 0.14);
+        const isthmus = Math.abs(rnx) < 0.62 ? Math.max(0, 0.24 - isthmusDist) * 1.45 : 0;
+        const twin = Math.max(0.28 - Math.max(0, cLeft - 0.34) * 0.95, 0.28 - Math.max(0, cRight - 0.34) * 0.95);
+        shapeBias = Math.max(twin, isthmus - 0.04) - Math.max(0, edgeDist - 0.94) * 0.45;
+      } else if (archetypeIndex === 3) {
+        // 半島や湾が多い
+        const theta = Math.atan2(rnz, rnx);
+        const lobes = Math.sin(theta * 3 + seed * 0.01) * 0.15 + Math.cos(theta * 5 - coastWarp * 4) * 0.11;
+        const bayNoise = (perlin2D(tsx + 310, tsz + 55, 42, seed + 521) - 0.5) * 0.34;
+        shapeBias = 0.18 + lobes + bayNoise - Math.max(0, edgeDist - 0.68) * 0.85;
+      } else if (archetypeIndex === 4) {
+        // ほぼ陸で、大きな湖が点在する
+        shapeBias = 0.24 - Math.max(0, edgeDist - 0.98) * 0.55;
+        for (const lk of lakes) {
+          const ld = Math.hypot((nx - lk.x + coastWarp * 0.2) / lk.rx, (nz - lk.z + coastWarp * 0.15) / lk.rz);
+          if (ld < 1.15) {
+            shapeBias -= (1.15 - ld) * 0.62;
+          }
+        }
+      } else {
+        // 複数の方向に海がある
+        let drop = 0;
+        for (const sa of multiSeaAngles) {
+          const proj = nx * Math.cos(sa) + nz * Math.sin(sa) + coastWarp * 0.25;
+          drop += Math.max(0, proj - 0.30) * 0.52;
+        }
+        shapeBias = 0.22 - drop - Math.max(0, edgeDist - 0.88) * 0.35;
+      }
+
+      // 仕様書15 第4部：山の面積を約3倍にし、山脈・盆地・高原を生成
+      const peakCluster = Math.max(
+        0,
+        perlin2D(tsx * 1.25 + 150, tsz * 1.25 + 80, 56, seed + 613) - 0.36
+      );
+      const ridgeChain = Math.pow(ridge1, 1.55) * 0.42 + Math.pow(ridge2, 1.75) * 0.26;
+      // 盆地（周囲を山が囲み、中央が低い）
+      const basinDist = Math.hypot(nx - basinX, nz - basinZ);
+      const basinRim = Math.max(0, 1 - Math.abs(basinDist - 0.30) / 0.15) * 0.26;
+      const basinBowl = basinDist < 0.21 ? (0.21 - basinDist) * 0.72 : 0;
+      // 高原（平らな台地状に持ち上げる）
+      const plateauDist = Math.hypot((nx - plateauX) * 1.15, (nz - plateauZ) * 0.9);
+      const plateauLift = plateauDist < 0.26 ? 0.20 * Math.min(1, (0.26 - plateauDist) / 0.08) : 0;
+
+      const mBoost =
+        Math.pow(peakCluster / 0.64, 1.2) * 0.38 +
+        ridgeChain * 0.42 +
+        basinRim +
+        plateauLift -
+        basinBowl;
+      mountainBoostField[idx] = mBoost;
+
+      // 人が通れる峠・谷の切り通し（山脈を必ず横断できる）
+      const dPass1 = Math.abs((nx - passOff1) * passSin1 - nz * passCos1 + Math.sin((nx * passCos1 + nz * passSin1) * 4.5) * 0.08);
+      const dPass2 = Math.abs((nx - passOff2) * passSin2 - nz * passCos2 + Math.cos((nx * passCos2 + nz * passSin2) * 4.2) * 0.08);
+      const p1 = dPass1 < 0.095 ? (0.095 - dPass1) / 0.095 : 0;
+      const p2 = dPass2 < 0.09 ? (0.09 - dPass2) / 0.09 : 0;
+      const passNoise = perlin2D(tsx + 260, tsz + 170, 72, seed + 307);
+      const passCut = Math.max(p1, p2) * 0.38 + Math.max(0, 0.42 - passNoise) * 0.10;
+      passCarveField[idx] = Math.max(p1, p2);
 
       const rVal =
-        e * 0.56 +
-        Math.pow(ridge1, 1.9) * 0.28 +
-        Math.pow(ridge2, 2.1) * 0.14 +
-        Math.pow(detailRidge, 2.4) * 0.04 +
-        peakBoost +
-        basinGuard -
-        seaDrop -
-        passCut;
+        e * 0.46 +
+        shapeBias +
+        Math.pow(detailRidge, 2.2) * 0.05 +
+        mBoost * 0.36 -
+        passCut * 0.35;
 
       rawField[idx] = rVal;
       if (rVal > maxRaw) maxRaw = rVal;
@@ -336,14 +442,24 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     }
   }
 
-  // 海水面クォンタイル閾値調整
+  // 海水面クォンタイル閾値調整（パターンごとに海の割合を自然に変化）
   const rawSpan = Math.max(0.001, maxRaw - minRaw);
   const hist = new Uint32Array(256);
   for (let i = 0; i < total; i++) {
     const bin = Math.min(255, Math.max(0, Math.floor(((rawField[i] - minRaw) / rawSpan) * 255)));
     hist[bin]++;
   }
-  const targetSeaRatio = cfg.seaRatioBase + hash2D(71, 103, seed) * cfg.seaRatioJitter;
+  const archetypeSeaRatio =
+    archetypeIndex === 4
+      ? 0.12
+      : archetypeIndex === 0
+        ? 0.28
+        : archetypeIndex === 2
+          ? 0.29
+          : archetypeIndex === 3
+            ? 0.26
+            : cfg.seaRatioBase;
+  const targetSeaRatio = archetypeSeaRatio + hash2D(71, 103, seed) * 0.05;
   const targetSeaCount = Math.floor(total * targetSeaRatio);
   let acc = 0;
   let seaBin = 72;
@@ -354,9 +470,9 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
       break;
     }
   }
-  const seaNorm = Math.max(0.12, Math.min(0.62, (seaBin + 0.5) / 256));
+  const seaNorm = Math.max(0.10, Math.min(0.62, (seaBin + 0.5) / 256));
 
-  // 仕様書13：山を約2倍の規模・数にしつつ、中腹は緩やかで建築可能・頂上のみ急峻（雪山）
+  // 山の面積を約3倍に拡充（中腹は建築・通行しやすい緩やかな高さ、山頂は急峻な雪山、峠は低い谷）
   for (let z = 0; z < MAP_SIZE; z++) {
     for (let x = 0; x < MAP_SIZE; x++) {
       const i = z * MAP_SIZE + x;
@@ -368,23 +484,28 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         waterHeight[i] = SEA_LEVEL;
       } else {
         const lt = (n - seaNorm) / Math.max(0.001, 1.0 - seaNorm);
-        if (lt < 0.24) {
+        const passFactor = passCarveField[i];
+        const boostedLt = Math.min(1, Math.max(0, lt + mountainBoostField[i] * 0.28 - passFactor * 0.42));
+        if (boostedLt < 0.20) {
           height[i] = 0.5;
-        } else if (lt < 0.39) {
+        } else if (boostedLt < 0.34) {
           height[i] = 1.0;
-        } else if (lt < 0.50) {
+        } else if (boostedLt < 0.44) {
           height[i] = 1.5;
-        } else if (lt < 0.58) {
+        } else if (boostedLt < 0.52) {
           height[i] = 2.0;
+        } else if (boostedLt < 0.60) {
+          height[i] = 3.0;
+        } else if (boostedLt < 0.67) {
+          height[i] = 4.5; // 山岳の裾・高原
         } else {
-          const mt = (lt - 0.58) / 0.42;
-          // 中腹（mt < 0.6）は緩やかに上がり、山頂（mt >= 0.6）で急峻に雪山へ到達
-          const curve = mt < 0.6 ? Math.pow(mt / 0.6, 1.25) * 0.52 : 0.52 + Math.pow((mt - 0.6) / 0.4, 1.75) * 0.48;
-          let h = 2.0 + curve * (MAX_ELEVATION - 2.0);
-          if (h > 4.5) {
-            const altT = Math.min(1.0, (h - 4.5) / Math.max(1.0, MAX_ELEVATION - 4.5));
+          const mt = (boostedLt - 0.67) / 0.33;
+          const curve = mt < 0.55 ? Math.pow(mt / 0.55, 1.15) * 0.48 : 0.48 + Math.pow((mt - 0.55) / 0.45, 1.65) * 0.52;
+          let h = 4.5 + curve * (MAX_ELEVATION - 4.5);
+          if (h > 5.0) {
+            const altT = Math.min(1.0, (h - 5.0) / Math.max(1.0, MAX_ELEVATION - 5.0));
             const gentleCrag = perlin2D(tsx, tsz, 24, seed + 701) * 2.0 - 1.0;
-            h = Math.max(4.0, Math.min(MAX_ELEVATION, h + gentleCrag * 0.55 * altT));
+            h = Math.max(4.5, Math.min(MAX_ELEVATION, h + gentleCrag * 0.55 * altT));
           }
           height[i] = snapHalf(h);
         }

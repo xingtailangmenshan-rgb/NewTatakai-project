@@ -1,15 +1,16 @@
 import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type MarchStyle, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
 import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
-import type { AiCallHistoryEntry, EnemyActionLogEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
+import type { AiCallHistoryEntry, DailyResourceNetEntry, EnemyActionLogEntry, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
 /**
- * 仕様書5：IndexedDB セーブ／ロード基盤（手動3枠）
+ * 仕様書5・15：IndexedDB セーブ／ロード基盤（手動3枠＋オートセーブ別枠0）
  * - シード値だけでなく、地形変化・道・橋・建物・回転・木・人・兵士・敵国・資源・日時・速度・視点を丸ごと保存
  */
 
 export const SAVE_DB_NAME = 'tatakai_saves_db';
 export const SAVE_STORE_NAME = 'slots';
 export const SAVE_SLOT_COUNT = 3;
+export const AUTOSAVE_SLOT_ID = 0;
 
 export interface SavedTileDelta {
   idx: number;
@@ -162,7 +163,7 @@ export interface SavedGameData {
   defenseFormation?: FormationType;
   attackMarchStyle?: MarchStyle;
   defenseMarchStyle?: MarchStyle;
-  dailyResourceNetHistory?: ResourceAmount[];
+  dailyResourceNetHistory?: DailyResourceNetEntry[];
   dayStartResources?: ResourceAmount;
   lastCompletedDayIndex?: number;
   buildingSeq: number;
@@ -199,8 +200,9 @@ export interface SavedGameData {
 }
 
 export interface SaveSlotSummary {
-  slotId: number; // 1..3
+  slotId: number; // 0: オートセーブ, 1..3: 手動
   empty: boolean;
+  isAuto?: boolean;
   savedAtMs?: number;
   seed?: string;
   version?: string;
@@ -301,4 +303,36 @@ export async function deleteSaveSlot(slotId: number): Promise<void> {
     req.onerror = () => reject(req.error ?? new Error('削除に失敗しました。'));
     tx.oncomplete = () => db.close();
   });
+}
+
+export async function saveAutoSave(data: SavedGameData): Promise<void> {
+  await saveGameToSlot(AUTOSAVE_SLOT_ID, data);
+}
+
+export async function loadAutoSave(): Promise<SavedGameData | null> {
+  return loadGameFromSlot(AUTOSAVE_SLOT_ID);
+}
+
+export async function getAutoSaveSummary(): Promise<SaveSlotSummary> {
+  try {
+    const d = await loadGameFromSlot(AUTOSAVE_SLOT_ID);
+    if (!d) return { slotId: AUTOSAVE_SLOT_ID, empty: true, isAuto: true };
+    return {
+      slotId: AUTOSAVE_SLOT_ID,
+      empty: false,
+      isAuto: true,
+      savedAtMs: d.savedAtMs,
+      seed: d.seed,
+      version: d.version ?? GAME_CONFIG.version,
+      inGameDate: `${d.year}年${d.month}月${d.day}日 ${String(d.hour).padStart(2, '0')}:${String(d.minute).padStart(2, '0')}`,
+      population: d.population,
+      soldiers: d.citizens.filter((c) => c.nationId === 0 && c.job === 'soldier').length,
+    };
+  } catch {
+    return { slotId: AUTOSAVE_SLOT_ID, empty: true, isAuto: true };
+  }
+}
+
+export async function deleteAutoSave(): Promise<void> {
+  await deleteSaveSlot(AUTOSAVE_SLOT_ID);
 }

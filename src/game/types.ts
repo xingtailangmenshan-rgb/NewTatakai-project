@@ -276,7 +276,13 @@ export interface ResourceBreakdown {
   incomePerDay: number;
   expensePerDay: number;
   netPerDay: number;
-  sources: Array<{ label: string; amountPerDay: number }>;
+  summary?: string;
+  sources: Array<{ label: string; amountPerDay: number; detail?: string }>;
+}
+
+export interface DailyResourceNetEntry extends ResourceAmount {
+  month?: number;
+  day?: number;
 }
 
 export interface FloatingLabel {
@@ -424,7 +430,7 @@ export interface GameSnapshot {
   resources: ResourceAmount;
   storage: ResourceAmount;
   dailyNet: Record<ResourceKey, number>;
-  dailyResourceNetHistory: ResourceAmount[];
+  dailyResourceNetHistory: DailyResourceNetEntry[];
   elapsedCompletedDays: number;
   breakdown: Record<ResourceKey, ResourceBreakdown>;
   population: number;
@@ -513,6 +519,25 @@ export interface GameSnapshot {
   aiCallInFlight: boolean;
   warUpdateInFlight: boolean;
   showOpeningGuide?: boolean;
+  cameraAzimuth: number;
+  cheatActive: boolean;
+  autosaving: boolean;
+  cheatTool: 'none' | 'spawn_citizen' | 'spawn_soldier' | 'delete';
+  perf: GamePerfSnapshot;
+}
+
+export interface GamePerfSnapshot {
+  fps: number;
+  drawCalls: number;
+  citizenCount: number;
+  soldierCount: number;
+  pathfindingCount: number;
+  renderMs: number;
+  pathfindingMs: number;
+  enemySearchMs: number;
+  collisionMs: number;
+  visionMs: number;
+  fxMs: number;
 }
 
 export type AiPersonality = '内政重視' | '好戦的' | '防備寄り' | '機会主義';

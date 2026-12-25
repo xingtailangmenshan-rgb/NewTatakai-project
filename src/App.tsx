@@ -10,20 +10,29 @@ import {
 } from './components/FloatingLabelsLayer';
 import { GameHUD } from './components/GameHUD';
 import { TitleScreen } from './components/TitleScreen';
-import type { ResourceDisplayMode } from './game/config';
 import { GameEngine } from './game/engine';
 import type { GameSnapshot } from './game/types';
 
-const RESOURCE_DISPLAY_MODE_KEY = 'tatakai_resource_display_mode';
+const SHOW_PERF_OVERLAY_KEY = 'tatakai_show_perf_overlay';
+const AUTOSAVE_INTERVAL_KEY = 'tatakai_autosave_interval_hours';
 
-function loadInitialResourceDisplayMode(): ResourceDisplayMode {
+function loadInitialShowPerfOverlay(): boolean {
   try {
-    const saved = window.localStorage.getItem(RESOURCE_DISPLAY_MODE_KEY);
-    if (saved === 'prevDay' || saved === 'avg3' || saved === 'avg7') return saved;
+    return window.localStorage.getItem(SHOW_PERF_OVERLAY_KEY) === 'true';
   } catch {
-    // ignore storage read errors
+    // ignore
   }
-  return 'avg3';
+  return false;
+}
+
+function loadInitialAutosaveIntervalHours(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(AUTOSAVE_INTERVAL_KEY));
+    if (raw === 12 || raw === 24 || raw === 48 || raw === 72) return raw;
+  } catch {
+    // ignore
+  }
+  return 24;
 }
 
 export default function App() {
@@ -31,16 +40,27 @@ export default function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const labelsLayerRef = useRef<FloatingLabelsLayerHandle | null>(null);
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
-  const [resourceDisplayMode, setResourceDisplayMode] = useState<ResourceDisplayMode>(
-    loadInitialResourceDisplayMode
+  const [showPerfOverlay, setShowPerfOverlay] = useState<boolean>(loadInitialShowPerfOverlay);
+  const [autosaveIntervalHours, setAutosaveIntervalHours] = useState<number>(
+    loadInitialAutosaveIntervalHours
   );
 
-  const handleSetResourceDisplayMode = (mode: ResourceDisplayMode) => {
-    setResourceDisplayMode(mode);
+  const handleSetShowPerfOverlay = (val: boolean) => {
+    setShowPerfOverlay(val);
     try {
-      window.localStorage.setItem(RESOURCE_DISPLAY_MODE_KEY, mode);
+      window.localStorage.setItem(SHOW_PERF_OVERLAY_KEY, String(val));
     } catch {
-      // ignore storage write errors
+      // ignore
+    }
+  };
+
+  const handleSetAutosaveIntervalHours = (hours: number) => {
+    setAutosaveIntervalHours(hours);
+    engineRef.current?.setAutosaveIntervalHours(hours);
+    try {
+      window.localStorage.setItem(AUTOSAVE_INTERVAL_KEY, String(hours));
+    } catch {
+      // ignore
     }
   };
 
@@ -57,6 +77,7 @@ export default function App() {
         labelsLayerRef.current?.update(labels);
       }
     );
+    engine.setAutosaveIntervalHours(loadInitialAutosaveIntervalHours());
     engineRef.current = engine;
 
     return () => {
@@ -78,8 +99,14 @@ export default function App() {
         <TitleScreen
           muted={snap.muted}
           realSecondsPerGameHour={snap.realSecondsPerGameHour}
-          resourceDisplayMode={resourceDisplayMode}
-          onSetResourceDisplayMode={handleSetResourceDisplayMode}
+          showPerfOverlay={showPerfOverlay}
+          onSetShowPerfOverlay={handleSetShowPerfOverlay}
+          autosaveIntervalHours={autosaveIntervalHours}
+          onSetAutosaveIntervalHours={handleSetAutosaveIntervalHours}
+          cheatActive={snap.cheatActive}
+          onEnableCheat={() => engineRef.current?.setCheatActive(true)}
+          onDisableCheat={() => engineRef.current?.setCheatActive(false)}
+          onResetAllCheats={() => engineRef.current?.resetAllCheats()}
           onStartRandom={() => engineRef.current?.startNewGame()}
           onStartWithSeed={(seed) => engineRef.current?.startNewGame(seed)}
           onImportSave={(data) => engineRef.current?.importSaveData(data)}
@@ -93,8 +120,11 @@ export default function App() {
       {snap?.screen === 'playing' && (
         <GameHUD
           snap={snap}
-          resourceDisplayMode={resourceDisplayMode}
-          onSetResourceDisplayMode={handleSetResourceDisplayMode}
+          showPerfOverlay={showPerfOverlay}
+          onSetShowPerfOverlay={handleSetShowPerfOverlay}
+          autosaveIntervalHours={autosaveIntervalHours}
+          onSetAutosaveIntervalHours={handleSetAutosaveIntervalHours}
+          engineRef={engineRef}
           onSetSpeed={(idx) => engineRef.current?.setSpeedIndex(idx)}
           onTogglePause={() => engineRef.current?.togglePause()}
           onSelectBuild={(type) => engineRef.current?.selectBuildType(type)}

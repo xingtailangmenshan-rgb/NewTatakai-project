@@ -155,7 +155,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.20',
+  version: '0.21',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {

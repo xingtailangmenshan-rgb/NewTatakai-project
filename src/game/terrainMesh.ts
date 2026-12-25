@@ -88,7 +88,9 @@ export type TreeInfo = DecorInfo;
 export interface TerrainVisuals {
   root: THREE.Group;
   terrainMesh: THREE.Mesh;
+  terrainChunkGroup: THREE.Group;
   waterMesh: THREE.Mesh;
+  waterChunkGroup: THREE.Group;
   decorGroup: THREE.Group;
   roadGroup: THREE.Group;
   borderGroup: THREE.Group;
@@ -124,6 +126,7 @@ export interface TerrainVisuals {
   restoreDecorState: (saved: SavedDecorState[]) => void;
   setGridVisible: (visible: boolean) => void;
   setTreesVisible: (visible: boolean) => void;
+  removeDecorAtTile: (tx: number, tz: number) => boolean;
   animateWater: (timeSec: number) => void;
   setAtmosphereTint: (skyColor: THREE.Color, weight: number) => void;
   dispose: () => void;
@@ -152,9 +155,11 @@ export function createTerrainVisuals(
     metalness: 0.0,
   });
 
+  const terrainChunkGroup = new THREE.Group();
+  terrainChunkGroup.name = 'voxel_terrain_chunks';
+  root.add(terrainChunkGroup);
   const terrainMesh = new THREE.Mesh(new THREE.BufferGeometry(), terrainMat);
-  terrainMesh.receiveShadow = true;
-  terrainMesh.castShadow = true;
+  terrainMesh.visible = false;
   terrainMesh.name = 'voxel_terrain';
   root.add(terrainMesh);
 
@@ -166,9 +171,11 @@ export function createTerrainVisuals(
     opacity: 0.78,
     depthWrite: false,
   });
+  const waterChunkGroup = new THREE.Group();
+  waterChunkGroup.name = 'water_chunks';
+  root.add(waterChunkGroup);
   const waterMesh = new THREE.Mesh(new THREE.BufferGeometry(), waterMat);
-  waterMesh.receiveShadow = true;
-  waterMesh.renderOrder = 1;
+  waterMesh.visible = false;
   root.add(waterMesh);
 
   const horizonWaterGeo = new THREE.PlaneGeometry(760, 760);
@@ -382,16 +389,29 @@ export function createTerrainVisuals(
         ? new THREE.Color(0x284a39)
         : new THREE.Color(0x1f4f22);
 
-    if (pines.length > 0) {
-      const mTrunk = new THREE.InstancedMesh(pineTrunkGeo, trunkMat, pines.length);
-      const mLeaf1 = new THREE.InstancedMesh(pineLeaf1Geo, pineLeafMat, pines.length);
-      const mLeaf2 = new THREE.InstancedMesh(pineLeaf2Geo, pineLeafMat, pines.length);
+    // 仕様書15 第1部：木を4×4空間区画に分けてThree.jsの画面外カリングを有効化
+    const CHUNK_DIV = 4;
+    const chunkSize = Math.ceil(size / CHUNK_DIV);
+    const pineBuckets: SavedDecorState[][] = Array.from({ length: CHUNK_DIV * CHUNK_DIV }, () => []);
+    for (const it of pines) {
+      const cx = Math.min(CHUNK_DIV - 1, Math.floor(it.tx / chunkSize));
+      const cz = Math.min(CHUNK_DIV - 1, Math.floor(it.tz / chunkSize));
+      pineBuckets[cz * CHUNK_DIV + cx].push(it);
+    }
+    for (const bucket of pineBuckets) {
+      if (bucket.length === 0) continue;
+      const mTrunk = new THREE.InstancedMesh(pineTrunkGeo, trunkMat, bucket.length);
+      const mLeaf1 = new THREE.InstancedMesh(pineLeaf1Geo, pineLeafMat, bucket.length);
+      const mLeaf2 = new THREE.InstancedMesh(pineLeaf2Geo, pineLeafMat, bucket.length);
       mTrunk.castShadow = false;
       mLeaf1.castShadow = true;
       mLeaf1.receiveShadow = true;
       mLeaf2.castShadow = false;
-      for (let i = 0; i < pines.length; i++) {
-        const it = pines[i];
+      mTrunk.frustumCulled = true;
+      mLeaf1.frustumCulled = true;
+      mLeaf2.frustumCulled = true;
+      for (let i = 0; i < bucket.length; i++) {
+        const it = bucket[i];
         const t = map.tiles[it.tz * size + it.tx];
         const wx = it.tx - half + 0.5 + it.ox;
         const wz = it.tz - half + 0.5 + it.oz;
@@ -402,7 +422,6 @@ export function createTerrainVisuals(
         mTrunk.setMatrixAt(i, _dummy.matrix);
         mLeaf1.setMatrixAt(i, _dummy.matrix);
         mLeaf2.setMatrixAt(i, _dummy.matrix);
-        // 仕様書11：木を切っても桜と緑が入れ替わらないよう、生成時に固定した種類（variant / id）を使う
         const isSakura = it.variant ? it.variant === 'sakura' : it.id % 13 === 0;
         if (season === '春' && isSakura) {
           _color.setHex(0xe88ea6).multiplyScalar(it.tint);
@@ -426,13 +445,22 @@ export function createTerrainVisuals(
       treeGroup.add(mTrunk, mLeaf1, mLeaf2);
     }
 
-    if (bamboos.length > 0) {
-      const mStem = new THREE.InstancedMesh(bambooGeo, bambooMat, bamboos.length);
-      const mTop = new THREE.InstancedMesh(bambooTopGeo, bambooMat, bamboos.length);
+    const bambooBuckets: SavedDecorState[][] = Array.from({ length: CHUNK_DIV * CHUNK_DIV }, () => []);
+    for (const it of bamboos) {
+      const cx = Math.min(CHUNK_DIV - 1, Math.floor(it.tx / chunkSize));
+      const cz = Math.min(CHUNK_DIV - 1, Math.floor(it.tz / chunkSize));
+      bambooBuckets[cz * CHUNK_DIV + cx].push(it);
+    }
+    for (const bucket of bambooBuckets) {
+      if (bucket.length === 0) continue;
+      const mStem = new THREE.InstancedMesh(bambooGeo, bambooMat, bucket.length);
+      const mTop = new THREE.InstancedMesh(bambooTopGeo, bambooMat, bucket.length);
       mStem.castShadow = false;
       mTop.castShadow = true;
-      for (let i = 0; i < bamboos.length; i++) {
-        const it = bamboos[i];
+      mStem.frustumCulled = true;
+      mTop.frustumCulled = true;
+      for (let i = 0; i < bucket.length; i++) {
+        const it = bucket[i];
         const t = map.tiles[it.tz * size + it.tx];
         const wx = it.tx - half + 0.5 + it.ox;
         const wz = it.tz - half + 0.5 + it.oz;
@@ -776,84 +804,55 @@ export function createTerrainVisuals(
     lastSeason = season;
     const palette = SEASON_TINTS[season] ?? SEASON_TINTS['春'];
 
-    const pos: number[] = [];
-    const norm: number[] = [];
-    const col: number[] = [];
-    const uv: number[] = [];
+    while (terrainChunkGroup.children.length > 0) {
+      const ch = terrainChunkGroup.children[0] as THREE.Mesh;
+      ch.geometry.dispose();
+      terrainChunkGroup.remove(ch);
+    }
+    while (waterChunkGroup.children.length > 0) {
+      const ch = waterChunkGroup.children[0] as THREE.Mesh;
+      ch.geometry.dispose();
+      waterChunkGroup.remove(ch);
+    }
 
-    const wPos: number[] = [];
-    const wNorm: number[] = [];
-    const wUv: number[] = [];
-
-    const pushQuad = (
-      ax: number, ay: number, az: number,
-      bx: number, by: number, bz: number,
-      cx: number, cy: number, cz: number,
-      dx: number, dy: number, dz: number,
-      nx: number, ny: number, nz: number,
-      r: number, g: number, b: number
-    ) => {
-      pos.push(
-        ax, ay, az, bx, by, bz, cx, cy, cz,
-        ax, ay, az, cx, cy, cz, dx, dy, dz
-      );
-      for (let i = 0; i < 6; i++) {
-        norm.push(nx, ny, nz);
-        col.push(r, g, b);
-      }
-      uv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
-    };
-
+    const CHUNK_DIV = 4;
+    const chunkTiles = Math.ceil(size / CHUNK_DIV);
     const baseFloor = -1.5;
 
-    for (let z = 0; z < size; z++) {
-      for (let x = 0; x < size; x++) {
-        const t = map.tiles[z * size + x];
-        const wx0 = x - half;
-        const wx1 = wx0 + 1;
-        const wz0 = z - half;
-        const wz1 = wz0 + 1;
-        const topY = t.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, t.height - 0.2) : t.height;
+    for (let ccz = 0; ccz < CHUNK_DIV; ccz++) {
+      for (let ccx = 0; ccx < CHUNK_DIV; ccx++) {
+        const xStart = ccx * chunkTiles;
+        const xEnd = Math.min(size, xStart + chunkTiles);
+        const zStart = ccz * chunkTiles;
+        const zEnd = Math.min(size, zStart + chunkTiles);
 
-        const checker = ((x + z) & 1) === 0 ? 1.0 : 0.91;
-        if (t.isRiver) {
-          _color.setHex(0x2d586b).multiplyScalar(checker);
-        } else if (t.surface === 'sand') {
-          _color.setHex(season === '冬' ? 0xb8ad92 : 0xdcc07c).multiplyScalar(checker);
-        } else {
-          _color.copy(palette[t.biome]).multiplyScalar(checker);
-        }
+        const pos: number[] = [];
+        const norm: number[] = [];
+        const col: number[] = [];
+        const uv: number[] = [];
 
-        pushQuad(
-          wx0, topY, wz1,
-          wx1, topY, wz1,
-          wx1, topY, wz0,
-          wx0, topY, wz0,
-          0, 1, 0,
-          _color.r, _color.g, _color.b
-        );
+        const wPos: number[] = [];
+        const wNorm: number[] = [];
+        const wUv: number[] = [];
 
-        // 河川・水域の透過水面（浅瀬廃止：すべての河川に水を張る）
-        if (t.isRiver) {
-          const wy = topY + 0.14;
-          wPos.push(
-            wx0, wy, wz1, wx1, wy, wz1, wx1, wy, wz0,
-            wx0, wy, wz1, wx1, wy, wz0, wx0, wy, wz0
+        const pushQuad = (
+          ax: number, ay: number, az: number,
+          bx: number, by: number, bz: number,
+          cx: number, cy: number, cz: number,
+          dx: number, dy: number, dz: number,
+          nx: number, ny: number, nz: number,
+          r: number, g: number, b: number
+        ) => {
+          pos.push(
+            ax, ay, az, bx, by, bz, cx, cy, cz,
+            ax, ay, az, cx, cy, cz, dx, dy, dz
           );
-          for (let i = 0; i < 6; i++) wNorm.push(0, 1, 0);
-          wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
-        } else if (t.biome === 'water') {
-          const wy = GAME_CONFIG.map.seaLevel - 0.04;
-          wPos.push(
-            wx0, wy, wz1, wx1, wy, wz1, wx1, wy, wz0,
-            wx0, wy, wz1, wx1, wy, wz0, wx0, wy, wz0
-          );
-          for (let i = 0; i < 6; i++) wNorm.push(0, 1, 0);
-          wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
-        }
-
-        const sideHex = t.surface === 'sand' ? 0x9a7e48 : GAME_CONFIG.biomes[t.biome].sideHex;
-        _sideColor.setHex(sideHex);
+          for (let i = 0; i < 6; i++) {
+            norm.push(nx, ny, nz);
+            col.push(r, g, b);
+          }
+          uv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+        };
 
         const getNeighborTop = (nx: number, nz: number): number => {
           if (nx < 0 || nz < 0 || nx >= size || nz >= size) return baseFloor;
@@ -861,55 +860,117 @@ export function createTerrainVisuals(
           return nt.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, nt.height - 0.2) : nt.height;
         };
 
-        const nhS = getNeighborTop(x, z + 1);
-        if (topY > nhS) {
-          pushQuad(
-            wx0, nhS, wz1, wx1, nhS, wz1, wx1, topY, wz1, wx0, topY, wz1,
-            0, 0, 1,
-            _sideColor.r * 0.92, _sideColor.g * 0.92, _sideColor.b * 0.92
-          );
+        for (let z = zStart; z < zEnd; z++) {
+          for (let x = xStart; x < xEnd; x++) {
+            const t = map.tiles[z * size + x];
+            const wx0 = x - half;
+            const wx1 = wx0 + 1;
+            const wz0 = z - half;
+            const wz1 = wz0 + 1;
+            const topY = t.isRiver ? Math.max(GAME_CONFIG.map.seaLevel - 0.18, t.height - 0.2) : t.height;
+
+            const checker = ((x + z) & 1) === 0 ? 1.0 : 0.91;
+            if (t.isRiver) {
+              _color.setHex(0x2d586b).multiplyScalar(checker);
+            } else if (t.surface === 'sand') {
+              _color.setHex(season === '冬' ? 0xb8ad92 : 0xdcc07c).multiplyScalar(checker);
+            } else {
+              _color.copy(palette[t.biome]).multiplyScalar(checker);
+            }
+
+            pushQuad(
+              wx0, topY, wz1,
+              wx1, topY, wz1,
+              wx1, topY, wz0,
+              wx0, topY, wz0,
+              0, 1, 0,
+              _color.r, _color.g, _color.b
+            );
+
+            if (t.isRiver) {
+              const wy = topY + 0.14;
+              wPos.push(
+                wx0, wy, wz1, wx1, wy, wz1, wx1, wy, wz0,
+                wx0, wy, wz1, wx1, wy, wz0, wx0, wy, wz0
+              );
+              for (let i = 0; i < 6; i++) wNorm.push(0, 1, 0);
+              wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+            } else if (t.biome === 'water') {
+              const wy = GAME_CONFIG.map.seaLevel - 0.04;
+              wPos.push(
+                wx0, wy, wz1, wx1, wy, wz1, wx1, wy, wz0,
+                wx0, wy, wz1, wx1, wy, wz0, wx0, wy, wz0
+              );
+              for (let i = 0; i < 6; i++) wNorm.push(0, 1, 0);
+              wUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+            }
+
+            const sideHex = t.surface === 'sand' ? 0x9a7e48 : GAME_CONFIG.biomes[t.biome].sideHex;
+            _sideColor.setHex(sideHex);
+
+            const nhS = getNeighborTop(x, z + 1);
+            if (topY > nhS) {
+              pushQuad(
+                wx0, nhS, wz1, wx1, nhS, wz1, wx1, topY, wz1, wx0, topY, wz1,
+                0, 0, 1,
+                _sideColor.r * 0.92, _sideColor.g * 0.92, _sideColor.b * 0.92
+              );
+            }
+            const nhN = getNeighborTop(x, z - 1);
+            if (topY > nhN) {
+              pushQuad(
+                wx1, nhN, wz0, wx0, nhN, wz0, wx0, topY, wz0, wx1, topY, wz0,
+                0, 0, -1,
+                _sideColor.r * 0.68, _sideColor.g * 0.68, _sideColor.b * 0.68
+              );
+            }
+            const nhE = getNeighborTop(x + 1, z);
+            if (topY > nhE) {
+              pushQuad(
+                wx1, nhE, wz1, wx1, nhE, wz0, wx1, topY, wz0, wx1, topY, wz1,
+                1, 0, 0,
+                _sideColor.r * 0.80, _sideColor.g * 0.80, _sideColor.b * 0.80
+              );
+            }
+            const nhW = getNeighborTop(x - 1, z);
+            if (topY > nhW) {
+              pushQuad(
+                wx0, nhW, wz0, wx0, nhW, wz1, wx0, topY, wz1, wx0, topY, wz0,
+                -1, 0, 0,
+                _sideColor.r * 0.62, _sideColor.g * 0.62, _sideColor.b * 0.62
+              );
+            }
+          }
         }
-        const nhN = getNeighborTop(x, z - 1);
-        if (topY > nhN) {
-          pushQuad(
-            wx1, nhN, wz0, wx0, nhN, wz0, wx0, topY, wz0, wx1, topY, wz0,
-            0, 0, -1,
-            _sideColor.r * 0.68, _sideColor.g * 0.68, _sideColor.b * 0.68
-          );
+
+        if (pos.length > 0) {
+          const cGeo = new THREE.BufferGeometry();
+          cGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+          cGeo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+          cGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+          cGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+          cGeo.computeBoundingSphere();
+          const cMesh = new THREE.Mesh(cGeo, terrainMat);
+          cMesh.receiveShadow = true;
+          cMesh.castShadow = true;
+          cMesh.frustumCulled = true;
+          terrainChunkGroup.add(cMesh);
         }
-        const nhE = getNeighborTop(x + 1, z);
-        if (topY > nhE) {
-          pushQuad(
-            wx1, nhE, wz1, wx1, nhE, wz0, wx1, topY, wz0, wx1, topY, wz1,
-            1, 0, 0,
-            _sideColor.r * 0.80, _sideColor.g * 0.80, _sideColor.b * 0.80
-          );
-        }
-        const nhW = getNeighborTop(x - 1, z);
-        if (topY > nhW) {
-          pushQuad(
-            wx0, nhW, wz0, wx0, nhW, wz1, wx0, topY, wz1, wx0, topY, wz0,
-            -1, 0, 0,
-            _sideColor.r * 0.62, _sideColor.g * 0.62, _sideColor.b * 0.62
-          );
+
+        if (wPos.length > 0) {
+          const cwGeo = new THREE.BufferGeometry();
+          cwGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+          cwGeo.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
+          cwGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
+          cwGeo.computeBoundingSphere();
+          const cwMesh = new THREE.Mesh(cwGeo, waterMat);
+          cwMesh.receiveShadow = true;
+          cwMesh.renderOrder = 1;
+          cwMesh.frustumCulled = true;
+          waterChunkGroup.add(cwMesh);
         }
       }
     }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    terrainMesh.geometry.dispose();
-    terrainMesh.geometry = geo;
-
-    const wGeo = new THREE.BufferGeometry();
-    wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
-    wGeo.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
-    wGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
-    waterMesh.geometry.dispose();
-    waterMesh.geometry = wGeo;
 
     // グリッド線（水域・橋建設時にも見えるよう全マス描画）
     const gPos: number[] = [];
@@ -1288,6 +1349,21 @@ export function createTerrainVisuals(
     treeGroup.visible = visible;
   };
 
+  const removeDecorAtTile = (tx: number, tz: number): boolean => {
+    let changed = false;
+    for (const d of decorItems) {
+      if (!d.removed && d.tx === tx && d.tz === tz) {
+        d.removed = true;
+        d.removedAtHours = null;
+        d.removedByLumberId = null;
+        d.regrowAtHours = null;
+        changed = true;
+      }
+    }
+    if (changed) rebuildDecor(lastSeason);
+    return changed;
+  };
+
   const setAtmosphereTint = (skyColor: THREE.Color, weight: number) => {
     terrainMat.emissive.copy(skyColor);
     terrainMat.emissiveIntensity = weight * 0.28;
@@ -1312,7 +1388,7 @@ export function createTerrainVisuals(
 
   const animateWater = (timeSec: number) => {
     // 仕様書11：タイトル画面等で生きている水面に見えるよう微細な波の揺らぎを加える
-    waterMesh.position.y = Math.sin(timeSec * 1.15) * 0.025;
+    waterChunkGroup.position.y = Math.sin(timeSec * 1.15) * 0.025;
     horizonWater.position.y = GAME_CONFIG.map.seaLevel - 0.12 + Math.sin(timeSec * 0.9 + 0.7) * 0.02;
     waterMat.opacity = 0.76 + Math.sin(timeSec * 1.4) * 0.04;
   };
@@ -1328,6 +1404,8 @@ export function createTerrainVisuals(
     borderGroup,
     gridLines,
     rebuildTerrain,
+    terrainChunkGroup,
+    waterChunkGroup,
     rebuildRoads,
     rebuildBorders,
     clearDecorInRect,
@@ -1346,9 +1424,16 @@ export function createTerrainVisuals(
     restoreDecorState,
     setGridVisible,
     setTreesVisible,
+    removeDecorAtTile,
     animateWater,
     setAtmosphereTint,
     dispose: () => {
+      terrainChunkGroup.children.forEach((c) => {
+        (c as THREE.Mesh).geometry.dispose();
+      });
+      waterChunkGroup.children.forEach((c) => {
+        (c as THREE.Mesh).geometry.dispose();
+      });
       terrainMesh.geometry.dispose();
       terrainMat.dispose();
       roadMesh.geometry.dispose();

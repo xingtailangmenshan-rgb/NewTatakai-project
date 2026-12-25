@@ -26,6 +26,8 @@ export interface FindPathOptions {
   /** 一部のみ通行可能な建物タイルなどで、タイル中心ではなく実際の通行可能サブセル座標を返す */
   getNodeWorldPos?: (tx: number, tz: number) => { wx: number; wz: number } | null;
   maxExpanded?: number;
+  maxRange?: number;
+  fallbackToClosest?: boolean;
 }
 
 export interface PathResult {
@@ -213,7 +215,36 @@ const DIRS = [
   [-1, -1, 1.4142],
 ] as const;
 
+let globalPathfindingTimeMs = 0;
+let globalPathfindingCount = 0;
+export function consumePathfindingTime(): number {
+  const t = globalPathfindingTimeMs;
+  globalPathfindingTimeMs = 0;
+  return t;
+}
+export function consumePathfindingStats(): { ms: number; count: number } {
+  const out = { ms: globalPathfindingTimeMs, count: globalPathfindingCount };
+  globalPathfindingTimeMs = 0;
+  globalPathfindingCount = 0;
+  return out;
+}
+
 export function findPathWorld(
+  map: MapData,
+  startWx: number,
+  startWz: number,
+  goalWx: number,
+  goalWz: number,
+  options: FindPathOptions = {}
+): PathResult {
+  const t0 = performance.now();
+  globalPathfindingCount++;
+  const res = findPathWorldInternal(map, startWx, startWz, goalWx, goalWz, options);
+  globalPathfindingTimeMs += performance.now() - t0;
+  return res;
+}
+
+function findPathWorldInternal(
   map: MapData,
   startWx: number,
   startWz: number,
@@ -281,6 +312,11 @@ export function findPathWorld(
 
   let expanded = 0;
   let found = false;
+  let bestNode = startIdx;
+  let bestDistSq =
+    (goalTile.x - startTile.x) * (goalTile.x - startTile.x) +
+    (goalTile.z - startTile.z) * (goalTile.z - startTile.z);
+  const maxRangeSq = options.maxRange ? options.maxRange * options.maxRange : Infinity;
 
   while (open.size > 0 && expanded < maxExpanded) {
     const cur = open.pop();
@@ -295,6 +331,11 @@ export function findPathWorld(
 
     const cx = cur % size;
     const cz = (cur / size) | 0;
+    const curDistSq = (goalTile.x - cx) * (goalTile.x - cx) + (goalTile.z - cz) * (goalTile.z - cz);
+    if (curDistSq < bestDistSq) {
+      bestDistSq = curDistSq;
+      bestNode = cur;
+    }
     const curTile = map.tiles[cur];
     const curG = _gScore[cur];
 
@@ -307,6 +348,11 @@ export function findPathWorld(
       if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
       const nIdx = nz * size + nx;
       if (_closed[nIdx] === stamp) continue;
+      if (maxRangeSq < Infinity) {
+        const sdx = nx - startTile.x;
+        const sdz = nz - startTile.z;
+        if (sdx * sdx + sdz * sdz > maxRangeSq) continue;
+      }
       const nt = map.tiles[nIdx];
       if (
         !isTilePassable(
@@ -374,6 +420,28 @@ export function findPathWorld(
   }
 
   if (!found) {
+    if (options.fallbackToClosest && bestNode !== startIdx) {
+      const revFallback: PathNode[] = [];
+      let fp = bestNode;
+      while (fp !== -1 && fp !== startIdx) {
+        const px = fp % size;
+        const pz = (fp / size) | 0;
+        const overridePos = options.getNodeWorldPos ? options.getNodeWorldPos(px, pz) : null;
+        revFallback.push({
+          tx: px,
+          tz: pz,
+          wx: overridePos ? overridePos.wx : px - half + 0.5,
+          wz: overridePos ? overridePos.wz : pz - half + 0.5,
+        });
+        fp = _parent[fp];
+      }
+      revFallback.reverse();
+      return {
+        reachable: true,
+        path: revFallback,
+        reason: '最寄りの到達可能地点へ代替しました。',
+      };
+    }
     return {
       reachable: false,
       path: [],

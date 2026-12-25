@@ -12,10 +12,10 @@ import {
   RotateCcw,
   Save,
   Settings,
+  Wrench,
   X,
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
-import type { ResourceDisplayMode } from '../game/config';
 import type { SavedGameData } from '../game/saveDb';
 import type { AiCallHistoryEntry, EnemyActionLogEntry, LastAiCallStatus } from '../game/types';
 import { AiHistoryModal } from './AiHistoryModal';
@@ -54,8 +54,14 @@ interface TopUtilityControlsProps {
   aiCallInFlight?: boolean;
   nationColorMap?: Record<number, string>;
   onOverlayOpenChange?: (open: boolean) => void;
-  resourceDisplayMode?: ResourceDisplayMode;
-  onSetResourceDisplayMode?: (mode: ResourceDisplayMode) => void;
+  showPerfOverlay?: boolean;
+  onSetShowPerfOverlay?: (val: boolean) => void;
+  autosaveIntervalHours?: number;
+  onSetAutosaveIntervalHours?: (hours: number) => void;
+  cheatActive?: boolean;
+  onOpenCheatModal?: () => void;
+  onDisableCheat?: () => void;
+  onResetAllCheats?: () => void;
 }
 
 const SPEED_OPTIONS = [
@@ -64,10 +70,11 @@ const SPEED_OPTIONS = [
   { seconds: 60, label: 'ゆっくり（60秒 / 時）' },
 ];
 
-const RESOURCE_DISPLAY_OPTIONS: Array<{ mode: ResourceDisplayMode; label: string }> = [
-  { mode: 'prevDay', label: '前日の収支' },
-  { mode: 'avg3', label: '3日間の平均（初期設定）' },
-  { mode: 'avg7', label: '7日間の平均' },
+const AUTOSAVE_OPTIONS: Array<{ hours: number; label: string }> = [
+  { hours: 12, label: '12時間ごと' },
+  { hours: 24, label: '1日ごと（初期設定）' },
+  { hours: 48, label: '2日ごと' },
+  { hours: 72, label: '3日ごと' },
 ];
 
 export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
@@ -91,8 +98,14 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
   aiCallInFlight = false,
   nationColorMap = {},
   onOverlayOpenChange,
-  resourceDisplayMode = 'avg3',
-  onSetResourceDisplayMode,
+  showPerfOverlay = false,
+  onSetShowPerfOverlay,
+  autosaveIntervalHours = 24,
+  onSetAutosaveIntervalHours,
+  cheatActive = false,
+  onOpenCheatModal,
+  onDisableCheat,
+  onResetAllCheats,
 }) => {
   const [openModal, setOpenModal] = useState<UtilityModalKind>(null);
   const [copiedSeed, setCopiedSeed] = useState(false);
@@ -323,34 +336,108 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                   </div>
                 </div>
 
-                {onSetResourceDisplayMode && (
+                {onSetAutosaveIntervalHours && (
                   <div className="border border-[#353027] bg-[#24211c] p-3">
-                    <div className="text-xs font-bold text-[#f7f1e3]">資源収支の優先表示</div>
+                    <div className="text-xs font-bold text-[#f7f1e3]">オートセーブ間隔</div>
                     <div className="mt-0.5 text-[11px] text-[#a79e8d]">
-                      上部UIに表示する収支指標（経過日数が足りない場合は前日収支を表示）
+                      ゲーム内時間で自動保存する間隔（専用枠に保存）
                     </div>
-                    <div className="mt-2.5 flex flex-col gap-1.5">
-                      {RESOURCE_DISPLAY_OPTIONS.map((opt) => {
-                        const active = resourceDisplayMode === opt.mode;
+                    <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                      {AUTOSAVE_OPTIONS.map((opt) => {
+                        const active = autosaveIntervalHours === opt.hours;
                         return (
                           <button
-                            key={opt.mode}
+                            key={opt.hours}
                             type="button"
                             onClick={() => {
-                              gameAudio.play('ui_confirm', `TopUtilityModals(収支表示:${opt.mode})`);
-                              onSetResourceDisplayMode(opt.mode);
+                              gameAudio.play('ui_confirm', `TopUtilityModals(オートセーブ:${opt.hours}h)`);
+                              onSetAutosaveIntervalHours(opt.hours);
                             }}
-                            className={`flex h-9 w-full cursor-pointer items-center justify-between border px-3 text-xs font-bold transition-colors ${
+                            className={`flex h-9 w-full cursor-pointer items-center justify-center border px-2 text-xs font-bold transition-colors ${
                               active
                                 ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
                                 : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
                             }`}
                           >
-                            <span>{opt.label}</span>
-                            {active && <span className="text-[11px] text-[#f5cb5c]">適用中</span>}
+                            {opt.label}
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {cheatActive && (
+                  <div className="border border-emerald-600/45 bg-emerald-950/35 p-3">
+                    <div className="text-xs font-bold text-emerald-200">製作者チート設定</div>
+                    <div className="mt-0.5 text-[11px] text-emerald-300/75">
+                      停止すると表示・メニュー項目を隠します（変更済みの値は維持）
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {onDisableCheat && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            gameAudio.play('ui_cancel', 'TopUtilityModals(チート仕様を停止)');
+                            onDisableCheat();
+                            setOpenModal(null);
+                          }}
+                          className="h-9 flex-1 cursor-pointer border border-emerald-500/60 bg-[#182921] px-2 text-xs font-bold text-emerald-100 hover:bg-emerald-900/60"
+                        >
+                          チート仕様を停止
+                        </button>
+                      )}
+                      {onResetAllCheats && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            gameAudio.play('ui_cancel', 'TopUtilityModals(チート初期値戻し)');
+                            onResetAllCheats();
+                          }}
+                          className="h-9 flex-1 cursor-pointer border border-amber-500/60 bg-[#2b2316] px-2 text-xs font-bold text-amber-100 hover:bg-amber-900/60"
+                        >
+                          すべて初期値に戻す
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {onSetShowPerfOverlay && (
+                  <div className="border border-[#353027] bg-[#24211c] p-3">
+                    <div className="text-xs font-bold text-[#f7f1e3]">パフォーマンス表示</div>
+                    <div className="mt-0.5 text-[11px] text-[#a79e8d]">
+                      画面上にFPS・描画回数・処理時間を常時表示するか設定します
+                    </div>
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          gameAudio.play('ui_confirm', 'TopUtilityModals(パフォーマンス表示:on)');
+                          onSetShowPerfOverlay(true);
+                        }}
+                        className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors ${
+                          showPerfOverlay
+                            ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                            : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                        }`}
+                      >
+                        表示する
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          gameAudio.play('ui_confirm', 'TopUtilityModals(パフォーマンス表示:off)');
+                          onSetShowPerfOverlay(false);
+                        }}
+                        className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors ${
+                          !showPerfOverlay
+                            ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                            : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                        }`}
+                      >
+                        非表示
+                      </button>
                     </div>
                   </div>
                 )}
@@ -418,6 +505,21 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                   >
                     <FolderOpen className="h-4 w-4 text-[#d4af6a]" />
                     <span>ロード</span>
+                  </button>
+                )}
+
+                {isPlaying && cheatActive && onOpenCheatModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      gameAudio.play('ui_confirm', 'TopUtilityModals(チート)');
+                      setOpenModal(null);
+                      onOpenCheatModal();
+                    }}
+                    className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 border border-emerald-500/70 bg-emerald-900/80 text-xs font-bold text-emerald-100 hover:bg-emerald-800"
+                  >
+                    <Wrench className="h-4 w-4 text-emerald-300" />
+                    <span>チート</span>
                   </button>
                 )}
 

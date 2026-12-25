@@ -29,7 +29,6 @@ import {
   type CitizenStatus,
   type FormationType,
   type MarchStyle,
-  type ResourceDisplayMode,
   type ResourceKey,
   type WeaponType,
 } from '../game/config';
@@ -56,16 +55,20 @@ import {
   StoneIcon,
   WoodIcon,
 } from './Icons';
+import { CheatModal } from './CheatModal';
+import { MuromachiClock } from './MuromachiClock';
 import { SaveLoadModal } from './SaveLoadModal';
 import { TopUtilityControls } from './TopUtilityModals';
 import { OpeningGuide, type GuideUiHighlight } from './OpeningGuide';
+import type { GameEngine } from '../game/engine';
 
 type DockTab = 'build' | 'jobs' | 'military' | 'research' | 'report' | null;
 
 interface GameHUDProps {
   snap: GameSnapshot;
-  resourceDisplayMode: ResourceDisplayMode;
-  onSetResourceDisplayMode: (mode: ResourceDisplayMode) => void;
+  engineRef: React.RefObject<GameEngine | null>;
+  autosaveIntervalHours: number;
+  onSetAutosaveIntervalHours: (hours: number) => void;
   onSetSpeed: (idx: number) => void;
   onTogglePause: () => void;
   onSelectBuild: (type: BuildingType | null) => void;
@@ -132,6 +135,8 @@ interface GameHUDProps {
   onExportSave: () => SavedGameData | null;
   onImportSave: (data: SavedGameData) => void;
   onDismissOpeningGuide: () => void;
+  showPerfOverlay?: boolean;
+  onSetShowPerfOverlay?: (val: boolean) => void;
 }
 
 function formatBuildTime(hours: number): string {
@@ -159,60 +164,6 @@ function formatNet(n: number): string {
   if (n > 0) return `+${n}`;
   if (n < 0) return `${n}`;
   return '±0';
-}
-
-const RESOURCE_DISPLAY_MODE_LABELS: Record<ResourceDisplayMode, string> = {
-  prevDay: '前日の収支',
-  avg3: '3日間の平均',
-  avg7: '7日間の平均',
-};
-
-function computeResourceNetStats(
-  history: Array<{ gold: number; food: number; wood: number; stone: number }>,
-  elapsedDays: number,
-  key: ResourceKey,
-  mode: ResourceDisplayMode
-): {
-  prevDay: number | null;
-  avg3: number | null;
-  avg7: number | null;
-  displayValue: number | null;
-  displayTag: string;
-} {
-  const prevDay =
-    elapsedDays >= 1 && history.length >= 1 ? history[history.length - 1][key] : null;
-  const avg3 =
-    elapsedDays >= 3 && history.length >= 3
-      ? Math.round(
-          (history[history.length - 1][key] +
-            history[history.length - 2][key] +
-            history[history.length - 3][key]) /
-            3
-        )
-      : null;
-  const avg7 =
-    elapsedDays >= 7 && history.length >= 7
-      ? Math.round(history.slice(-7).reduce((sum, entry) => sum + entry[key], 0) / 7)
-      : null;
-
-  if (mode === 'avg7') {
-    if (avg7 !== null) {
-      return { prevDay, avg3, avg7, displayValue: avg7, displayTag: '7日平均' };
-    }
-    if (prevDay !== null) {
-      return { prevDay, avg3, avg7, displayValue: prevDay, displayTag: '前日' };
-    }
-  } else if (mode === 'avg3') {
-    if (avg3 !== null) {
-      return { prevDay, avg3, avg7, displayValue: avg3, displayTag: '3日平均' };
-    }
-    if (prevDay !== null) {
-      return { prevDay, avg3, avg7, displayValue: prevDay, displayTag: '前日' };
-    }
-  } else if (prevDay !== null) {
-    return { prevDay, avg3, avg7, displayValue: prevDay, displayTag: '前日' };
-  }
-  return { prevDay, avg3, avg7, displayValue: null, displayTag: '計測中' };
 }
 
 const RESOURCE_META: Array<{ key: ResourceKey; label: string; Icon: React.FC<{ className?: string }> }> = [
@@ -637,8 +588,9 @@ function GameBgmPlayer({ snap }: { snap: GameSnapshot }) {
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   snap,
-  resourceDisplayMode,
-  onSetResourceDisplayMode,
+  engineRef,
+  autosaveIntervalHours,
+  onSetAutosaveIntervalHours,
   onSetSpeed,
   onTogglePause,
   onSelectBuild,
@@ -687,6 +639,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onExportSave,
   onImportSave,
   onDismissOpeningGuide,
+  showPerfOverlay = false,
+  onSetShowPerfOverlay,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
   const [buildCategory, setBuildCategory] = useState<BuildingCategory>('civil');
@@ -697,14 +651,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [guidePausesTime, setGuidePausesTime] = useState(false);
   const [guideHighlight, setGuideHighlight] = useState<GuideUiHighlight | null>(null);
   const [topModalPaused, setTopModalPaused] = useState(false);
+  const [cheatModalOpen, setCheatModalOpen] = useState(false);
   const [activeTopPopover, setActiveTopPopover] = useState<{
     kind: ResourceKey | 'pop' | 'soldiers';
     left: number;
   } | null>(null);
 
   useEffect(() => {
-    onSetOverlayPaused(defeatLoadOpen || guidePausesTime || topModalPaused);
-  }, [defeatLoadOpen, guidePausesTime, topModalPaused, onSetOverlayPaused]);
+    onSetOverlayPaused(defeatLoadOpen || guidePausesTime || topModalPaused || cheatModalOpen);
+  }, [defeatLoadOpen, guidePausesTime, topModalPaused, cheatModalOpen, onSetOverlayPaused]);
 
   // 仕様書9：部隊編成・外交フォーム状態
   const [newSquadSize, setNewSquadSize] = useState(3);
@@ -814,10 +769,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
 
   const activePlacement = snap.lockedPlacement ?? snap.hoverPlacement;
-  const speedText = snap.isPaused ? '停止' : `${snap.speedMultiplier}×`;
-  const dayRatio = (snap.hour + snap.minute / 60) / 24;
-  const clockDeg = dayRatio * 360;
-
   const isRoadMode = snap.activeBuildType === 'road' || snap.activeBuildType === 'bridge';
   const activeBuildCfg = snap.activeBuildType ? GAME_CONFIG.buildings[snap.activeBuildType] : null;
   const canConfirmPlacement = isRoadMode
@@ -840,76 +791,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span className="whitespace-nowrap text-xs font-bold tracking-wide text-[#f7f1e3] tabular-nums">
               {snap.year}年 {snap.month}月 {snap.day}日
             </span>
-            <span className="text-[11px] font-medium text-[#d4af6a]">{snap.season}</span>
-          </div>
-
-          <div className="h-7 w-px shrink-0 bg-[#3a342b]" />
-
-          <div data-guide-id="guide-clock" className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={onTogglePause}
-              title="スペースキーで停止・再開"
-              className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#594f40] bg-[#131210] hover:border-[#d4af6a]"
-            >
-              <svg viewBox="0 0 40 40" className="absolute inset-0 h-full w-full">
-                <circle cx="20" cy="20" r="17" fill="none" stroke="#363129" strokeWidth="2.5" />
-                <circle
-                  cx="20"
-                  cy="20"
-                  r="17"
-                  fill="none"
-                  stroke={snap.isPaused ? '#9a8f7e' : '#eab308'}
-                  strokeWidth="2.5"
-                  strokeDasharray={`${Math.max(2, dayRatio * 106.8)} 106.8`}
-                  transform="rotate(-90 20 20)"
-                />
-                <line
-                  x1="20"
-                  y1="20"
-                  x2={20 + Math.sin((clockDeg * Math.PI) / 180) * 14}
-                  y2={20 - Math.cos((clockDeg * Math.PI) / 180) * 14}
-                  stroke="#f5cb5c"
-                  strokeWidth="1.5"
-                  strokeOpacity="0.6"
-                />
-              </svg>
-              <span className="relative z-10 text-[10px] font-bold text-[#fffaf0] tabular-nums">
-                {speedText}
-              </span>
-            </button>
-
-            <div className="flex flex-col leading-tight">
-              <span className="text-xs font-bold text-[#f7f1e3] tabular-nums">
-                {formatClock(snap.hour, snap.minute)}
-              </span>
-              <div className="mt-0.5 flex items-center gap-0.5">
-                {GAME_CONFIG.time.speeds.map((sp, idx) => {
-                  const active = snap.speedIndex === idx;
-                  return (
-                    <button
-                      key={sp}
-                      type="button"
-                      onClick={() => onSetSpeed(idx)}
-                      disabled={idx > 0 && !snap.hasCapital}
-                      className={`h-5 min-w-[22px] cursor-pointer px-1 text-[10px] font-bold tabular-nums transition-colors ${
-                        active
-                          ? 'bg-[#b83324] text-[#fffaf0]'
-                          : 'bg-[#2a2722] text-[#b9b09f] hover:bg-[#3a352e] hover:text-white'
-                      } disabled:cursor-not-allowed disabled:opacity-35`}
-                      title={idx === 0 ? '停止 (Space)' : `${sp}倍 (${idx})`}
-                    >
-                      {idx === 0 ? (
-                        <Pause className="mx-auto h-2.5 w-2.5" />
-                      ) : sp === 1 ? (
-                        <Play className="mx-auto h-2.5 w-2.5" />
-                      ) : (
-                        `${sp}`
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-[#d4af6a]">{snap.season}</span>
+              {snap.cheatActive && (
+                <span className="rounded border border-emerald-400/70 bg-emerald-950/90 px-1 py-0 text-[9px] font-bold leading-tight text-emerald-200">
+                  チート使用中
+                </span>
+              )}
             </div>
           </div>
 
@@ -919,13 +807,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {RESOURCE_META.map(({ key, label, Icon }) => {
               const cur = snap.resources[key];
               const max = snap.storage[key];
-              const stats = computeResourceNetStats(
-                snap.dailyResourceNetHistory,
-                snap.elapsedCompletedDays,
-                key,
-                resourceDisplayMode
-              );
-              const netVal = stats.displayValue;
+              const prospect = Math.round(snap.breakdown[key].netPerDay);
               const isOpen = activeTopPopover?.kind === key;
               return (
                 <button
@@ -948,7 +830,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       ? 'border-[#d4af6a] bg-[#2f291f]'
                       : 'border-transparent hover:border-[#4f4638] hover:bg-[#26231d]'
                   }`}
-                  title={`${label}（タップで前日・3日平均・7日平均の収支を表示）`}
+                  title={`${label}（タップで見込みの内訳と3日分の実績を表示）`}
                 >
                   <Icon className="h-5 w-5 shrink-0" />
                   <div className="flex flex-col leading-none">
@@ -956,17 +838,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       {cur}/{max}
                     </span>
                     <span
-                      className={`mt-0.5 whitespace-nowrap text-[10px] font-medium tabular-nums ${
-                        netVal === null
-                          ? 'text-[#8e8677]'
-                          : netVal > 0
-                            ? 'text-[#7fd17c]'
-                            : netVal < 0
-                              ? 'text-[#f07c70]'
-                              : 'text-[#9e9585]'
+                      className={`mt-0.5 whitespace-nowrap text-[10px] font-bold tabular-nums ${
+                        prospect > 0
+                          ? 'text-[#7fd17c]'
+                          : prospect < 0
+                            ? 'text-[#f07c70]'
+                            : 'text-[#9e9585]'
                       }`}
                     >
-                      {netVal === null ? '計測中' : `${stats.displayTag} ${formatNet(netVal)}`}
+                      {formatNet(prospect)}
                     </span>
                   </div>
                 </button>
@@ -1069,10 +949,79 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           aiCallInFlight={snap.aiCallInFlight}
           nationColorMap={Object.fromEntries(snap.nationReports.map((nr) => [nr.id, nr.borderColor]))}
           onOverlayOpenChange={setTopModalPaused}
-          resourceDisplayMode={resourceDisplayMode}
-          onSetResourceDisplayMode={onSetResourceDisplayMode}
+          showPerfOverlay={showPerfOverlay}
+          onSetShowPerfOverlay={onSetShowPerfOverlay}
+          autosaveIntervalHours={autosaveIntervalHours}
+          onSetAutosaveIntervalHours={onSetAutosaveIntervalHours}
+          cheatActive={snap.cheatActive}
+          onOpenCheatModal={() => setCheatModalOpen(true)}
+          onDisableCheat={() => engineRef.current?.setCheatActive(false)}
+          onResetAllCheats={() => engineRef.current?.resetAllCheats()}
         />
       </header>
+
+      {/* === 画面左側：室町時代の12色時計盤 & 回転方位盤 === */}
+      <div data-guide-id="guide-clock" className="fixed left-3 top-14 z-20">
+        <MuromachiClock
+          hour={snap.hour}
+          minute={snap.minute}
+          speedIndex={snap.speedIndex}
+          isPaused={snap.isPaused}
+          azimuth={snap.cameraAzimuth ?? 0}
+          era="muromachi"
+          onTogglePause={onTogglePause}
+          onSelectSpeed={onSetSpeed}
+        />
+      </div>
+
+      {/* === 自動保存中バッジ（操作を遮らない） === */}
+      {snap.autosaving && (
+        <div className="pointer-events-none fixed right-3 top-14 z-30 rounded border border-emerald-400/50 bg-[#14201b]/90 px-2.5 py-1 text-[11px] font-bold text-emerald-200 shadow-md">
+          自動保存中…
+        </div>
+      )}
+
+      {/* === チート配置／削除ツール実行中バナー === */}
+      {snap.cheatActive && snap.cheatTool !== 'none' && (
+        <div className="pointer-events-auto fixed left-1/2 top-14 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-950/95 px-3 py-1.5 text-xs font-bold text-emerald-100 shadow-lg">
+          <span>
+            {snap.cheatTool === 'spawn_citizen'
+              ? '市民配置ツール（地面をタップ）'
+              : snap.cheatTool === 'spawn_soldier'
+                ? '兵士配置ツール（地面をタップ）'
+                : '削除ツール（対象をタップ）'}
+          </span>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.setCheatTool('none')}
+            className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] hover:bg-emerald-600"
+          >
+            終了
+          </button>
+        </div>
+      )}
+
+      {/* パフォーマンス指標オーバーレイ（仕様書15 拡張版） */}
+      {showPerfOverlay && snap.perf && (
+        <div className="pointer-events-none fixed bottom-16 left-4 z-40 border border-[#594f40]/80 bg-[#1c1a17]/92 px-3 py-2 text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.6)]">
+          <div className="mb-1 border-b border-[#3b352c] pb-1 text-[10px] font-bold tracking-wider text-[#d4af6a]">
+            パフォーマンス指標
+          </div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 tabular-nums">
+            <div>FPS: <span className="font-bold text-[#eab308]">{snap.perf.fps}</span></div>
+            <div>描画回数: <span className="font-bold text-[#eab308]">{snap.perf.drawCalls}</span></div>
+            <div>総人数: <span className="font-bold text-[#eab308]">{snap.perf.citizenCount}名</span></div>
+            <div>兵士数: <span className="font-bold text-[#eab308]">{snap.perf.soldierCount ?? 0}名</span></div>
+            <div>探索回数: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingCount ?? 0}</span></div>
+            <div>描画: <span className="font-bold text-[#eab308]">{snap.perf.renderMs}ms</span></div>
+            <div>経路探索: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingMs}ms</span></div>
+            <div>索敵: <span className="font-bold text-[#eab308]">{snap.perf.enemySearchMs ?? 0}ms</span></div>
+            <div>衝突回避: <span className="font-bold text-[#eab308]">{snap.perf.collisionMs ?? 0}ms</span></div>
+            <div>視界判定: <span className="font-bold text-[#eab308]">{snap.perf.visionMs}ms</span></div>
+            <div>演出FX: <span className="font-bold text-[#eab308]">{snap.perf.fxMs ?? 0}ms</span></div>
+          </div>
+        </div>
+      )}
 
       {/* === 上部UI拡張ポップオーバー（資源収支平均／人口職業内訳／兵士兵種内訳） === */}
       {activeTopPopover && (
@@ -1170,32 +1119,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             }
 
             const meta = RESOURCE_META.find((r) => r.key === activeTopPopover.kind)!;
-            const stats = computeResourceNetStats(
-              snap.dailyResourceNetHistory,
-              snap.elapsedCompletedDays,
-              meta.key,
-              resourceDisplayMode
-            );
+            const bd = snap.breakdown[meta.key];
             const ResIcon = meta.Icon;
-            const renderVal = (val: number | null) =>
-              val === null ? (
-                <span className="text-[#8e8677]">データなし</span>
-              ) : (
-                <span
-                  className={`font-bold tabular-nums ${
-                    val > 0 ? 'text-[#7fd17c]' : val < 0 ? 'text-[#f07c70]' : 'text-[#e5dcc9]'
-                  }`}
-                >
-                  {formatNet(val)} / 日
-                </span>
-              );
+            const recentActuals = snap.dailyResourceNetHistory.slice(-3).reverse();
+            const renderSigned = (val: number) => (
+              <span
+                className={`font-bold tabular-nums ${
+                  val > 0 ? 'text-[#7fd17c]' : val < 0 ? 'text-[#f07c70]' : 'text-[#e5dcc9]'
+                }`}
+              >
+                {formatNet(Math.round(val))}
+              </span>
+            );
 
             return (
               <>
                 <div className="flex items-center justify-between border-b border-[#342f26] pb-1.5">
                   <div className="flex items-center gap-1.5 font-bold text-[#f5cb5c]">
                     <ResIcon className="h-4 w-4" />
-                    <span>{meta.label}の実績収支</span>
+                    <span>{meta.label}の見込みと実績</span>
                   </div>
                   <button
                     type="button"
@@ -1206,27 +1148,87 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="mt-2 flex flex-col gap-1.5 text-[11px]">
-                  <div className="flex items-center justify-between border border-[#332e25] bg-[#24211c] px-2.5 py-1">
-                    <span className="text-[#c9bfae]">前日の収支</span>
-                    {renderVal(stats.prevDay)}
-                  </div>
-                  <div className="flex items-center justify-between border border-[#332e25] bg-[#24211c] px-2.5 py-1">
-                    <span className="text-[#c9bfae]">3日間の収支平均</span>
-                    {renderVal(stats.avg3)}
-                  </div>
-                  <div className="flex items-center justify-between border border-[#332e25] bg-[#24211c] px-2.5 py-1">
-                    <span className="text-[#c9bfae]">7日間の収支平均</span>
-                    {renderVal(stats.avg7)}
-                  </div>
+
+                {bd.summary && (
+                  <p className="mt-2 text-[10px] leading-relaxed text-[#cfc7b8]">
+                    {bd.summary}
+                  </p>
+                )}
+
+                <div className="mt-2 flex items-center justify-between border border-[#4a402f] bg-[#29241b] px-2.5 py-1 text-[11px]">
+                  <span className="font-bold text-[#e5dcc9]">1日あたりの見込み</span>
+                  <span>{renderSigned(bd.netPerDay)} / 日</span>
                 </div>
-                <div className="mt-2 text-[10px] text-[#9e9585]">
-                  優先表示：{RESOURCE_DISPLAY_MODE_LABELS[resourceDisplayMode]}（設定で変更可）
+
+                {bd.sources.length > 0 && (
+                  <div className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-0.5 text-[10px]">
+                    {bd.sources.map((src, idx) => (
+                      <div key={idx} className="border border-[#332e25] bg-[#221f1a] px-2 py-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[#e5dcc9]">{src.label}</span>
+                          {renderSigned(src.amountPerDay)}
+                        </div>
+                        {src.detail && (
+                          <div className="mt-0.5 text-[9px] text-[#a09686]">{src.detail}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-2.5 border-t border-[#342f26] pt-2">
+                  <div className="mb-1 text-[10px] font-bold text-[#d4af6a]">実績（直近3日）</div>
+                  {recentActuals.length === 0 ? (
+                    <div className="text-[10px] text-[#8e8677]">まだ実績がありません</div>
+                  ) : (
+                    <div className="space-y-1 text-[11px]">
+                      {recentActuals.map((entry, idx) => {
+                        const dateLabel =
+                          entry.month && entry.day
+                            ? `${entry.month}月${entry.day}日`
+                            : `${idx + 1}日前`;
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between border border-[#332e25] bg-[#24211c] px-2.5 py-1"
+                          >
+                            <span className="text-[#c9bfae] tabular-nums">{dateLabel}</span>
+                            {renderSigned(entry[meta.key])}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </>
             );
           })()}
         </div>
+      )}
+
+      {/* === 製作者チートモーダル === */}
+      {snap.cheatActive && engineRef.current && (
+        <CheatModal
+          open={cheatModalOpen}
+          snap={snap}
+          showPerfOverlay={showPerfOverlay}
+          getCheatState={() => engineRef.current!.getCheatState()}
+          onUpdateValue={(k, v, s) => engineRef.current?.updateCheatValue(k, v, s)}
+          onResetValue={(k, s) => engineRef.current?.resetCheatValue(k, s)}
+          onResetAll={() => engineRef.current?.resetAllCheats()}
+          onUpdateFlag={(k, v) => engineRef.current?.updateCheatFlag(k, v)}
+          onSetTool={(t) => engineRef.current?.setCheatTool(t)}
+          onSetSpawnConfig={(nid, w) => engineRef.current?.setCheatSpawnConfig(nid, w)}
+          onSetResource={(k, a, s) => engineRef.current?.cheatSetResource(k, a, s)}
+          onDeclareWar={(a, b) => engineRef.current?.cheatDeclareWar(a, b)}
+          onMakePeace={(a, b) => engineRef.current?.cheatMakePeace(a, b)}
+          onStepTime={(h) => engineRef.current?.stepGameTime(h)}
+          onTogglePerf={(show) => onSetShowPerfOverlay?.(show)}
+          onExportJson={() => engineRef.current?.exportCheatJson() ?? ''}
+          onImportJson={(raw) => engineRef.current?.importCheatJson(raw) ?? false}
+          onDisableCheatUi={() => engineRef.current?.setCheatActive(false)}
+          onClose={() => setCheatModalOpen(false)}
+        />
       )}
 
       {/* === 右側パネル（人物ステータス または 建物情報） === */}

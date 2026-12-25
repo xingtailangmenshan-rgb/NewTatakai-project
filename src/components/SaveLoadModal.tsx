@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { FolderOpen, Save, Trash2, X } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import {
+  deleteAutoSave,
   deleteSaveSlot,
+  getAutoSaveSummary,
   listSaveSlotSummaries,
+  loadAutoSave,
   loadGameFromSlot,
   saveGameToSlot,
   type SaveSlotSummary,
@@ -37,6 +40,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
   onNotify,
 }) => {
   const [slots, setSlots] = useState<SaveSlotSummary[]>([]);
+  const [autoSlot, setAutoSlot] = useState<SaveSlotSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [busySlot, setBusySlot] = useState<number | null>(null);
   const [confirmOverwriteSlot, setConfirmOverwriteSlot] = useState<number | null>(null);
@@ -45,8 +49,9 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await listSaveSlotSummaries();
+      const [list, auto] = await Promise.all([listSaveSlotSummaries(), getAutoSaveSummary()]);
       setSlots(list);
+      setAutoSlot(auto);
     } finally {
       setLoading(false);
     }
@@ -112,7 +117,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     setBusySlot(slot.slotId);
     setFeedback(null);
     try {
-      const data = await loadGameFromSlot(slot.slotId);
+      const data = slot.isAuto ? await loadAutoSave() : await loadGameFromSlot(slot.slotId);
       if (!data) {
         gameAudio.play('ui_invalid', 'SaveLoadModal(データ未検出)');
         setFeedback({ text: 'セーブデータが見つかりませんでした。', isError: true });
@@ -128,15 +133,22 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
     }
   };
 
-  const handleDeleteClick = async (slotId: number) => {
+  const handleDeleteClick = async (slotId: number, isAuto = false) => {
     if (busySlot !== null) return;
     setBusySlot(slotId);
     setFeedback(null);
     try {
-      await deleteSaveSlot(slotId);
+      if (isAuto) {
+        await deleteAutoSave();
+      } else {
+        await deleteSaveSlot(slotId);
+      }
       await refresh();
-      gameAudio.play('sys_save_load', `SaveLoadModal(削除完了:枠${slotId})`);
-      setFeedback({ text: `スロット${slotId}を削除しました。`, isError: false });
+      gameAudio.play('sys_save_load', `SaveLoadModal(削除完了:${isAuto ? '自動' : `枠${slotId}`})`);
+      setFeedback({
+        text: isAuto ? 'オートセーブを削除しました。' : `スロット${slotId}を削除しました。`,
+        isError: false,
+      });
     } catch {
       gameAudio.play('ui_invalid', 'SaveLoadModal(削除失敗)');
       setFeedback({ text: '削除に失敗しました。', isError: true });
@@ -191,7 +203,51 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
           {loading ? (
             <div className="py-8 text-center text-xs text-[#b4aa98]">読み込み中…</div>
           ) : (
-            slots.map((slot) => {
+            <>
+              {mode === 'load' && autoSlot && !autoSlot.empty && (
+                <div className="border border-[#4f7a68] bg-[#1a2420] p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="bg-[#234d3d] px-1.5 py-0.5 text-[10px] font-bold text-[#9de6c4]">
+                          オートセーブ
+                        </span>
+                        <span className="truncate text-xs font-bold text-[#eefbf4] tabular-nums">
+                          {autoSlot.inGameDate}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-[#a5bfb3] tabular-nums">
+                        <span>保存：{formatRealTimestamp(autoSlot.savedAtMs)}</span>
+                        <span>人口：{autoSlot.population ?? 0}</span>
+                        <span>兵：{autoSlot.soldiers ?? 0}</span>
+                        <span className="truncate">シード：{autoSlot.seed}</span>
+                        {autoSlot.version && <span>Ver.{autoSlot.version}</span>}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteClick(autoSlot.slotId, true)}
+                        disabled={busySlot !== null}
+                        title="オートセーブを削除"
+                        aria-label="オートセーブを削除"
+                        className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a5248] bg-[#141c19] text-[#d68c84] hover:border-[#b84438] hover:text-[#ffd4cf] disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleLoadClick(autoSlot)}
+                        disabled={busySlot !== null}
+                        className="mc-btn mc-btn-primary h-8 cursor-pointer px-3 text-xs font-bold text-[#fffaf0] disabled:opacity-40"
+                      >
+                        読込
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {slots.map((slot) => {
               const isBusy = busySlot === slot.slotId;
               const isConfirming = confirmOverwriteSlot === slot.slotId;
               return (
@@ -285,7 +341,8 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
                   )}
                 </div>
               );
-            })
+            })}
+            </>
           )}
 
           <p className="mt-1 text-[10px] leading-relaxed text-[#9b9282]">
