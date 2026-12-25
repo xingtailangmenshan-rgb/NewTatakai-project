@@ -461,6 +461,7 @@ export interface GameSnapshot {
   roadBatch: RoadBatchSummary | null;
   selectedCitizen: CitizenSnapshot | null;
   selectedBuilding: SelectedBuildingSnapshot | null;
+  selectedRock: SelectedRockSnapshot | null;
   selectedGround: GroundTileInfoSnapshot | null;
   freeCapitalAvailable: boolean;
   freeLumberAvailable: boolean;
@@ -525,6 +526,20 @@ export interface GameSnapshot {
   cheatTool: 'none' | 'spawn_citizen' | 'spawn_soldier' | 'delete';
   isPeaceful?: boolean;
   perf: GamePerfSnapshot;
+}
+
+export interface SelectedRockSnapshot {
+  id: number;
+  origin: 'water' | 'mountain';
+  originLabel: '水源性の岩' | '山性の岩';
+  rockType: 1 | 2 | 3;
+  sizeLabel: '1×1' | '1×2' | '2×2';
+  remainingAmount: number;
+  maxAmount: number;
+  mineHours: number;
+  tx: number;
+  tz: number;
+  elevation: number;
 }
 
 export interface RenderDebugOptions {

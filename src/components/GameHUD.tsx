@@ -42,9 +42,14 @@ import {
   SQUAD_ORDER_TYPES,
   type SquadOrderType,
 } from '../game/commanderAi';
-import { BGM_PLAYLIST, gameAudio } from '../game/audio';
+import { gameAudio } from '../game/audio';
 import type { SavedGameData } from '../game/saveDb';
-import type { CitizenSnapshot, GameSnapshot, GroundTileInfoSnapshot } from '../game/types';
+import type {
+  CitizenSnapshot,
+  GameSnapshot,
+  GroundTileInfoSnapshot,
+  SelectedRockSnapshot,
+} from '../game/types';
 import { BuildingInfoPanel } from './BuildingInfoPanel';
 import {
   BuildingGlyph,
@@ -126,6 +131,7 @@ interface GameHUDProps {
   onResetCamera: () => void;
   onCloseCitizen: () => void;
   onCloseBuilding: () => void;
+  onCloseRock: () => void;
   onCloseGround: () => void;
   onDemolishBuilding: (buildingId: string) => void;
   onDemolishRoadAt: (tx: number, tz: number) => void;
@@ -502,151 +508,91 @@ const GroundInfoPanel: React.FC<{
   );
 };
 
-function GameBgmPlayer({ snap }: { snap: GameSnapshot }) {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const fadeTimerRef = useRef<number | null>(null);
-  const currentGainRef = useRef<number>(0);
-  const [hasInteracted, setHasInteracted] = useState(false);
-  const [trackIndex, setTrackIndex] = useState(0);
-  const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>(() =>
-    gameAudio.getBgmEnabledMap()
+const RockInfoPanel: React.FC<{
+  rock: SelectedRockSnapshot;
+  onClose: () => void;
+}> = ({ rock, onClose }) => {
+  const accentColor = rock.origin === 'water' ? '#67e8f9' : '#d6c8a8';
+  const ratio = rock.maxAmount > 0 ? Math.max(0, Math.min(100, (rock.remainingAmount / rock.maxAmount) * 100)) : 0;
+  return (
+    <aside className="ui-panel pointer-events-auto fixed top-16 right-3 z-20 w-[236px] border border-[#594f40] bg-[#1c1a17]/95 text-[#f3efe6] shadow-[0_12px_28px_rgba(0,0,0,0.52)]">
+      <div className="flex items-center justify-between border-b border-[#342f26] px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <span
+            className="inline-block h-2.5 w-2.5 shrink-0"
+            style={{ backgroundColor: accentColor }}
+          />
+          <h3 className="text-xs font-bold tracking-wider text-[#f5e7c4]">{rock.originLabel}</h3>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="閉じる"
+          className="flex h-6 w-6 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <dl className="flex flex-col gap-1.5 p-3 text-[11px]">
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">種類 / サイズ</dt>
+          <dd className="font-bold text-[#f7f1e3]">
+            種類{rock.rockType}（{rock.sizeLabel}）
+          </dd>
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-[#a89f8e]">残り石量</dt>
+            <dd className="font-bold text-[#f7f1e3] tabular-nums">
+              {rock.remainingAmount} / {rock.maxAmount}
+            </dd>
+          </div>
+          <div className="h-1.5 w-full bg-[#302b24]">
+            <div
+              className="h-full transition-all"
+              style={{ width: `${ratio}%`, backgroundColor: accentColor }}
+            />
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">採掘時間</dt>
+          <dd className="font-bold text-[#f7f1e3] tabular-nums">{rock.mineHours.toFixed(1)} 時間</dd>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-[#a89f8e]">標高 / 座標</dt>
+          <dd className="font-bold text-[#f7f1e3] tabular-nums">
+            {rock.elevation.toFixed(1)} ({rock.tx}, {rock.tz})
+          </dd>
+        </div>
+        <p className="mt-0.5 text-[10px] leading-snug text-[#a89f8e]">
+          ※ 掘り終えた岩は消滅し、再生しません。
+        </p>
+      </dl>
+    </aside>
   );
-  const [previewActive, setPreviewActive] = useState<boolean>(
-    () => gameAudio.getDebugSnapshot().bgmPreviewTrackId !== null
-  );
+};
 
-  // 仕様書16：平穏時（開戦中・襲撃中・自軍戦闘／侵攻中でない）のみ再生
+function GameBgmPlayer({ snap }: { snap: GameSnapshot }) {
+  // 統合Web Audioエンジン経由で平穏/戦争BGMを切替（環境音が途切れない）
   const isPeaceful = snap.isPeaceful !== false;
 
-  const enabledTracks = BGM_PLAYLIST.filter((t) => enabledMap[t.id] !== false);
-  const activeTrack =
-    enabledTracks.length > 0 ? enabledTracks[trackIndex % enabledTracks.length] : null;
-  const shouldPlay =
-    hasInteracted && !snap.muted && !previewActive && isPeaceful && activeTrack !== null;
-
   useEffect(() => {
-    const syncAudioState = () => {
-      const dbg = gameAudio.getDebugSnapshot();
-      setEnabledMap({ ...dbg.bgmEnabledMap });
-      setPreviewActive(dbg.bgmPreviewTrackId !== null);
-      if (audioRef.current && shouldPlay) {
-        const target = gameAudio.getEffectiveBgmVolume();
-        if (fadeTimerRef.current === null) {
-          currentGainRef.current = target;
-          audioRef.current.volume = target;
-        }
-      }
-    };
-    syncAudioState();
-    return gameAudio.subscribe(syncAudioState);
-  }, [shouldPlay]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const clearFade = () => {
-      if (fadeTimerRef.current !== null) {
-        window.clearInterval(fadeTimerRef.current);
-        fadeTimerRef.current = null;
-      }
-    };
-
-    clearFade();
-    audio.muted = snap.muted;
-
-    if (!activeTrack) {
-      audio.pause();
-      currentGainRef.current = 0;
-      audio.volume = 0;
-      return;
-    }
-
-    const nextSrc = activeTrack.src;
-    if (!audio.src.endsWith(nextSrc)) {
-      audio.src = nextSrc;
-      audio.load();
-    }
-
-    if (shouldPlay) {
-      audio.volume = currentGainRef.current;
-      if (audio.paused) {
-        audio.play().catch(() => {});
-      }
-      // フェードイン（平穏時復帰・開始時）
-      fadeTimerRef.current = window.setInterval(() => {
-        const desired = Math.max(0, Math.min(1, gameAudio.getEffectiveBgmVolume()));
-        const cur = currentGainRef.current;
-        const step = Math.max(0.015, desired * 0.08);
-        if (Math.abs(desired - cur) <= step) {
-          currentGainRef.current = desired;
-          audio.volume = desired;
-          clearFade();
-        } else {
-          const next = cur < desired ? cur + step : cur - step;
-          currentGainRef.current = Math.max(0, Math.min(1, next));
-          audio.volume = currentGainRef.current;
-        }
-      }, 60);
-    } else {
-      // 平穏でなくなった／ミュート／試聴中：徐々にフェードアウトして一時停止
-      if (audio.paused || currentGainRef.current <= 0.01) {
-        currentGainRef.current = 0;
-        audio.volume = 0;
-        audio.pause();
-      } else {
-        fadeTimerRef.current = window.setInterval(() => {
-          const next = Math.max(0, currentGainRef.current - 0.045);
-          currentGainRef.current = next;
-          audio.volume = next;
-          if (next <= 0.005) {
-            audio.pause();
-            clearFade();
-          }
-        }, 60);
-      }
-    }
-
-    return clearFade;
-  }, [shouldPlay, activeTrack, snap.muted]);
+    gameAudio.setBgmMode(isPeaceful ? 'peace' : 'war');
+  }, [isPeaceful]);
 
   useEffect(() => {
     const handleInteraction = () => {
       gameAudio.unlock();
-      if (!hasInteracted) setHasInteracted(true);
     };
     window.addEventListener('pointerdown', handleInteraction, { once: true });
     window.addEventListener('keydown', handleInteraction, { once: true });
     return () => {
       window.removeEventListener('pointerdown', handleInteraction);
       window.removeEventListener('keydown', handleInteraction);
-      if (fadeTimerRef.current !== null) {
-        window.clearInterval(fadeTimerRef.current);
-        fadeTimerRef.current = null;
-      }
-      if (audioRef.current) audioRef.current.pause();
     };
-  }, [hasInteracted]);
+  }, []);
 
-  const handleEnded = () => {
-    if (enabledTracks.length <= 1) {
-      const audio = audioRef.current;
-      if (audio && shouldPlay) {
-        audio.currentTime = 0;
-        audio.play().catch(() => {});
-      }
-      return;
-    }
-    setTrackIndex((prev) => (prev + 1) % enabledTracks.length);
-  };
-
-  return (
-    <audio
-      ref={audioRef}
-      preload="auto"
-      onEnded={handleEnded}
-    />
-  );
+  return null;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -693,6 +639,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onResetCamera,
   onCloseCitizen,
   onCloseBuilding,
+  onCloseRock,
   onCloseGround,
   onDemolishBuilding,
   onDemolishRoadAt,
@@ -720,9 +667,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     left: number;
   } | null>(null);
 
+  const overlayPaused = defeatLoadOpen || guidePausesTime || topModalPaused || cheatModalOpen;
+  const lastOverlayPausedRef = useRef(false);
   useEffect(() => {
-    onSetOverlayPaused(defeatLoadOpen || guidePausesTime || topModalPaused || cheatModalOpen);
-  }, [defeatLoadOpen, guidePausesTime, topModalPaused, cheatModalOpen, onSetOverlayPaused]);
+    if (lastOverlayPausedRef.current === overlayPaused) return;
+    lastOverlayPausedRef.current = overlayPaused;
+    onSetOverlayPaused(overlayPaused);
+  }, [overlayPaused, onSetOverlayPaused]);
+  useEffect(() => {
+    return () => {
+      if (lastOverlayPausedRef.current) {
+        lastOverlayPausedRef.current = false;
+        onSetOverlayPaused(false);
+      }
+    };
+  }, [onSetOverlayPaused]);
 
   // 仕様書9：部隊編成・外交フォーム状態
   const [newSquadSize, setNewSquadSize] = useState(3);
@@ -1413,7 +1372,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onClose={onCloseBuilding}
         />
       )}
-      {!snap.selectedCitizen && !snap.selectedBuilding && snap.selectedGround && (
+      {!snap.selectedCitizen && !snap.selectedBuilding && snap.selectedRock && (
+        <RockInfoPanel rock={snap.selectedRock} onClose={onCloseRock} />
+      )}
+      {!snap.selectedCitizen && !snap.selectedBuilding && !snap.selectedRock && snap.selectedGround && (
         <GroundInfoPanel
           ground={snap.selectedGround}
           onDemolishRoad={onDemolishRoadAt}

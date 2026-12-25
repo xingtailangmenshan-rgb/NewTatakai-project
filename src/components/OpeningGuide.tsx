@@ -115,7 +115,7 @@ const GUIDE_STEPS: GuideStep[] = [
     speaker: '案内人の民',
     highlightId: 'guide-res-stone',
     highlightLabel: '石',
-    text: 'こちらは石です。石切場で山の岩を掘って集め、城壁や頑丈な建物に使います。',
+    text: 'こちらは石です。石切場で川沿いや山の麓の岩を掘って集め、城壁や頑丈な建物に使います。',
     allowBottomUi: false,
     pauseTime: true,
   },

@@ -174,7 +174,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
               <FolderOpen className="h-4 w-4 text-[#d4af6a]" />
             )}
             <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
-              {mode === 'save' ? 'セーブ（手動3枠）' : 'ロード（手動3枠）'}
+              {mode === 'save' ? 'セーブ（手動3枠）' : 'ロード（自動1枠＋手動3枠）'}
             </h2>
           </div>
           <button
@@ -204,7 +204,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
             <div className="py-8 text-center text-xs text-[#b4aa98]">読み込み中…</div>
           ) : (
             <>
-              {mode === 'load' && autoSlot && !autoSlot.empty && (
+              {mode === 'load' && (
                 <div className="border border-[#4f7a68] bg-[#1a2420] p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
@@ -212,34 +212,46 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({
                         <span className="bg-[#234d3d] px-1.5 py-0.5 text-[10px] font-bold text-[#9de6c4]">
                           オートセーブ
                         </span>
-                        <span className="truncate text-xs font-bold text-[#eefbf4] tabular-nums">
-                          {autoSlot.inGameDate}
-                        </span>
+                        {!autoSlot || autoSlot.empty ? (
+                          <span className="text-xs text-[#8da89b]">まだ自動セーブはありません</span>
+                        ) : (
+                          <span className="truncate text-xs font-bold text-[#eefbf4] tabular-nums">
+                            {autoSlot.inGameDate}
+                          </span>
+                        )}
                       </div>
-                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-[#a5bfb3] tabular-nums">
-                        <span>保存：{formatRealTimestamp(autoSlot.savedAtMs)}</span>
-                        <span>人口：{autoSlot.population ?? 0}</span>
-                        <span>兵：{autoSlot.soldiers ?? 0}</span>
-                        <span className="truncate">シード：{autoSlot.seed}</span>
-                        {autoSlot.version && <span>Ver.{autoSlot.version}</span>}
-                      </div>
+                      {autoSlot && !autoSlot.empty ? (
+                        <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-[#a5bfb3] tabular-nums">
+                          <span>保存：{formatRealTimestamp(autoSlot.savedAtMs)}</span>
+                          <span>人口：{autoSlot.population ?? 0}</span>
+                          <span>兵：{autoSlot.soldiers ?? 0}</span>
+                          <span className="truncate">シード：{autoSlot.seed}</span>
+                          {autoSlot.version && <span>Ver.{autoSlot.version}</span>}
+                        </div>
+                      ) : (
+                        <div className="mt-1 text-[10px] text-[#8da89b]/80">
+                          設定した間隔ごとに手動枠とは別の専用枠へ自動保存されます
+                        </div>
+                      )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {autoSlot && !autoSlot.empty && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteClick(autoSlot.slotId, true)}
+                          disabled={busySlot !== null}
+                          title="オートセーブを削除"
+                          aria-label="オートセーブを削除"
+                          className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a5248] bg-[#141c19] text-[#d68c84] hover:border-[#b84438] hover:text-[#ffd4cf] disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void handleDeleteClick(autoSlot.slotId, true)}
-                        disabled={busySlot !== null}
-                        title="オートセーブを削除"
-                        aria-label="オートセーブを削除"
-                        className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[#3a5248] bg-[#141c19] text-[#d68c84] hover:border-[#b84438] hover:text-[#ffd4cf] disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleLoadClick(autoSlot)}
-                        disabled={busySlot !== null}
-                        className="mc-btn mc-btn-primary h-8 cursor-pointer px-3 text-xs font-bold text-[#fffaf0] disabled:opacity-40"
+                        onClick={() => autoSlot && void handleLoadClick(autoSlot)}
+                        disabled={!autoSlot || autoSlot.empty || busySlot !== null}
+                        className="mc-btn mc-btn-primary h-8 cursor-pointer px-3 text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-35"
                       >
                         読込
                       </button>

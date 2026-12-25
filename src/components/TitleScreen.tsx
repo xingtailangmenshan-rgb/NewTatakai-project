@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Compass, HelpCircle, History, Menu, Settings, X } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import { CHEAT_SECRET_SEED } from '../game/cheatConfig';
@@ -94,56 +94,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     }
   };
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
 
-  // タイトルBGM音量（BGM設定＋角笛ダッキング＋ミュート）を同期
+  // タイトルBGMを統合AudioContextエンジン経由で再生（環境音・試聴と競合させない）
   useEffect(() => {
-    const syncVolume = () => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      audio.volume = gameAudio.getEffectiveBgmVolume();
-    };
-    syncVolume();
-    return gameAudio.subscribe(syncVolume);
-  }, []);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.muted = muted;
-    audio.volume = gameAudio.getEffectiveBgmVolume();
-    if (muted) {
-      audio.pause();
-    } else if (hasInteracted) {
-      audio.play().catch(() => {});
-    }
-  }, [muted, hasInteracted]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
+    gameAudio.setBgmMode('title');
     const handleInteraction = () => {
       gameAudio.unlock();
-      if (!hasInteracted) {
-        setHasInteracted(true);
-      }
-      if (!muted && audio.paused) {
-        audio.volume = gameAudio.getEffectiveBgmVolume();
-        audio.play().catch(() => {});
-      }
+      if (!hasInteracted) setHasInteracted(true);
     };
-
     window.addEventListener('pointerdown', handleInteraction, { once: true });
     window.addEventListener('keydown', handleInteraction, { once: true });
-
     return () => {
       window.removeEventListener('pointerdown', handleInteraction);
       window.removeEventListener('keydown', handleInteraction);
-      audio.pause();
     };
-  }, [hasInteracted, muted]);
+  }, [hasInteracted]);
 
   useEffect(() => {
     if (!openModal && mode === 'main') return;
@@ -196,12 +162,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         if (!hasInteracted) setHasInteracted(true);
       }}
     >
-      <audio
-        ref={audioRef}
-        src="/assets/aistudio/bgm_title_536e5292.mp3"
-        loop
-        preload="auto"
-      />
       {/* 薄いグラデーションスクリムで文字の視認性を確保（背景の3D世界はそのまま見える） */}
       <div
         className="pointer-events-none absolute inset-0"
@@ -245,12 +205,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* 題字（中央上のicon.pngは仕様書11により削除） */}
         <div className="mb-6 flex flex-col items-center text-center">
           <h1
-            className="font-display title-voxel-shadow select-none text-7xl font-black tracking-[0.22em] text-[#f7f1e3] sm:text-8xl"
-            style={{ paddingLeft: '0.22em' }}
+            className="font-display title-voxel-shadow select-none text-4xl font-black tracking-[0.08em] text-[#f7f1e3] sm:text-5xl whitespace-nowrap"
           >
-            戦い
+            Flame &amp; Spear
           </h1>
-          <div className="mt-3 h-1 w-36 bg-[#d4af6a] shadow-[0_2px_0_#3a250b]" />
+          <div className="mt-2 text-xs font-bold tracking-[0.28em] text-[#e5dcc9]/80">
+            フレームスピア
+          </div>
+          <div className="mt-2.5 h-1 w-44 bg-[#d4af6a] shadow-[0_2px_0_#3a250b]" />
         </div>
 
         {mode === 'main' ? (

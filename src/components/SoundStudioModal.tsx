@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -212,21 +212,30 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
     その他: false,
   });
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         gameAudio.stopBgmPreview();
         gameAudio.play('ui_cancel', 'SoundStudioModal(Escape)');
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  // モーダルが本当に閉じた時（アンマウント時）だけ試聴を止めて元のBGMへ戻す
+  useEffect(() => {
+    return () => {
       gameAudio.stopBgmPreview();
     };
-  }, [onClose]);
+  }, []);
 
   const categories = ['すべて', '操作', '開発', '経済', '軍事', '節目', '環境音', 'その他'];
   const groupedCategories =
@@ -248,7 +257,8 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
     setOpenCatGroups((prev) => ({ ...prev, [cat]: !prev[cat] }));
   };
 
-  const enabledBgmCount = BGM_PLAYLIST.filter((t) => snap.bgmEnabledMap[t.id] !== false).length;
+  const peaceTracks = BGM_PLAYLIST.filter((t) => t.kind === 'peace');
+  const enabledPeaceCount = peaceTracks.filter((t) => snap.bgmEnabledMap[t.id] !== false).length;
 
   return (
     <div
@@ -395,7 +405,7 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
             }`}
           >
             <Music className="h-3.5 w-3.5" />
-            <span>BGM試聴・設定 ({enabledBgmCount}/{BGM_PLAYLIST.length})</span>
+            <span>BGM試聴・設定 ({BGM_PLAYLIST.length}曲)</span>
           </button>
 
           <button
@@ -454,14 +464,23 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
           {tab === 'bgm' && (
             <div className="flex flex-col gap-3">
               <div className="rounded-lg border border-[#3a4a5a] bg-[#19212a] p-3 text-xs leading-relaxed text-[#cfe2f5]">
-                平穏時（開戦中・襲撃中・自軍の戦闘／侵攻中でない時）に、オンになっている楽曲を上から順番に繰り返し再生します。
-                平穏でなくなると徐々に音量を下げて停止し、再び平穏になると徐々に戻ります。すべてオフにした場合は何も鳴りません。
+                全5曲（タイトル・平穏3曲・戦争）を試聴できます。「試聴」を押すと再生中のBGMを一時停止して試聴し、もう一度押すかこの画面を閉じると元のBGMを続きから再開します。
+                平穏BGMはオンの楽曲を<strong>同じ曲が連続しないランダム順</strong>で再生します。
               </div>
 
               <div className="flex flex-col gap-2.5">
                 {BGM_PLAYLIST.map((track, idx) => {
-                  const isEnabled = snap.bgmEnabledMap[track.id] !== false;
+                  const isPeace = track.kind === 'peace';
+                  const isEnabled = !isPeace || snap.bgmEnabledMap[track.id] !== false;
                   const isPreviewing = snap.bgmPreviewTrackId === track.id;
+                  const isNowPlaying = !snap.bgmPreviewTrackId && snap.bgmCurrentTrackId === track.id && snap.bgmMode !== 'none';
+                  const kindLabel = track.kind === 'title' ? 'タイトル' : track.kind === 'war' ? '戦争' : '平穏';
+                  const kindBadgeClass =
+                    track.kind === 'title'
+                      ? 'border-amber-500/60 bg-amber-950/60 text-amber-200'
+                      : track.kind === 'war'
+                        ? 'border-rose-500/60 bg-rose-950/60 text-rose-200'
+                        : 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200';
                   return (
                     <div
                       key={track.id}
@@ -476,10 +495,18 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
                           <span className="rounded border border-[#4a5f75] bg-[#14191f] px-1.5 py-0.5 text-[10px] font-bold text-[#9fc5e8] tabular-nums">
                             #{idx + 1}
                           </span>
+                          <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${kindBadgeClass}`}>
+                            {kindLabel}
+                          </span>
                           <span className="text-sm font-bold text-[#f7f1e3]">{track.name}</span>
                           {isPreviewing && (
                             <span className="rounded border border-[#6ca8e0] bg-[#183047] px-1.5 py-0.5 text-[10px] font-bold text-[#bfe0ff]">
                               試聴中
+                            </span>
+                          )}
+                          {isNowPlaying && (
+                            <span className="rounded border border-emerald-500/50 bg-emerald-950/50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+                              再生中
                             </span>
                           )}
                         </div>
@@ -516,30 +543,32 @@ export const SoundStudioModal: React.FC<SoundStudioModalProps> = ({ onClose }) =
                           )}
                         </button>
 
-                        <button
-                          type="button"
-                          aria-pressed={isEnabled}
-                          onClick={() => {
-                            gameAudio.unlock();
-                            gameAudio.setBgmTrackEnabled(track.id, !isEnabled);
-                          }}
-                          className={`flex h-9 min-w-[78px] cursor-pointer items-center justify-center rounded border px-3 text-xs font-bold transition-colors ${
-                            isEnabled
-                              ? 'border-[#4c9655] bg-[#1b3620] text-[#d9ffe0] hover:bg-[#24482a]'
-                              : 'border-[#594f40] bg-[#26221c] text-[#a9a08f] hover:border-[#8f7a53]'
-                          }`}
-                        >
-                          {isEnabled ? '再生 ON' : '再生 OFF'}
-                        </button>
+                        {isPeace && (
+                          <button
+                            type="button"
+                            aria-pressed={isEnabled}
+                            onClick={() => {
+                              gameAudio.unlock();
+                              gameAudio.setBgmTrackEnabled(track.id, !isEnabled);
+                            }}
+                            className={`flex h-9 min-w-[78px] cursor-pointer items-center justify-center rounded border px-3 text-xs font-bold transition-colors ${
+                              isEnabled
+                                ? 'border-[#4c9655] bg-[#1b3620] text-[#d9ffe0] hover:bg-[#24482a]'
+                                : 'border-[#594f40] bg-[#26221c] text-[#a9a08f] hover:border-[#8f7a53]'
+                            }`}
+                          >
+                            {isEnabled ? '再生 ON' : '再生 OFF'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
                 })}
               </div>
 
-              {enabledBgmCount === 0 && (
+              {enabledPeaceCount === 0 && (
                 <div className="rounded border border-amber-500/50 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
-                  すべてのBGMがオフになっています。平穏時のBGMは再生されません。
+                  平穏BGMがすべてオフになっています。平穏時のBGMは再生されません。
                 </div>
               )}
             </div>

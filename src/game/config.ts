@@ -155,7 +155,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.22',
+  version: '0.23',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -268,11 +268,24 @@ export const GAME_CONFIG = {
     treeRegrowthDays: 14, // 仕様書11：切った木は14日後に再生
     treeRegrowthHours: 14 * 24,
     quarryRadius: 10,
-    rockYield: 30, // 仕様書11：岩1つから石を30得る
-    rockMineHours: 3.0, // 仕様書11：掘るのに3時間かかる
-    rockRegrowthDays: 20, // 仕様書11：掘り終えると消え、20日後に再生
+    rockYield: 10, // 旧互換既定値（種類1）
+    rockMineHours: 1.0, // 旧互換既定値（種類1）
+    rockRegrowthDays: 20, // 旧互換（指示書17で再生廃止）
     rockRegrowthHours: 20 * 24,
-    quarryMineHours: 3.0,
+    rockWaterCap: 200, // 指示書17：水源性の岩の上限
+    rockMountainCap: 100, // 指示書17：山性の岩の上限
+    rockWaterInitial: 66, // 指示書17：初期配置（上限の1/3）
+    rockMountainInitial: 33, // 指示書17：初期配置（上限の1/3）
+    rockWaterDailySpawn: 15, // 指示書17：1日ごとの生成数
+    rockMountainDailySpawn: 8, // 指示書17：1日ごとの生成数
+    rockWaterRiverRadius: 6, // 指示書17：川から6マス以内
+    rockCarryMax: 20, // 指示書17：1回の携行上限
+    rockTypes: {
+      1: { w: 1, d: 1, stone: 10, mineHours: 1.0 },
+      2: { w: 1, d: 2, stone: 25, mineHours: 1.5 },
+      3: { w: 2, d: 2, stone: 50, mineHours: 2.0 },
+    } as Record<1 | 2 | 3, { w: number; d: number; stone: number; mineHours: number }>,
+    quarryMineHours: 1.0,
     quarryStonePerTrip: 20, // 石工が持てるのは20まで（残りはその場に残す）
     farmWorkHours: 0.5, // 30分
     farmFoodPerTrip: 5,
@@ -896,8 +909,8 @@ export const GAME_CONFIG = {
       maxHp: 150,
       cost: { wood: 60 },
       buildHours: 1,
-      effectText: '石30/岩（3時間・最大20携行・貯蔵60）',
-      description: '石工が山の岩肌の岩を3時間かけて掘り石30を採掘（携行最大20・残りは岩に残る）。岩は20日後に再生します。',
+      effectText: '石10/25/50（1〜2時間・最大20携行・貯蔵60）',
+      description: '石工が水源性の岩や山性の岩を採掘。小(1×1:石10/1h)・中(1×2:石25/1.5h)・大(2×2:石50/2h)。掘り終えた岩は消滅し、毎日少しずつ新たに湧きます。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,

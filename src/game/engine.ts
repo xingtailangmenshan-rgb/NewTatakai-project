@@ -5,6 +5,7 @@ import { computeFormationSlots } from './battleFormations';
 import {
   GAME_CONFIG,
   type AssignableJob,
+  type BiomeType,
   type BuildingType,
   type CitizenStatus,
   type EnemyActionKind,
@@ -14,6 +15,8 @@ import {
   type ResourceAmount,
   type ResourceKey,
   type RulePersonality,
+  type SurfaceType,
+  type WaterKind,
   type WeaponType,
 } from './config';
 import {
@@ -79,9 +82,9 @@ import {
   type WarCondition,
   type WarState,
 } from './commanderAi';
-import { assignTerritories, findEnemyCapitalOrigins, generateMap, getTileIndex, inBounds } from './mapGen';
+import { assignTerritories, findEnemyCapitalOrigins, generateMap, generateMapV1, getTileIndex, inBounds } from './mapGen';
 import { computeWallRingForPlan, extendTownPlanFromOffice, generateTownPlan } from './townPlanner';
-import { randomSeedString } from './noise';
+import { hashSeedString, randomSeedString } from './noise';
 import { consumePathfindingStats, findPathWorld, type PathNode } from './pathfinding';
 import {
   saveAutoSave,
@@ -137,6 +140,8 @@ import type {
   ResourceBreakdown,
   RoadBatchSummary,
   SelectedBuildingSnapshot,
+  SelectedRockSnapshot,
+  TileData,
   TrainingItem,
   WarChronicleEntry,
 } from './types';
@@ -158,6 +163,136 @@ import {
 
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
+
+const TERRAIN_BIOME_LIST: BiomeType[] = [
+  'water',
+  'swamp',
+  'plains',
+  'sand',
+  'forest',
+  'mountain',
+  'snow',
+];
+const TERRAIN_WATER_KIND_LIST: WaterKind[] = ['none', 'sea', 'river'];
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function biomeToSurface(biome: BiomeType): SurfaceType {
+  if (biome === 'water') return 'water';
+  if (biome === 'swamp') return 'swamp';
+  if (biome === 'sand') return 'sand';
+  if (biome === 'forest') return 'forest';
+  if (biome === 'mountain') return 'rock';
+  if (biome === 'snow') return 'snow';
+  return 'plains';
+}
+
+function encodeTerrainForSave(map: MapData): NonNullable<SavedGameData['savedTerrain']> {
+  const n = map.tiles.length;
+  const heights = new Uint8Array(n);
+  const waterHeights = new Uint16Array(n);
+  const biomes = new Uint8Array(n);
+  const flags = new Uint8Array(n);
+  const slopes = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = map.tiles[i];
+    heights[i] = Math.min(255, Math.max(0, Math.round(t.height * 2)));
+    waterHeights[i] = Math.min(65535, Math.max(0, Math.round(t.waterHeight * 100)));
+    const bIdx = TERRAIN_BIOME_LIST.indexOf(t.biome);
+    biomes[i] = bIdx >= 0 ? bIdx : 2;
+    const wkIdx = TERRAIN_WATER_KIND_LIST.indexOf(t.waterKind ?? 'none');
+    flags[i] = (t.isRiver ? 1 : 0) | (t.buildable ? 2 : 0) | ((wkIdx >= 0 ? wkIdx : 0) << 2);
+    slopes[i] = Math.min(255, Math.max(0, Math.round(t.slope * 2)));
+  }
+  return {
+    size: map.size,
+    heights: bytesToBase64(heights),
+    waterHeights: bytesToBase64(new Uint8Array(waterHeights.buffer)),
+    biomes: bytesToBase64(biomes),
+    flags: bytesToBase64(flags),
+    slopes: bytesToBase64(slopes),
+  };
+}
+
+function decodeTerrainFromSave(
+  st: NonNullable<SavedGameData['savedTerrain']>,
+  seedStr: string
+): MapData {
+  const size = st.size;
+  const total = size * size;
+  const heights = base64ToBytes(st.heights);
+  const whBytes = base64ToBytes(st.waterHeights);
+  const waterHeights = new Uint16Array(whBytes.buffer, whBytes.byteOffset, Math.floor(whBytes.byteLength / 2));
+  const biomes = base64ToBytes(st.biomes);
+  const flags = base64ToBytes(st.flags);
+  const slopes = base64ToBytes(st.slopes);
+  const biomeCounts: Record<BiomeType, number> = {
+    water: 0,
+    swamp: 0,
+    plains: 0,
+    sand: 0,
+    forest: 0,
+    mountain: 0,
+    snow: 0,
+  };
+  const tiles: TileData[] = new Array(total);
+  for (let i = 0; i < total; i++) {
+    const x = i % size;
+    const z = (i - x) / size;
+    const biome = TERRAIN_BIOME_LIST[biomes[i]] ?? 'plains';
+    biomeCounts[biome]++;
+    const fl = flags[i] ?? 0;
+    const isRiver = (fl & 1) !== 0;
+    const buildable = (fl & 2) !== 0;
+    const wkIdx = (fl >> 2) & 3;
+    const waterKind = TERRAIN_WATER_KIND_LIST[wkIdx] ?? (isRiver ? 'river' : biome === 'water' ? 'sea' : 'none');
+    tiles[i] = {
+      x,
+      z,
+      height: (heights[i] ?? 0) * 0.5,
+      waterHeight: (waterHeights[i] ?? 0) / 100,
+      riverFlow: isRiver ? 1 : 0,
+      slope: (slopes[i] ?? 0) * 0.5,
+      buildable,
+      biome,
+      surface: biomeToSurface(biome),
+      isRiver,
+      waterKind,
+      isFord: false,
+      moisture: isRiver || biome === 'swamp' ? 1 : biome === 'forest' ? 0.7 : 0.4,
+      buildingId: null,
+      nationId: -1,
+      hasDecor: false,
+      road: 'none',
+      roadNationId: -1,
+    };
+  }
+  return {
+    size,
+    seed: seedStr,
+    numericSeed: hashSeedString(seedStr),
+    tiles,
+    rivers: [],
+    biomeCounts,
+    capitalSpots: [],
+  };
+}
 const _raycaster = new THREE.Raycaster();
 const _mouseNdc = new THREE.Vector2();
 const _colorTmp = new THREE.Color();
@@ -396,6 +531,7 @@ export class GameEngine {
   private citizenSeq = 1;
   private selectedCitizenId: string | null = null;
   private selectedBuildingId: string | null = null;
+  private selectedRockId: number | null = null;
   private selectedGroundTile: { tx: number; tz: number } | null = null;
   private enemyActionLogs: EnemyActionLogEntry[] = [];
   private enemyActionLogSeq = 1;
@@ -886,6 +1022,7 @@ export class GameEngine {
     this.defeat = false;
     this.selectedBuildingId = null;
     this.selectedCitizenId = null;
+    this.selectedRockId = null;
     this.selectedGroundTile = null;
     this.clearPreview();
     this.inspectionOverlayVisible = false;
@@ -907,19 +1044,28 @@ export class GameEngine {
 
   /** 仕様書11：設定やメニューなど画面いっぱいの表示を開いている間は時間を止め、閉じたら元の速さで再開 */
   public setOverlayPaused(active: boolean): void {
-    if (this.screen !== 'playing') return;
+    if (this.screen !== 'playing') {
+      this.overlayPauseDepth = 0;
+      return;
+    }
+    const wasPaused = this.overlayPauseDepth > 0;
+    if (active === wasPaused) return;
+    this.touchManager?.reset();
     if (active) {
-      if (this.overlayPauseDepth === 0) {
-        this.preOverlaySpeedIndex = this.speedIndex;
-        if (this.speedIndex > 0) {
-          this.speedIndex = 0;
-          this.emitSnapshot(true);
-        }
+      this.preOverlaySpeedIndex = this.speedIndex;
+      this.overlayPauseDepth = 1;
+      if (this.speedIndex > 0) {
+        this.speedIndex = 0;
+        this.emitSnapshot(true);
       }
-      this.overlayPauseDepth++;
-    } else if (this.overlayPauseDepth > 0) {
-      this.overlayPauseDepth--;
-      if (this.overlayPauseDepth === 0 && this.preOverlaySpeedIndex > 0 && this.hasPlayerCapital() && !this.victory && !this.defeat) {
+    } else {
+      this.overlayPauseDepth = 0;
+      if (
+        this.preOverlaySpeedIndex > 0 &&
+        this.hasPlayerCapital() &&
+        !this.victory &&
+        !this.defeat
+      ) {
         this.speedIndex = this.preOverlaySpeedIndex;
         this.emitSnapshot(true);
       }
@@ -929,6 +1075,12 @@ export class GameEngine {
   public clearSelectedGround(): void {
     if (!this.selectedGroundTile) return;
     this.selectedGroundTile = null;
+    this.emitSnapshot(true);
+  }
+
+  public clearSelectedRock(): void {
+    if (this.selectedRockId === null) return;
+    this.selectedRockId = null;
     this.emitSnapshot(true);
   }
 
@@ -1982,6 +2134,8 @@ export class GameEngine {
       })),
       buildings,
       citizens,
+      mapGenVersion: 2,
+      savedTerrain: encodeTerrainForSave(this.map),
       tileStates,
       decorItems: this.terrainVisuals?.getDecorStateSnapshot() ?? [],
       invasionActive: this.invasionActive,
@@ -2016,7 +2170,11 @@ export class GameEngine {
     this.victory = Boolean(data.victory);
     this.defeat = Boolean(data.defeat);
 
-    const map = generateMap(data.seed);
+    const map = data.savedTerrain
+      ? decodeTerrainFromSave(data.savedTerrain, data.seed)
+      : (data.mapGenVersion ?? 1) >= 2
+        ? generateMap(data.seed)
+        : generateMapV1(data.seed);
     // 保存済みの地形変化・道・橋・領土・buildingIdを完全復元
     for (const d of data.tileStates) {
       const t = map.tiles[d.idx];
@@ -2437,6 +2595,7 @@ export class GameEngine {
     this.scratchCapByNation.clear();
     this.selectedCitizenId = null;
     this.selectedBuildingId = null;
+    this.selectedRockId = null;
     this.selectedGroundTile = null;
     this.soldierMoveCommandMode = false;
     this.selectionRing.visible = false;
@@ -3009,7 +3168,7 @@ export class GameEngine {
     if (cfg.requiresNearbyRockRadius) {
       const count =
         this.terrainVisuals?.countRocksInRadius(originX, originZ, sz, cfg.requiresNearbyRockRadius) ?? 0;
-      if (count <= 0) return mkFail(`半径${cfg.requiresNearbyRockRadius}マス以内に山の岩が必要です。`);
+      if (count <= 0) return mkFail(`半径${cfg.requiresNearbyRockRadius}マス以内に岩が必要です。`);
     }
 
     return {
@@ -5893,7 +6052,12 @@ export class GameEngine {
         const rock = this.terrainVisuals?.findNearestRock(inst.originX, inst.originZ, inst.size, econ.quarryRadius);
         const dist = rock ? Math.hypot(rock.wx - bc.wx, rock.wz - bc.wz) : 6.5;
         const roundTripHours = (Math.max(2, dist) * 2) / effWalkUnitsPerHour;
-        const mineHours = Math.max(0.1, econ.quarryMineHours * gatherMult);
+        const mineHours = Math.max(
+          0.1,
+          (rock && this.terrainVisuals
+            ? this.terrainVisuals.getRockMineHours(rock.id)
+            : econ.quarryMineHours) * gatherMult
+        );
         const stonePerTrip = econ.quarryStonePerTrip * prodMult;
         const cycleHours = roundTripHours + mineHours + 0.1;
         const perWorkerDay = (workHoursShift / cycleHours) * stonePerTrip;
@@ -10706,6 +10870,46 @@ export class GameEngine {
         stone: this.resources.stone,
       };
       this.lastCompletedDayIndex = dayIndex;
+      // 指示書17：1日ごとに水源性／山性の岩を上限まで新規生成（建物出入口・農場を避ける）
+      if (this.terrainVisuals && this.map) {
+        const waterSpawn = Math.max(0, Math.round(this.numCheat('rockWaterDailySpawn', GAME_CONFIG.economy.rockWaterDailySpawn)));
+        const mountainSpawn = Math.max(0, Math.round(this.numCheat('rockMountainDailySpawn', GAME_CONFIG.economy.rockMountainDailySpawn)));
+        const waterCap = Math.max(0, Math.round(this.numCheat('rockWaterCap', GAME_CONFIG.economy.rockWaterCap)));
+        const mountainCap = Math.max(0, Math.round(this.numCheat('rockMountainCap', GAME_CONFIG.economy.rockMountainCap)));
+        const blockedTiles = new Set<number>();
+        const mSize = this.map.size;
+        for (const b of this.buildings) {
+          const doorTiles = getGateDoorwayTiles(b, mSize);
+          for (const dt of doorTiles) {
+            if (inBounds(dt.tx, dt.tz, mSize)) blockedTiles.add(dt.tz * mSize + dt.tx);
+          }
+          const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+          for (let dz = -1; dz <= span.spanZ; dz++) {
+            for (let dx = -1; dx <= span.spanX; dx++) {
+              const bx = b.originX + dx;
+              const bz = b.originZ + dz;
+              if (inBounds(bx, bz, mSize)) {
+                if (b.type === 'farm' || dx === -1 || dz === -1 || dx === span.spanX || dz === span.spanZ) {
+                  // 出入口や農場のすぐ周囲を塞がない
+                  if (b.type === 'farm' || dz === span.spanZ || dz === -1) {
+                    blockedTiles.add(bz * mSize + bx);
+                  }
+                }
+              }
+            }
+          }
+        }
+        const isRockSpawnBlocked = (tx: number, tz: number) => blockedTiles.has(tz * mSize + tx);
+        for (let d = 0; d < completedDays; d++) {
+          this.terrainVisuals.spawnDailyRocks(
+            waterSpawn,
+            mountainSpawn,
+            waterCap,
+            mountainCap,
+            isRockSpawnBlocked
+          );
+        }
+      }
       this.snapshotDirty = true;
     }
 
@@ -12488,7 +12692,9 @@ export class GameEngine {
             c.job === 'lumberjack'
               ? GAME_CONFIG.economy.lumberChopHours
               : c.job === 'miner'
-              ? GAME_CONFIG.economy.quarryMineHours
+              ? c.workTargetId !== null && this.terrainVisuals
+                ? this.terrainVisuals.getRockMineHours(c.workTargetId)
+                : GAME_CONFIG.economy.rockTypes[1].mineHours
               : GAME_CONFIG.economy.farmWorkHours;
 
           if (c.workProgressHours >= requiredHours) {
@@ -13049,6 +13255,12 @@ export class GameEngine {
       } else if (this.selectedCitizenId) {
         this.clearSelectedCitizen();
         gameAudio.play('ui_cancel', 'GameEngine.handleKeyDown(Escape)');
+      } else if (this.selectedRockId !== null) {
+        this.clearSelectedRock();
+        gameAudio.play('ui_cancel', 'GameEngine.handleKeyDown(Escape)');
+      } else if (this.selectedGroundTile) {
+        this.clearSelectedGround();
+        gameAudio.play('ui_cancel', 'GameEngine.handleKeyDown(Escape)');
       }
     }
   }
@@ -13187,12 +13399,14 @@ export class GameEngine {
     if (cHit && (!bHit || cHit.dist <= bHit.dist + 1.2)) {
       this.selectedCitizenId = cHit.actor.id;
       this.selectedBuildingId = null;
+      this.selectedRockId = null;
       this.selectedGroundTile = null;
       gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(人物選択)');
       this.emitSnapshot(true);
     } else if (bHit) {
       this.selectedBuildingId = bHit.building.id;
       this.selectedCitizenId = null;
+      this.selectedRockId = null;
       this.selectedGroundTile = null;
       this.selectionRing.visible = false;
       gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(建物選択)');
@@ -13203,9 +13417,17 @@ export class GameEngine {
       this.selectedBuildingId = null;
       this.selectionRing.visible = false;
       this.buildingSelRing.visible = false;
-      this.selectedGroundTile = tile ? { tx: tile.x, tz: tile.z } : null;
-      if (tile) {
-        gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(地面選択)');
+      const rockHit = tile && this.terrainVisuals ? this.terrainVisuals.findRockAtTile(tile.x, tile.z) : null;
+      if (rockHit) {
+        this.selectedRockId = rockHit.id;
+        this.selectedGroundTile = null;
+        gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(岩選択)');
+      } else {
+        this.selectedRockId = null;
+        this.selectedGroundTile = tile ? { tx: tile.x, tz: tile.z } : null;
+        if (tile) {
+          gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(地面選択)');
+        }
       }
       this.emitSnapshot(true);
     }
@@ -13897,6 +14119,27 @@ export class GameEngine {
       roadBatch: this.getRoadBatchSummary(),
       selectedCitizen: selActor ? this.buildCitizenSnapshot(selActor) : null,
       selectedBuilding: selBld ? this.buildSelectedBuildingSnapshot(selBld) : null,
+      selectedRock: ((): SelectedRockSnapshot | null => {
+        if (this.selectedRockId === null || !this.terrainVisuals) return null;
+        const info = this.terrainVisuals.getRockInfoById(this.selectedRockId);
+        if (!info) {
+          this.selectedRockId = null;
+          return null;
+        }
+        return {
+          id: info.id,
+          origin: info.origin,
+          originLabel: info.originLabel,
+          rockType: info.rockType,
+          sizeLabel: info.sizeLabel,
+          remainingAmount: info.remainingAmount,
+          maxAmount: info.maxAmount,
+          mineHours: info.mineHours,
+          tx: info.tx,
+          tz: info.tz,
+          elevation: info.elevation,
+        };
+      })(),
       selectedGround: ((): GroundTileInfoSnapshot | null => {
         if (!this.selectedGroundTile || !this.map) return null;
         const { tx, tz } = this.selectedGroundTile;

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FloatingLabelsLayer,
   type FloatingLabelsLayerHandle,
@@ -64,6 +64,10 @@ export default function App() {
     }
   };
 
+  const handleSetOverlayPaused = useCallback((paused: boolean) => {
+    engineRef.current?.setOverlayPaused(paused);
+  }, []);
+
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -89,7 +93,7 @@ export default function App() {
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#1b1f26]">
       {/* Three.js WebGL キャンバス（独立したrefコンテナ） */}
-      <div ref={mountRef} className="fixed inset-0 h-full w-full" />
+      <div ref={mountRef} className="fixed inset-0 h-full w-full touch-none" />
 
       {/* 毎フレーム滑らかに追従する3D空間ラベル（国名・進捗・HP・目標・満杯） */}
       {snap?.screen === 'playing' && <FloatingLabelsLayer ref={labelsLayerRef} />}
@@ -170,10 +174,11 @@ export default function App() {
           onResetCamera={() => engineRef.current?.resetCameraView()}
           onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
           onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
+          onCloseRock={() => engineRef.current?.clearSelectedRock()}
           onCloseGround={() => engineRef.current?.clearSelectedGround()}
           onDemolishBuilding={(bId) => engineRef.current?.demolishBuilding(bId)}
           onDemolishRoadAt={(tx, tz) => engineRef.current?.demolishRoadAt(tx, tz)}
-          onSetOverlayPaused={(paused) => engineRef.current?.setOverlayPaused(paused)}
+          onSetOverlayPaused={handleSetOverlayPaused}
           onRuleProposePeace={(enemyNationId) => engineRef.current?.proposePeaceToNation(enemyNationId)}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onExportSave={() => engineRef.current?.exportSaveData() ?? null}

@@ -1032,9 +1032,9 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
 }
 
 /**
- * 100×100マップ生成（6バイオーム＋砂浜＋河川＋完全平地な首都候補5か所＋陸路接続を保証）
+ * 100×100 / 200×200 マップ生成 v1（Ver.0.22以前のセーブ互換用）
  */
-export function generateMap(seedStr: string): MapData {
+export function generateMapV1(seedStr: string): MapData {
   const baseSeed = hashSeedString(seedStr || 'TATKAI');
   for (let attempt = 0; attempt < GAME_CONFIG.map.maxMapGenRetries; attempt++) {
     const derived = (baseSeed + Math.imul(attempt, 2654435761)) >>> 0;
@@ -1043,8 +1043,977 @@ export function generateMap(seedStr: string): MapData {
       return map;
     }
   }
-  // フォールバック：必ず5つの完全平地・6バイオーム・河川を含むマップを返す
   return generateRelaxedFallback(seedStr, (baseSeed ^ 0xa5a5a5a5) >>> 0);
+}
+
+/**
+ * 指示書17：新アルゴリズムによる川・沼地・砂浜の生成 v2
+ * - 1. 水源候補を選び、最寄りの海接続点と大まかな方角を決定
+ * - 2. 高い場所へは絶対に登らず、大まかな方角と急な下り優先で進む（行き詰まったら迂回し、不可なら水源を再選定）
+ * - 3. 直角の連続を丸めて自然に蛇行させ、傾斜が緩い下流ほど川幅を広げる
+ * - 4. 沼地は川・海から5〜10マス以内のみに生成（川岸は塊で30%以下、海辺は砂と沼地を別塊で分離）
+ */
+function generateSingleAttemptV2(seedStr: string, seed: number): MapData | null {
+  const base = generateSingleAttemptBaseTerrainV2(seedStr, seed);
+  if (!base) return null;
+  return base;
+}
+
+function generateSingleAttemptBaseTerrainV2(seedStr: string, seed: number): MapData | null {
+  const cfg = GAME_CONFIG.map;
+  const MAP_SIZE = cfg.size;
+  const total = MAP_SIZE * MAP_SIZE;
+  const coordScale = cfg.sourceSize / MAP_SIZE;
+  const terrainScale = coordScale * 0.46;
+  const MAX_ELEVATION = cfg.maxHeight;
+  const SEA_LEVEL = cfg.seaLevel;
+
+  const height = new Float32Array(total);
+  const waterHeight = new Float32Array(total);
+  const riverFlow = new Float32Array(total);
+  const slope = new Float32Array(total);
+  const rawField = new Float32Array(total);
+  const moistField = new Float32Array(total);
+  const plainsField = new Float32Array(total);
+
+  // STEP 1: ベース地形生成（6大陸型＋山脈/盆地/高原＋峠）
+  const ang1 = hash2D(3, 7, seed) * Math.PI;
+  const ang2 = ang1 + 0.85 + hash2D(11, 17, seed) * 0.65;
+  const c1 = Math.cos(ang1);
+  const s1 = Math.sin(ang1);
+  const c2 = Math.cos(ang2);
+  const s2 = Math.sin(ang2);
+
+  const archetypeIndex = Math.floor(hash2D(29, 43, seed) * 6) % 6;
+  const orientAngle = hash2D(53, 67, seed) * Math.PI * 2;
+  const oCos = Math.cos(orientAngle);
+  const oSin = Math.sin(orientAngle);
+  const scaleVar = 0.86 + hash2D(83, 97, seed) * 0.28;
+
+  const lakeCount = 2 + Math.floor(hash2D(101, 107, seed) * 3);
+  const lakes: Array<{ x: number; z: number; rx: number; rz: number }> = [];
+  for (let li = 0; li < lakeCount; li++) {
+    lakes.push({
+      x: (hash2D(113 + li * 7, 127, seed) - 0.5) * 1.15,
+      z: (hash2D(131 + li * 7, 139, seed) - 0.5) * 1.15,
+      rx: 0.16 + hash2D(149 + li * 5, 151, seed) * 0.14,
+      rz: 0.14 + hash2D(157 + li * 5, 163, seed) * 0.14,
+    });
+  }
+
+  const multiSeaAngles: number[] = [];
+  const multiSeaCount = 2 + (hash2D(173, 179, seed) > 0.5 ? 1 : 0);
+  for (let si = 0; si < multiSeaCount; si++) {
+    multiSeaAngles.push(orientAngle + (si * Math.PI * 2) / multiSeaCount + (hash2D(181 + si, 191, seed) - 0.5) * 0.55);
+  }
+
+  const basinX = (hash2D(211, 223, seed) - 0.5) * 0.7;
+  const basinZ = (hash2D(227, 229, seed) - 0.5) * 0.7;
+  const plateauX = (hash2D(233, 239, seed) - 0.5) * 0.85;
+  const plateauZ = (hash2D(241, 251, seed) - 0.5) * 0.85;
+
+  const passAng1 = hash2D(263, 269, seed) * Math.PI;
+  const passAng2 = passAng1 + Math.PI * 0.42 + (hash2D(271, 277, seed) - 0.5) * 0.35;
+  const passCos1 = Math.cos(passAng1);
+  const passSin1 = Math.sin(passAng1);
+  const passCos2 = Math.cos(passAng2);
+  const passSin2 = Math.sin(passAng2);
+  const passOff1 = (hash2D(281, 283, seed) - 0.5) * 0.4;
+  const passOff2 = (hash2D(293, 307, seed) - 0.5) * 0.4;
+
+  const mountainBoostField = new Float32Array(total);
+  const passCarveField = new Float32Array(total);
+
+  let maxRaw = -Infinity;
+  let minRaw = Infinity;
+
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const sx = x * coordScale;
+      const sz = z * coordScale;
+      const tsx = x * terrainScale;
+      const tsz = z * terrainScale;
+
+      const e = perlinFbm(x, z, seed, terrainScale);
+      const warpX = tsx + (perlin2D(tsx + 40, tsz + 15, 96, seed + 131) - 0.5) * 34;
+      const warpZ = tsz + (perlin2D(tsx + 190, tsz + 75, 96, seed + 173) - 0.5) * 34;
+
+      const u1 = warpX * c1 - warpZ * s1;
+      const v1 = warpX * s1 + warpZ * c1;
+      const ridge1 = 1.0 - Math.abs(perlin2D(u1 * 0.8 + 120, v1 * 1.48 + 120, 76, seed + 201) * 2.0 - 1.0);
+
+      const u2 = warpX * c2 - warpZ * s2;
+      const v2 = warpX * s2 + warpZ * c2;
+      const ridge2 = 1.0 - Math.abs(perlin2D(u2 * 1.0 + 40, v2 * 1.45 + 200, 46, seed + 257) * 2.0 - 1.0);
+
+      const detailRidge =
+        1.0 - Math.abs(perlin2D(warpX * 1.35 + 80, warpZ * 1.35 + 160, 26, seed + 293) * 2.0 - 1.0);
+
+      const nx = (x - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
+      const nz = (z - MAP_SIZE * 0.5) / (MAP_SIZE * 0.5);
+      const coastWarp = (perlin2D(tsx + 90, tsz + 240, 66, seed + 443) - 0.5) * 0.34;
+      const rnx = (nx * oCos - nz * oSin) * scaleVar + coastWarp * 0.45;
+      const rnz = (nx * oSin + nz * oCos) * scaleVar + coastWarp * 0.35;
+      const edgeDist = Math.hypot(nx, nz);
+
+      let shapeBias = 0;
+      if (archetypeIndex === 0) {
+        shapeBias = 0.24 - Math.pow(Math.max(0, edgeDist + coastWarp * 0.35 - 0.52), 1.4) * 1.05;
+      } else if (archetypeIndex === 1) {
+        const centerDist = Math.hypot(rnx * 1.08, rnz * 0.94);
+        const outerLand = 0.22 - Math.max(0, edgeDist - 0.92) * 0.42;
+        const innerSea = Math.max(0, 0.46 - centerDist) * 1.15;
+        shapeBias = outerLand - innerSea;
+      } else if (archetypeIndex === 2) {
+        const cLeft = Math.hypot(rnx + 0.55, rnz * 0.9);
+        const cRight = Math.hypot(rnx - 0.55, rnz * 0.9);
+        const isthmusDist = Math.abs(rnz + Math.sin(rnx * 3.1) * 0.14);
+        const isthmus = Math.abs(rnx) < 0.62 ? Math.max(0, 0.24 - isthmusDist) * 1.45 : 0;
+        const twin = Math.max(0.28 - Math.max(0, cLeft - 0.34) * 0.95, 0.28 - Math.max(0, cRight - 0.34) * 0.95);
+        shapeBias = Math.max(twin, isthmus - 0.04) - Math.max(0, edgeDist - 0.94) * 0.45;
+      } else if (archetypeIndex === 3) {
+        const theta = Math.atan2(rnz, rnx);
+        const lobes = Math.sin(theta * 3 + seed * 0.01) * 0.15 + Math.cos(theta * 5 - coastWarp * 4) * 0.11;
+        const bayNoise = (perlin2D(tsx + 310, tsz + 55, 42, seed + 521) - 0.5) * 0.34;
+        shapeBias = 0.18 + lobes + bayNoise - Math.max(0, edgeDist - 0.68) * 0.85;
+      } else if (archetypeIndex === 4) {
+        shapeBias = 0.24 - Math.max(0, edgeDist - 0.98) * 0.55;
+        for (const lk of lakes) {
+          const ld = Math.hypot((nx - lk.x + coastWarp * 0.2) / lk.rx, (nz - lk.z + coastWarp * 0.15) / lk.rz);
+          if (ld < 1.15) shapeBias -= (1.15 - ld) * 0.62;
+        }
+      } else {
+        let drop = 0;
+        for (const sa of multiSeaAngles) {
+          const proj = nx * Math.cos(sa) + nz * Math.sin(sa) + coastWarp * 0.25;
+          drop += Math.max(0, proj - 0.30) * 0.52;
+        }
+        shapeBias = 0.22 - drop - Math.max(0, edgeDist - 0.88) * 0.35;
+      }
+
+      const peakCluster = Math.max(0, perlin2D(tsx * 1.25 + 150, tsz * 1.25 + 80, 56, seed + 613) - 0.36);
+      const ridgeChain = Math.pow(ridge1, 1.55) * 0.42 + Math.pow(ridge2, 1.75) * 0.26;
+      const basinDist = Math.hypot(nx - basinX, nz - basinZ);
+      const basinRim = Math.max(0, 1 - Math.abs(basinDist - 0.30) / 0.15) * 0.26;
+      const basinBowl = basinDist < 0.21 ? (0.21 - basinDist) * 0.72 : 0;
+      const plateauDist = Math.hypot((nx - plateauX) * 1.15, (nz - plateauZ) * 0.9);
+      const plateauLift = plateauDist < 0.26 ? 0.20 * Math.min(1, (0.26 - plateauDist) / 0.08) : 0;
+
+      const mBoost =
+        Math.pow(peakCluster / 0.64, 1.2) * 0.38 +
+        ridgeChain * 0.42 +
+        basinRim +
+        plateauLift -
+        basinBowl;
+      mountainBoostField[idx] = mBoost;
+
+      const dPass1 = Math.abs((nx - passOff1) * passSin1 - nz * passCos1 + Math.sin((nx * passCos1 + nz * passSin1) * 4.5) * 0.08);
+      const dPass2 = Math.abs((nx - passOff2) * passSin2 - nz * passCos2 + Math.cos((nx * passCos2 + nz * passSin2) * 4.2) * 0.08);
+      const p1 = dPass1 < 0.095 ? (0.095 - dPass1) / 0.095 : 0;
+      const p2 = dPass2 < 0.09 ? (0.09 - dPass2) / 0.09 : 0;
+      const passNoise = perlin2D(tsx + 260, tsz + 170, 72, seed + 307);
+      const passCut = Math.max(p1, p2) * 0.38 + Math.max(0, 0.42 - passNoise) * 0.10;
+      passCarveField[idx] = Math.max(p1, p2);
+
+      const rVal =
+        e * 0.46 +
+        shapeBias +
+        Math.pow(detailRidge, 2.2) * 0.05 +
+        mBoost * 0.36 -
+        passCut * 0.35;
+
+      rawField[idx] = rVal;
+      if (rVal > maxRaw) maxRaw = rVal;
+      if (rVal < minRaw) minRaw = rVal;
+
+      moistField[idx] =
+        perlin2D(sx + 310, sz + 90, 108, seed + 311) * 0.60 +
+        perlin2D(sx + 60, sz + 140, 44, seed + 359) * 0.28 +
+        perlin2D(sx + 180, sz + 220, 18, seed + 409) * 0.12;
+
+      plainsField[idx] =
+        perlin2D(sx + 90, sz + 280, 104, seed + 503) * 0.70 +
+        perlin2D(sx + 210, sz + 60, 34, seed + 547) * 0.30;
+    }
+  }
+
+  const rawSpan = Math.max(0.001, maxRaw - minRaw);
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < total; i++) {
+    const bin = Math.min(255, Math.max(0, Math.floor(((rawField[i] - minRaw) / rawSpan) * 255)));
+    hist[bin]++;
+  }
+  const archetypeSeaRatio =
+    archetypeIndex === 4
+      ? 0.12
+      : archetypeIndex === 0
+        ? 0.28
+        : archetypeIndex === 2
+          ? 0.29
+          : archetypeIndex === 3
+            ? 0.26
+            : cfg.seaRatioBase;
+  const targetSeaRatio = archetypeSeaRatio + hash2D(71, 103, seed) * 0.05;
+  const targetSeaCount = Math.floor(total * targetSeaRatio);
+  let acc = 0;
+  let seaBin = 72;
+  for (let b = 0; b < 256; b++) {
+    acc += hist[b];
+    if (acc >= targetSeaCount) {
+      seaBin = b;
+      break;
+    }
+  }
+  const seaNorm = Math.max(0.10, Math.min(0.62, (seaBin + 0.5) / 256));
+
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const i = z * MAP_SIZE + x;
+      const tsx = x * terrainScale;
+      const tsz = z * terrainScale;
+      const n = Math.min(1, Math.max(0, (rawField[i] - minRaw) / rawSpan));
+      if (n <= seaNorm) {
+        height[i] = 0.0;
+        waterHeight[i] = SEA_LEVEL;
+      } else {
+        const lt = (n - seaNorm) / Math.max(0.001, 1.0 - seaNorm);
+        const passFactor = passCarveField[i];
+        const boostedLt = Math.min(1, Math.max(0, lt + mountainBoostField[i] * 0.28 - passFactor * 0.42));
+        if (boostedLt < 0.20) height[i] = 0.5;
+        else if (boostedLt < 0.34) height[i] = 1.0;
+        else if (boostedLt < 0.44) height[i] = 1.5;
+        else if (boostedLt < 0.52) height[i] = 2.0;
+        else if (boostedLt < 0.60) height[i] = 3.0;
+        else if (boostedLt < 0.67) height[i] = 4.5;
+        else {
+          const mt = (boostedLt - 0.67) / 0.33;
+          const curve = mt < 0.55 ? Math.pow(mt / 0.55, 1.15) * 0.48 : 0.48 + Math.pow((mt - 0.55) / 0.45, 1.65) * 0.52;
+          let h = 4.5 + curve * (MAX_ELEVATION - 4.5);
+          if (h > 5.0) {
+            const altT = Math.min(1.0, (h - 5.0) / Math.max(1.0, MAX_ELEVATION - 5.0));
+            const gentleCrag = perlin2D(tsx, tsz, 24, seed + 701) * 2.0 - 1.0;
+            h = Math.max(4.5, Math.min(MAX_ELEVATION, h + gentleCrag * 0.55 * altT));
+          }
+          height[i] = snapHalf(h);
+        }
+        waterHeight[i] = 0.0;
+      }
+    }
+  }
+
+  // STEP 1.5: 外縁につながる本物の海（isOceanMask）を先に確定
+  // 孤立した内陸水たまりは沼地にせず、川・海付近以外は陸地(0.5)へ補正
+  const isOceanMask = new Uint8Array(total);
+  const oceanQueue = new Int32Array(total);
+  let qHead = 0;
+  let qTail = 0;
+  for (let x = 0; x < MAP_SIZE; x++) {
+    const topIdx = x;
+    const botIdx = (MAP_SIZE - 1) * MAP_SIZE + x;
+    if (height[topIdx] <= 0.0 && !isOceanMask[topIdx]) {
+      isOceanMask[topIdx] = 1;
+      oceanQueue[qTail++] = topIdx;
+    }
+    if (height[botIdx] <= 0.0 && !isOceanMask[botIdx]) {
+      isOceanMask[botIdx] = 1;
+      oceanQueue[qTail++] = botIdx;
+    }
+  }
+  for (let z = 1; z < MAP_SIZE - 1; z++) {
+    const lIdx = z * MAP_SIZE;
+    const rIdx = z * MAP_SIZE + (MAP_SIZE - 1);
+    if (height[lIdx] <= 0.0 && !isOceanMask[lIdx]) {
+      isOceanMask[lIdx] = 1;
+      oceanQueue[qTail++] = lIdx;
+    }
+    if (height[rIdx] <= 0.0 && !isOceanMask[rIdx]) {
+      isOceanMask[rIdx] = 1;
+      oceanQueue[qTail++] = rIdx;
+    }
+  }
+  while (qHead < qTail) {
+    const idx = oceanQueue[qHead++];
+    const cx = idx % MAP_SIZE;
+    const cz = (idx / MAP_SIZE) | 0;
+    const nbs = [[cx + 1, cz], [cx - 1, cz], [cx, cz + 1], [cx, cz - 1]];
+    for (const [nx, nz] of nbs) {
+      if (!inBounds(nx, nz, MAP_SIZE)) continue;
+      const nIdx = nz * MAP_SIZE + nx;
+      if (!isOceanMask[nIdx] && height[nIdx] <= 0.0) {
+        isOceanMask[nIdx] = 1;
+        oceanQueue[qTail++] = nIdx;
+      }
+    }
+  }
+  // 孤立水たまりを海扱いしない（陸地へ整地）
+  const oceanCoords: Array<{ x: number; z: number }> = [];
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      if (height[idx] <= 0.0 && !isOceanMask[idx]) {
+        height[idx] = SEA_LEVEL;
+        waterHeight[idx] = 0.0;
+      } else if (isOceanMask[idx]) {
+        // 沿岸のみリスト化（高速な最寄り海探索用）
+        const adjLand =
+          (x > 0 && height[idx - 1] > 0) ||
+          (x < MAP_SIZE - 1 && height[idx + 1] > 0) ||
+          (z > 0 && height[idx - MAP_SIZE] > 0) ||
+          (z < MAP_SIZE - 1 && height[idx + MAP_SIZE] > 0);
+        if (adjLand) oceanCoords.push({ x, z });
+      }
+    }
+  }
+  if (oceanCoords.length === 0) return null;
+
+  // STEP 2: 指示書17準拠の河川生成
+  // (1) 水源選定 → (2) 最寄り海接続点＆方角 → (3) 高い所へ登らず急な下り・方角優先で進行（迂回あり）
+  // → (4) 直角を滑らかに蛇行＆緩傾斜で拡幅 → 不可なら別の水源を選び直す
+  const isRiverMask = new Uint8Array(total);
+  const riverLevelField = new Float32Array(total).fill(-1);
+  const rivers: Array<Array<{ x: number; z: number }>> = [];
+  const headwatersChosen: Array<{ x: number; z: number }> = [];
+  const rng = createRng(seed ^ 0x51a7c3);
+
+  const candSources: Array<{ x: number; z: number; h: number; rank: number }> = [];
+  for (let z = 8; z < MAP_SIZE - 8; z += 4) {
+    for (let x = 8; x < MAP_SIZE - 8; x += 4) {
+      const jx = Math.max(4, Math.min(MAP_SIZE - 5, x + Math.floor((hash2D(x, z, seed + 613) - 0.5) * 3)));
+      const jz = Math.max(4, Math.min(MAP_SIZE - 5, z + Math.floor((hash2D(x, z, seed + 619) - 0.5) * 3)));
+      const h = height[jz * MAP_SIZE + jx];
+      if (h >= cfg.riverMinHeadwaterHeight && h <= cfg.riverMaxHeadwaterHeight) {
+        const noiseBonus = perlin2D(jx * coordScale, jz * coordScale, 52, seed + 4153) * 1.6;
+        candSources.push({ x: jx, z: jz, h, rank: h + noiseBonus });
+      }
+    }
+  }
+  candSources.sort((a, b) => b.rank - a.rank);
+
+  const findNearestSeaPt = (sx: number, sz: number) => {
+    let best = oceanCoords[0];
+    let bestD = Infinity;
+    for (let i = 0; i < oceanCoords.length; i += Math.max(1, Math.floor(oceanCoords.length / 600))) {
+      const c = oceanCoords[i];
+      const d = (c.x - sx) * (c.x - sx) + (c.z - sz) * (c.z - sz);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best;
+  };
+
+  /**
+   * 厳密に現在の水位以下だけを通り、海または既存川（水位<=currentWater）へ到達できる迂回経路を探す
+   */
+  const findDownhillDetour = (
+    startX: number,
+    startZ: number,
+    maxWaterH: number,
+    goalX: number,
+    goalZ: number,
+    visitedGlobal: Uint8Array
+  ): Array<{ x: number; z: number }> | null => {
+    const startIdx = startZ * MAP_SIZE + startX;
+    const seen = new Uint8Array(total);
+    const parent = new Int32Array(total).fill(-1);
+    const q = new Int32Array(total);
+    let qh = 0;
+    let qt = 0;
+    seen[startIdx] = 1;
+    q[qt++] = startIdx;
+    const maxExpand = 1400;
+    let expanded = 0;
+    let foundIdx = -1;
+    let bestFallbackIdx = -1;
+    let bestFallbackScore = Infinity;
+
+    while (qh < qt && expanded < maxExpand) {
+      const idx = q[qh++];
+      expanded++;
+      const cx = idx % MAP_SIZE;
+      const cz = (idx / MAP_SIZE) | 0;
+      const ch = height[idx];
+
+      if (idx !== startIdx) {
+        if (isOceanMask[idx] || (isRiverMask[idx] && riverLevelField[idx] <= maxWaterH + 1e-4)) {
+          foundIdx = idx;
+          break;
+        }
+        const distToGoal = Math.hypot(cx - goalX, cz - goalZ);
+        if (ch < maxWaterH - 1e-4 && distToGoal < bestFallbackScore) {
+          bestFallbackScore = distToGoal;
+          bestFallbackIdx = idx;
+        }
+      }
+
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (const [dx, dz] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (!inBounds(nx, nz, MAP_SIZE)) continue;
+        const nIdx = nz * MAP_SIZE + nx;
+        if (seen[nIdx]) continue;
+        if (nIdx !== startIdx && visitedGlobal[nIdx]) continue;
+        const nh = height[nIdx];
+        // 高い場所へは絶対に登らない
+        if (nh > maxWaterH + 1e-4) continue;
+        seen[nIdx] = 1;
+        parent[nIdx] = idx;
+        q[qt++] = nIdx;
+      }
+    }
+
+    const endIdx = foundIdx >= 0 ? foundIdx : bestFallbackIdx;
+    if (endIdx < 0 || endIdx === startIdx) return null;
+    const out: Array<{ x: number; z: number }> = [];
+    let cur = endIdx;
+    while (cur >= 0 && cur !== startIdx) {
+      out.push({ x: cur % MAP_SIZE, z: (cur / MAP_SIZE) | 0 });
+      cur = parent[cur];
+    }
+    out.reverse();
+    return out;
+  };
+
+  /**
+   * 連続する直角（L字）コーナーを滑らかに丸めつつ、高所を避ける
+   */
+  const smoothRightAngles = (raw: Array<{ x: number; z: number }>): Array<{ x: number; z: number }> => {
+    if (raw.length < 4) return raw;
+    const out = raw.slice();
+    for (let i = 1; i < out.length - 1; i++) {
+      const a = out[i - 1];
+      const b = out[i];
+      const c = out[i + 1];
+      const d1x = b.x - a.x;
+      const d1z = b.z - a.z;
+      const d2x = c.x - b.x;
+      const d2z = c.z - b.z;
+      // 90度折れ曲がりの場合、対角側の高さが低ければ自然なカーブへ
+      if (Math.abs(d1x) + Math.abs(d1z) === 1 && Math.abs(d2x) + Math.abs(d2z) === 1 && d1x * d2x + d1z * d2z === 0) {
+        const altX = a.x + d2x;
+        const altZ = a.z + d2z;
+        if (inBounds(altX, altZ, MAP_SIZE)) {
+          const altIdx = altZ * MAP_SIZE + altX;
+          const bIdx = b.z * MAP_SIZE + b.x;
+          if (height[altIdx] <= height[bIdx] && rng() < 0.38) {
+            out[i] = { x: altX, z: altZ };
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const carveRiverTile = (x: number, z: number, flowStrength: number, waterLevelHere: number) => {
+    const idx = z * MAP_SIZE + x;
+    const clampedLevel = Math.max(SEA_LEVEL, snapHalf(waterLevelHere));
+    isRiverMask[idx] = 1;
+    riverFlow[idx] = Math.max(riverFlow[idx], flowStrength);
+    riverLevelField[idx] = riverLevelField[idx] < 0 ? clampedLevel : Math.min(riverLevelField[idx], clampedLevel);
+    height[idx] = Math.min(height[idx], clampedLevel);
+    waterHeight[idx] = Math.max(waterHeight[idx], height[idx] + 0.12);
+  };
+
+  for (const hw of candSources) {
+    if (rivers.length >= cfg.riverMaxCount) break;
+    if (headwatersChosen.some((p) => Math.hypot(p.x - hw.x, p.z - hw.z) < cfg.riverMinHeadwaterSpacing)) {
+      continue;
+    }
+
+    const seaPt = findNearestSeaPt(hw.x, hw.z);
+    const totalDist = Math.hypot(seaPt.x - hw.x, seaPt.z - hw.z);
+    if (totalDist < cfg.riverMinLength * 0.65) continue;
+
+    const genDirX = (seaPt.x - hw.x) / Math.max(1, totalDist);
+    const genDirZ = (seaPt.z - hw.z) / Math.max(1, totalDist);
+    const perpGenX = -genDirZ;
+    const perpGenZ = genDirX;
+    const meanderPhase = rng() * Math.PI * 2;
+    const meanderFreq = 0.11 + rng() * 0.08;
+
+    const path: Array<{ x: number; z: number }> = [{ x: hw.x, z: hw.z }];
+    const visited = new Uint8Array(total);
+    visited[hw.z * MAP_SIZE + hw.x] = 1;
+
+    let cx = hw.x;
+    let cz = hw.z;
+    let curLevel = height[cz * MAP_SIZE + cx];
+    let lastDx = 0;
+    let lastDz = 0;
+    let reachedSea = false;
+    let failed = false;
+
+    for (let step = 0; step < Math.max(220, Math.round(MAP_SIZE * 1.9)); step++) {
+      const cIdx = cz * MAP_SIZE + cx;
+      if (isOceanMask[cIdx]) {
+        reachedSea = true;
+        break;
+      }
+      if (step > 4 && isRiverMask[cIdx] && riverLevelField[cIdx] <= curLevel + 1e-4) {
+        reachedSea = true;
+        break;
+      }
+
+      const toSeaDist = Math.hypot(seaPt.x - cx, seaPt.z - cz);
+      const tDirX = (seaPt.x - cx) / Math.max(1, toSeaDist);
+      const tDirZ = (seaPt.z - cz) / Math.max(1, toSeaDist);
+      const meanderSwing = Math.sin(step * meanderFreq + meanderPhase) * 0.55;
+
+      let bestX = -1;
+      let bestZ = -1;
+      let bestScore = -Infinity;
+
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (const [dx, dz] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (!inBounds(nx, nz, MAP_SIZE)) continue;
+        const nIdx = nz * MAP_SIZE + nx;
+        if (visited[nIdx]) continue;
+        const nh = height[nIdx];
+        // 絶対に上り坂へは進まない（水源より高い場所や直前の川面より高い場所を回避）
+        if (nh > curLevel + 1e-4) continue;
+
+        const drop = Math.max(0, curLevel - nh); // 急な下りほど高評価
+        const seaAlign = dx * tDirX + dz * tDirZ;
+        const baseAlign = dx * genDirX + dz * genDirZ;
+        const meanderAlign = (dx * perpGenX + dz * perpGenZ) * meanderSwing;
+        // 直角の連続を抑え、適度に直進慣性を与える
+        const straightBonus = dx === lastDx && dz === lastDz ? 0.34 : 0;
+        const seaHitBonus = isOceanMask[nIdx] ? 100 : isRiverMask[nIdx] && riverLevelField[nIdx] <= curLevel + 1e-4 ? 60 : 0;
+
+        const score =
+          seaHitBonus +
+          drop * 2.25 +
+          seaAlign * 1.15 +
+          baseAlign * 0.55 +
+          meanderAlign +
+          straightBonus +
+          (rng() - 0.5) * 0.22;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestX = nx;
+          bestZ = nz;
+        }
+      }
+
+      if (bestX < 0) {
+        // 周囲が高い土地で塞がれている場合、現在水位以下で迂回ルートを探す
+        const detour = findDownhillDetour(cx, cz, curLevel, seaPt.x, seaPt.z, visited);
+        if (!detour || detour.length === 0) {
+          failed = true;
+          break;
+        }
+        for (const dp of detour) {
+          const dIdx = dp.z * MAP_SIZE + dp.x;
+          if (!visited[dIdx]) {
+            visited[dIdx] = 1;
+            path.push(dp);
+          }
+          curLevel = Math.min(curLevel, height[dIdx]);
+        }
+        const tail = path[path.length - 1];
+        const prev = path[Math.max(0, path.length - 2)];
+        lastDx = tail.x - prev.x;
+        lastDz = tail.z - prev.z;
+        cx = tail.x;
+        cz = tail.z;
+        continue;
+      }
+
+      const nIdx = bestZ * MAP_SIZE + bestX;
+      visited[nIdx] = 1;
+      path.push({ x: bestX, z: bestZ });
+      curLevel = Math.min(curLevel, height[nIdx]);
+      lastDx = bestX - cx;
+      lastDz = bestZ - cz;
+      cx = bestX;
+      cz = bestZ;
+    }
+
+    if (failed || !reachedSea || path.length < cfg.riverMinLength) {
+      // この水源からは下りで海へ届かないため、別の水源候補を試す
+      continue;
+    }
+
+    const smoothed = smoothRightAngles(path);
+    rivers.push(smoothed);
+    headwatersChosen.push({ x: hw.x, z: hw.z });
+
+    // 川幅：傾斜が緩くなるにつれて拡幅（単調非増加の水位を厳密維持）
+    let prevWater = Math.max(SEA_LEVEL, height[smoothed[0].z * MAP_SIZE + smoothed[0].x]);
+    const pathLevels = new Float32Array(smoothed.length);
+    for (let i = 0; i < smoothed.length; i++) {
+      const pIdx = smoothed[i].z * MAP_SIZE + smoothed[i].x;
+      const lvl = Math.min(prevWater, Math.max(SEA_LEVEL, height[pIdx]));
+      pathLevels[i] = lvl;
+      prevWater = lvl;
+    }
+
+    for (let i = 0; i < smoothed.length; i++) {
+      const pt = smoothed[i];
+      if (isOceanMask[pt.z * MAP_SIZE + pt.x]) continue;
+      const level = pathLevels[i];
+      const progress = i / Math.max(1, smoothed.length - 1);
+
+      // 局所傾斜（前後3マスの落差）
+      const backLvl = pathLevels[Math.max(0, i - 3)];
+      const fwdLvl = pathLevels[Math.min(smoothed.length - 1, i + 3)];
+      const localDrop = Math.max(0, backLvl - fwdLvl);
+      const flatness = Math.max(0, 1 - localDrop / 1.5);
+
+      // 急な上流は1マス、傾斜が緩くなったら2マス、平地の下流は最大3マス
+      const widthScore = flatness * 0.52 + progress * 0.58;
+      const width = widthScore >= 0.78 && progress > 0.35 ? 3 : widthScore >= 0.45 && progress > 0.16 ? 2 : 1;
+      const strength = 0.4 + progress * 0.6;
+      carveRiverTile(pt.x, pt.z, strength, level);
+
+      if (width >= 2) {
+        const prevPt = smoothed[Math.max(0, i - 1)];
+        const nextPt = smoothed[Math.min(smoothed.length - 1, i + 1)];
+        const tx = nextPt.x - prevPt.x;
+        const tz = nextPt.z - prevPt.z;
+        const ox = Math.abs(tx) >= Math.abs(tz) ? 0 : 1;
+        const oz = Math.abs(tx) >= Math.abs(tz) ? 1 : 0;
+        const side1x = pt.x + ox;
+        const side1z = pt.z + oz;
+        if (inBounds(side1x, side1z, MAP_SIZE) && !isOceanMask[side1z * MAP_SIZE + side1x]) {
+          if (height[side1z * MAP_SIZE + side1x] <= level + 1.0) {
+            carveRiverTile(side1x, side1z, strength * 0.9, level);
+          }
+        }
+        if (width >= 3) {
+          const side2x = pt.x - ox;
+          const side2z = pt.z - oz;
+          if (inBounds(side2x, side2z, MAP_SIZE) && !isOceanMask[side2z * MAP_SIZE + side2x]) {
+            if (height[side2z * MAP_SIZE + side2x] <= level + 1.0) {
+              carveRiverTile(side2x, side2z, strength * 0.85, level);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (rivers.length === 0) return null;
+
+  // 勾配（slope）再算出
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const h = height[idx];
+      let maxDiff = 0;
+      if (x > 0) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx - 1]));
+      if (x < MAP_SIZE - 1) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx + 1]));
+      if (z > 0) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx - MAP_SIZE]));
+      if (z < MAP_SIZE - 1) maxDiff = Math.max(maxDiff, Math.abs(h - height[idx + MAP_SIZE]));
+      slope[idx] = maxDiff;
+    }
+  }
+
+  // 川からの距離（riverDist）BFS
+  const riverDist = new Uint16Array(total).fill(65535);
+  const rdQueue = new Int32Array(total);
+  let rdH = 0;
+  let rdT = 0;
+  for (let i = 0; i < total; i++) {
+    if (isRiverMask[i] === 1) {
+      riverDist[i] = 0;
+      rdQueue[rdT++] = i;
+    }
+  }
+  while (rdH < rdT) {
+    const idx = rdQueue[rdH++];
+    const cx = idx % MAP_SIZE;
+    const cz = (idx / MAP_SIZE) | 0;
+    const nd = riverDist[idx] + 1;
+    if (nd > 14) continue;
+    const nbs = [[cx + 1, cz], [cx - 1, cz], [cx, cz + 1], [cx, cz - 1]];
+    for (const [nx, nz] of nbs) {
+      if (!inBounds(nx, nz, MAP_SIZE)) continue;
+      const nIdx = nz * MAP_SIZE + nx;
+      if (riverDist[nIdx] > nd) {
+        riverDist[nIdx] = nd;
+        rdQueue[rdT++] = nIdx;
+      }
+    }
+  }
+
+  // 海からの距離（oceanDist）BFS
+  const oceanDist = new Uint16Array(total).fill(65535);
+  const odQueue = new Int32Array(total);
+  let odH = 0;
+  let odT = 0;
+  for (let i = 0; i < total; i++) {
+    if (isOceanMask[i] === 1) {
+      oceanDist[i] = 0;
+      odQueue[odT++] = i;
+    }
+  }
+  while (odH < odT) {
+    const idx = odQueue[odH++];
+    const cx = idx % MAP_SIZE;
+    const cz = (idx / MAP_SIZE) | 0;
+    const nd = oceanDist[idx] + 1;
+    if (nd > 14) continue;
+    const nbs = [[cx + 1, cz], [cx - 1, cz], [cx, cz + 1], [cx, cz - 1]];
+    for (const [nx, nz] of nbs) {
+      if (!inBounds(nx, nz, MAP_SIZE)) continue;
+      const nIdx = nz * MAP_SIZE + nx;
+      if (oceanDist[nIdx] > nd) {
+        oceanDist[nIdx] = nd;
+        odQueue[odT++] = nIdx;
+      }
+    }
+  }
+
+  // STEP 3: 指示書17のバイオーム割当
+  // - 沼地は川・海から5〜10マス以内のみ（他には絶対に出ない）
+  // - 川岸の沼地は塊状で最大30%以下（残りは建築可能な陸地・水源性の岩の配置候補）
+  // - 海辺は砂と沼地が混ざらず、それぞれ別の塊として存在
+  const tiles: TileData[] = new Array(total);
+  const biomeCounts: Record<BiomeType, number> = {
+    water: 0,
+    swamp: 0,
+    plains: 0,
+    sand: 0,
+    forest: 0,
+    mountain: 0,
+    snow: 0,
+  };
+
+  // 川岸候補を集め、クラスタースコア上位26%〜28%（<=30%厳守）を沼地候補に限定
+  const riverBankBand: Array<{ idx: number; score: number }> = [];
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      if (isOceanMask[idx] || isRiverMask[idx]) continue;
+      const rd = riverDist[idx];
+      const h = height[idx];
+      const sl = slope[idx];
+      if (rd >= 1 && rd <= 8 && h >= SEA_LEVEL && h <= cfg.swampMaxHeight + 0.5 && sl <= 0.5) {
+        const localRadius = 5 + Math.floor(perlin2D(x * 1.1, z * 1.1, 20, seed + 1237) * 5); // 5〜9マス
+        if (rd <= localRadius) {
+          const cluster =
+            perlin2D(x * 1.0, z * 1.0, 14, seed + 1423) * 0.72 +
+            perlin2D(x * 2.0, z * 2.0, 8, seed + 1571) * 0.28;
+          riverBankBand.push({ idx, score: cluster });
+        }
+      }
+    }
+  }
+  riverBankBand.sort((a, b) => b.score - a.score);
+  const riverSwampAllowed = new Uint8Array(total);
+  const maxRiverSwampCount = Math.floor(riverBankBand.length * 0.28); // 30%以下を厳守
+  for (let i = 0; i < maxRiverSwampCount; i++) {
+    if (riverBankBand[i].score >= 0.53) {
+      riverSwampAllowed[riverBankBand[i].idx] = 1;
+    }
+  }
+
+  for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+      const idx = z * MAP_SIZE + x;
+      const h = height[idx];
+      const sl = slope[idx];
+      const rd = riverDist[idx];
+      const od = oceanDist[idx];
+      const m = moistField[idx];
+      const p = plainsField[idx];
+      const isRiver = isRiverMask[idx] === 1;
+      const isSea = isOceanMask[idx] === 1 && !isRiver;
+
+      let biome: BiomeType;
+      let surface: SurfaceType;
+      let buildable = false;
+
+      if (isSea || isRiver || h <= 0.0) {
+        biome = 'water';
+        surface = 'water';
+        buildable = false;
+      } else if (h >= cfg.snowMinHeight) {
+        biome = 'snow';
+        surface = 'snow';
+        buildable = false;
+      } else if (h >= cfg.mountainMinHeight) {
+        biome = 'mountain';
+        surface = 'rock';
+        buildable = h <= cfg.mountainMinHeight + 1.5 && sl <= 0.5;
+      } else {
+        const coastBandMax = 5 + Math.floor(perlin2D(x * 0.8, z * 0.8, 22, seed + 887) * 5); // 5〜9マス
+        const inSeaBand = od >= 1 && od <= coastBandMax && h <= 1.5;
+        // 海辺のゾーン分け（砂と沼地が混ざらず別々の塊になるよう排他的な領域ノイズで分離）
+        const coastZone = perlin2D(x * 1.0, z * 1.0, 26, seed + 1789);
+
+        if (inSeaBand && coastZone >= 0.60 && sl <= 0.5) {
+          // 海辺の沼地クラスタ
+          biome = 'swamp';
+          surface = 'swamp';
+          buildable = false;
+        } else if (inSeaBand && coastZone <= 0.44) {
+          // 海辺の砂浜クラスタ（沼地とは別塊）
+          biome = 'sand';
+          surface = 'sand';
+          buildable = sl === 0;
+        } else if (!inSeaBand && rd >= 1 && rd <= 10 && riverSwampAllowed[idx] === 1) {
+          // 川岸の沼地クラスタ（全体30%以下）
+          biome = 'swamp';
+          surface = 'swamp';
+          buildable = false;
+        } else if (h >= 0.5 && h <= 6.0 && m > 0.48 && p < 0.62) {
+          biome = 'forest';
+          surface = 'forest';
+          buildable = sl === 0;
+        } else {
+          biome = 'plains';
+          surface = 'plains';
+          buildable = sl === 0;
+        }
+      }
+
+      biomeCounts[biome]++;
+      tiles[idx] = {
+        x,
+        z,
+        height: h,
+        waterHeight: waterHeight[idx],
+        riverFlow: riverFlow[idx],
+        slope: sl,
+        buildable,
+        biome,
+        surface,
+        isRiver,
+        waterKind: isRiver ? 'river' : isSea || h <= 0.0 ? 'sea' : 'none',
+        isFord: false,
+        moisture: m,
+        buildingId: null,
+        nationId: -1,
+        hasDecor: false,
+        road: 'none',
+        roadNationId: -1,
+      };
+    }
+  }
+
+  // 全バイオーム最小件数確認
+  const minRequired: Record<BiomeType, number> = {
+    water: 100,
+    swamp: 15,
+    plains: 400,
+    sand: 15,
+    forest: 250,
+    mountain: 80,
+    snow: 10,
+  };
+  for (const key of Object.keys(minRequired) as BiomeType[]) {
+    if (biomeCounts[key] < minRequired[key]) {
+      return null;
+    }
+  }
+
+  const comp = computeLandComponents(tiles, MAP_SIZE);
+  const mainComp = findMainConnectedComponent(comp);
+  if (mainComp < 0) return null;
+
+  const candidates = collectCapitalCandidatesInComponent(tiles, MAP_SIZE, comp, mainComp);
+  if (candidates.length < cfg.requiredCapitalSpots) return null;
+
+  let picked = greedySelectSpaced(
+    candidates,
+    [],
+    cfg.requiredCapitalSpots,
+    GAME_CONFIG.enemies.preferredMinDistance,
+    rng
+  );
+  if (!picked) {
+    picked = greedySelectSpaced(
+      candidates,
+      [],
+      cfg.requiredCapitalSpots,
+      GAME_CONFIG.enemies.fallbackMinDistance,
+      rng
+    );
+  }
+  if (!picked) return null;
+
+  return {
+    size: MAP_SIZE,
+    seed: seedStr,
+    numericSeed: seed,
+    tiles,
+    rivers,
+    biomeCounts,
+    capitalSpots: picked.map((p) => ({ x: p.x, z: p.z })),
+  };
+}
+
+/**
+ * 200×200マップ生成 v2（指示書17：川単調降下・迂回・緩傾斜拡幅・自然蛇行／沼地は川海5〜10マス以内・川岸30%以下・海辺の砂と沼地は別塊）
+ */
+export function generateMap(seedStr: string): MapData {
+  const baseSeed = hashSeedString(seedStr || 'FLAME_AND_SPEAR');
+  for (let attempt = 0; attempt < GAME_CONFIG.map.maxMapGenRetries; attempt++) {
+    const derived = (baseSeed + Math.imul(attempt, 2654435761)) >>> 0;
+    const map = generateSingleAttemptV2(seedStr, derived);
+    if (map) {
+      return map;
+    }
+  }
+  // フォールバック：必ず5つの完全平地・全バイオーム・川・適切な沼地＆砂浜配置を返す
+  return generateRelaxedFallbackV2(seedStr, (baseSeed ^ 0xc5c5c5c5) >>> 0);
+}
+
+function generateRelaxedFallbackV2(seedStr: string, seed: number): MapData {
+  const base = generateRelaxedFallback(seedStr, seed);
+  // フォールバックでも「沼地は川・海から5〜10マス以内のみ」を厳守
+  const size = base.size;
+  const total = size * size;
+  const nearWater = new Uint16Array(total).fill(65535);
+  const q = new Int32Array(total);
+  let qh = 0;
+  let qt = 0;
+  for (let i = 0; i < total; i++) {
+    const t = base.tiles[i];
+    if (t.biome === 'water' || t.isRiver) {
+      nearWater[i] = 0;
+      q[qt++] = i;
+    }
+  }
+  while (qh < qt) {
+    const idx = q[qh++];
+    const cx = idx % size;
+    const cz = (idx / size) | 0;
+    const nd = nearWater[idx] + 1;
+    if (nd > 10) continue;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (!inBounds(nx, nz, size)) continue;
+      const nIdx = nz * size + nx;
+      if (nearWater[nIdx] > nd) {
+        nearWater[nIdx] = nd;
+        q[qt++] = nIdx;
+      }
+    }
+  }
+  const counts: Record<BiomeType, number> = {
+    water: 0, swamp: 0, plains: 0, sand: 0, forest: 0, mountain: 0, snow: 0,
+  };
+  for (let i = 0; i < total; i++) {
+    const t = base.tiles[i];
+    if (t.biome === 'swamp' && nearWater[i] > 10) {
+      t.biome = 'plains';
+      t.surface = 'plains';
+      t.buildable = t.slope === 0;
+    }
+    counts[t.biome]++;
+  }
+  base.biomeCounts = counts;
+  return base;
 }
 
 function generateRelaxedFallback(seedStr: string, seed: number): MapData {

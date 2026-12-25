@@ -27,13 +27,16 @@ export type CheatNumericKey =
   // 時間
   | 'gameSpeedMult'
   | 'treeRegrowthDays'
-  | 'rockRegrowthDays'
   // 資源
   | 'productionMult'
   | 'gatherTimeMult'
   | 'carrierMaxLoad'
   | 'carrierLoadMinPerUnit'
   | 'storageCapMult'
+  | 'rockWaterCap'
+  | 'rockMountainCap'
+  | 'rockWaterDailySpawn'
+  | 'rockMountainDailySpawn'
   // 人
   | 'moveSpeedMult'
   | 'houseCapacity'
@@ -102,13 +105,16 @@ export const CHEAT_PARAM_DEFS: CheatParamDef[] = [
   // 時間
   { key: 'gameSpeedMult', category: 'time', label: 'ゲーム速度倍率', unit: '倍', defaultValue: 1, min: 0.25, max: 10, step: 0.25, scoped: false },
   { key: 'treeRegrowthDays', category: 'time', label: '木の再生日数', unit: '日', defaultValue: 14, min: 0.5, max: 60, step: 0.5, scoped: false },
-  { key: 'rockRegrowthDays', category: 'time', label: '岩の再生日数', unit: '日', defaultValue: 20, min: 0.5, max: 60, step: 0.5, scoped: false },
   // 資源
   { key: 'productionMult', category: 'resource', label: '生産量倍率', unit: '倍', defaultValue: 1, min: 0.1, max: 10, step: 0.1, scoped: true },
   { key: 'gatherTimeMult', category: 'resource', label: '採取時間倍率', unit: '倍', defaultValue: 1, min: 0.1, max: 5, step: 0.1, scoped: true },
   { key: 'carrierMaxLoad', category: 'resource', label: '荷運び運べる量', unit: '個', defaultValue: 30, min: 5, max: 200, step: 5, scoped: true },
   { key: 'carrierLoadMinPerUnit', category: 'resource', label: '荷の積み下ろし時間', unit: '分/個', defaultValue: 1, min: 0.1, max: 5, step: 0.1, scoped: true },
   { key: 'storageCapMult', category: 'resource', label: '倉庫容量倍率', unit: '倍', defaultValue: 1, min: 0.5, max: 10, step: 0.5, scoped: true },
+  { key: 'rockWaterCap', category: 'resource', label: '水源性の岩の上限', unit: '個', defaultValue: 200, min: 0, max: 1000, step: 10, scoped: false },
+  { key: 'rockMountainCap', category: 'resource', label: '山性の岩の上限', unit: '個', defaultValue: 100, min: 0, max: 500, step: 10, scoped: false },
+  { key: 'rockWaterDailySpawn', category: 'resource', label: '水源性の岩1日生成', unit: '個/日', defaultValue: 15, min: 0, max: 100, step: 1, scoped: false },
+  { key: 'rockMountainDailySpawn', category: 'resource', label: '山性の岩1日生成', unit: '個/日', defaultValue: 8, min: 0, max: 60, step: 1, scoped: false },
   // 人
   { key: 'moveSpeedMult', category: 'human', label: '移動速度倍率', unit: '倍', defaultValue: 1, min: 0.25, max: 5, step: 0.25, scoped: true },
   { key: 'houseCapacity', category: 'human', label: '住居の定員', unit: '人', defaultValue: 5, min: 1, max: 30, step: 1, scoped: true },

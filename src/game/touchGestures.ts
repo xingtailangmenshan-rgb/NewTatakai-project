@@ -7,6 +7,7 @@
  * 高精度マルチタッチジェスチャーマネージャー (1本指：タップ/パン、2本指：ピンチズーム・回転・パン)
  */
 export interface TouchGestureManager {
+  reset: () => void;
   dispose: () => void;
 }
 
@@ -28,6 +29,14 @@ export function initTouchGestureManager(
   let isDragging = false;
   let isTapCandidate = false;
   let startTime = 0;
+
+  const reset = () => {
+    touches.clear();
+    isDragging = false;
+    isTapCandidate = false;
+    lastDist = 0;
+    lastAngle = 0;
+  };
 
   const isUiTarget = (target: EventTarget | null): boolean => {
     if (callbacks.isBlocked?.()) return true;
@@ -68,9 +77,11 @@ export function initTouchGestureManager(
 
   const onTouchStart = (e: TouchEvent) => {
     if (isUiTarget(e.target)) {
-      touches.clear();
-      isDragging = false;
-      isTapCandidate = false;
+      reset();
+      // iPad Safariでモーダル上やブロック中に二本指ピンチすると画面全体が縮小されるため抑止
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
       return;
     }
 
@@ -101,13 +112,14 @@ export function initTouchGestureManager(
   };
 
   const onTouchMove = (e: TouchEvent) => {
-    if (touches.size === 0) return;
     if (isUiTarget(e.target)) {
-      touches.clear();
-      isDragging = false;
-      isTapCandidate = false;
+      reset();
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
       return;
     }
+    if (touches.size === 0) return;
 
     e.preventDefault();
 
@@ -161,9 +173,7 @@ export function initTouchGestureManager(
 
   const onTouchEnd = (e: TouchEvent) => {
     if (isUiTarget(e.target)) {
-      touches.clear();
-      isDragging = false;
-      isTapCandidate = false;
+      reset();
       return;
     }
 
@@ -189,17 +199,46 @@ export function initTouchGestureManager(
     }
   };
 
+  const preventNativeGesture = (e: Event) => {
+    e.preventDefault();
+  };
+
+  const onWindowMultiTouchBlock = (e: TouchEvent) => {
+    if (e.touches.length >= 2) {
+      e.preventDefault();
+    }
+  };
+
+  const onVisibilityOrBlur = () => {
+    reset();
+  };
+
   domElement.addEventListener('touchstart', onTouchStart, { passive: false });
   domElement.addEventListener('touchmove', onTouchMove, { passive: false });
   domElement.addEventListener('touchend', onTouchEnd, { passive: false });
   domElement.addEventListener('touchcancel', onTouchEnd, { passive: false });
+  // Safari/iPadOS 固有のピンチ拡大縮小ジェスチャーをアプリ全体で無効化
+  document.addEventListener('gesturestart', preventNativeGesture, { passive: false });
+  document.addEventListener('gesturechange', preventNativeGesture, { passive: false });
+  document.addEventListener('gestureend', preventNativeGesture, { passive: false });
+  document.addEventListener('touchmove', onWindowMultiTouchBlock, { passive: false });
+  window.addEventListener('blur', onVisibilityOrBlur);
+  document.addEventListener('visibilitychange', onVisibilityOrBlur);
 
   return {
+    reset,
     dispose: () => {
+      reset();
       domElement.removeEventListener('touchstart', onTouchStart);
       domElement.removeEventListener('touchmove', onTouchMove);
       domElement.removeEventListener('touchend', onTouchEnd);
       domElement.removeEventListener('touchcancel', onTouchEnd);
+      document.removeEventListener('gesturestart', preventNativeGesture);
+      document.removeEventListener('gesturechange', preventNativeGesture);
+      document.removeEventListener('gestureend', preventNativeGesture);
+      document.removeEventListener('touchmove', onWindowMultiTouchBlock);
+      window.removeEventListener('blur', onVisibilityOrBlur);
+      document.removeEventListener('visibilitychange', onVisibilityOrBlur);
     },
   };
 }

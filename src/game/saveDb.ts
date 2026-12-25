@@ -42,8 +42,14 @@ export interface SavedDecorState {
   removedAtHours: number | null;
   removedByLumberId: string | null;
   variant?: 'green' | 'sakura'; // 仕様書11：木の種類を生成時に確定・保存
-  remainingAmount?: number; // 仕様書11：岩1つの残り石量（初期30）
-  regrowAtHours?: number | null; // 仕様書11：木14日後／岩20日後
+  remainingAmount?: number; // 岩の残り石量（旧仕様30／新仕様10・25・50）
+  regrowAtHours?: number | null; // 木14日後（岩は指示書17で再生廃止）
+  rockOrigin?: 'water' | 'mountain'; // 指示書17：水源性の岩 / 山性の岩
+  rockType?: 1 | 2 | 3; // 指示書17：種類1(1×1) / 種類2(1×2) / 種類3(2×2)
+  footprintW?: number;
+  footprintD?: number;
+  maxAmount?: number;
+  mineHours?: number;
 }
 
 export interface SavedBuilding {
@@ -172,6 +178,15 @@ export interface SavedGameData {
   nations: NationState[];
   buildings: SavedBuilding[];
   citizens: SavedCitizen[];
+  mapGenVersion?: number; // 1: 旧地形生成(Ver.0.22以前), 2: 指示書17地形生成
+  savedTerrain?: {
+    size: number;
+    heights: string; // base64 Uint8Array (height * 2)
+    waterHeights: string; // base64 Uint16Array (round(waterHeight * 100))
+    biomes: string; // base64 Uint8Array (biome index)
+    flags: string; // base64 Uint8Array (bit0:isRiver, bit1:buildable, bit2-3:waterKind)
+    slopes: string; // base64 Uint8Array (slope * 2)
+  };
   tileStates: SavedTileDelta[]; // 地形変化・道・橋・所有・建物参照
   decorItems: SavedDecorState[]; // 木・岩の完全状態（除去＋再生時刻含む）
   invasionActive: boolean;

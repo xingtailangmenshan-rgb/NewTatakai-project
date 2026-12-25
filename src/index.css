@@ -14,11 +14,18 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: none;
+    -webkit-user-select: none;
     background-color: #16181c;
     color: #f3efe6;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     user-select: none;
+  }
+
+  canvas {
+    touch-action: none;
   }
 
   * {

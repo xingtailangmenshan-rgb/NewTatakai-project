@@ -45,25 +45,52 @@ export type SoundId =
 
 export type AmbientId = 'amb_wind' | 'amb_birds' | 'amb_river' | 'amb_waves';
 
+export type BgmTrackKind = 'title' | 'peace' | 'war';
+export type BgmPlaybackMode = 'none' | 'title' | 'peace' | 'war';
+
 export interface BgmTrackEntry {
   id: string;
   name: string;
+  kind: BgmTrackKind;
   src: string;
   description: string;
 }
 
 export const BGM_PLAYLIST: readonly BgmTrackEntry[] = [
   {
+    id: 'title',
+    name: 'タイトル（Title Theme）',
+    kind: 'title',
+    src: '/assets/aistudio/bgm_title_536e5292.mp3',
+    description: 'タイトル画面でループ再生される楽曲',
+  },
+  {
+    id: 'peace_classic',
+    name: '平穏の調べ（初期平穏BGM）',
+    kind: 'peace',
+    src: '/assets/aistudio/bgm_peace_a5bbff1e.mp3',
+    description: '仕様書16以前から収録されていた平穏時の楽曲',
+  },
+  {
     id: 'peace_town',
     name: '平穏の町（Town Peace）',
+    kind: 'peace',
     src: '/assets/aistudio/Town_Peace_630c48c0.mp3',
-    description: '添付BGM 1：明るく落ち着いた平穏時の楽曲',
+    description: '仕様書16で追加された、明るく落ち着いた平穏時の楽曲',
   },
   {
     id: 'peace_theme_2',
-    name: '穏やかな風土（添付BGM 2）',
+    name: '小国の夜明け（平穏BGM）',
+    kind: 'peace',
     src: '/assets/aistudio/_______22b157eb.mp3',
-    description: '添付BGM 2：広がりのある平穏時の楽曲',
+    description: '仕様書16で追加された、広がりのある平穏時の楽曲',
+  },
+  {
+    id: 'war',
+    name: '戦火の鼓動（戦争BGM）',
+    kind: 'war',
+    src: '/assets/aistudio/bgm_war_283414c6.mp3',
+    description: '開戦・侵攻・戦闘時に再生される楽曲',
   },
 ] as const;
 
@@ -461,6 +488,8 @@ export interface AudioDebugSnapshot {
   effectiveBgmVolume: number;
   bgmEnabledMap: Record<string, boolean>;
   bgmPreviewTrackId: string | null;
+  bgmCurrentTrackId: string | null;
+  bgmMode: BgmPlaybackMode;
   contextState: AudioContextState | 'uninitialized';
   ambientLevels: AmbientLevels;
   ambientPreviewId: AmbientId | null;
@@ -477,6 +506,8 @@ class GameAudioEngine {
   private ctx: AudioContext | null = null;
   private sfxMasterGain: GainNode | null = null;
   private ambientMasterGain: GainNode | null = null;
+  private bgmMasterGain: GainNode | null = null;
+  private bgmPreviewGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   // 環境音ジェネレータ用ノード
@@ -500,9 +531,26 @@ class GameAudioEngine {
   private smoothedAmbient: AmbientLevels = { wind: 0, birds: 0, river: 0, waves: 0 };
   private ambientPreviewId: AmbientId | null = null;
   private ambientPreviewUntilMs = 0;
+
+  // Web Audio 統合BGM・試聴（環境音と同一AudioContextで再生し、切替時の途切れを防止）
+  private bgmBufferCache = new Map<string, Promise<AudioBuffer | null>>();
+  private bgmMode: BgmPlaybackMode = 'none';
+  private bgmDesiredTrackId: string | null = null;
+  private bgmSource: AudioBufferSourceNode | null = null;
+  private bgmCurrentTrackId: string | null = null;
+  private bgmStartCtxTime = 0;
+  private bgmPausedOffsetSec = 0;
+  private bgmIsPlaying = false;
+  private bgmPausedForPreview = false;
+  private bgmPlayGen = 0;
+  private lastPeaceTrackId: string | null = null;
+  private bgmFallbackAudio: HTMLAudioElement | null = null;
+
+  private bgmPreviewSource: AudioBufferSourceNode | null = null;
   private bgmPreviewAudio: HTMLAudioElement | null = null;
-  private bgmPreviewTimer: number | null = null;
   private bgmPreviewTrackId: string | null = null;
+  private bgmPreviewGen = 0;
+
   private bgmEnabledMap: Record<string, boolean> = Object.fromEntries(
     BGM_PLAYLIST.map((t) => [t.id, true])
   );
@@ -610,8 +658,12 @@ class GameAudioEngine {
     } catch {
       // ignore
     }
+    this.syncMasterGains();
     if (this.bgmPreviewAudio) {
-      this.bgmPreviewAudio.volume = Math.max(0.05, this.bgmVolume);
+      this.bgmPreviewAudio.volume = Math.max(0.08, this.bgmVolume);
+    }
+    if (this.bgmFallbackAudio) {
+      this.bgmFallbackAudio.volume = this.getEffectiveBgmVolume();
     }
     this.notifyListeners(true);
   }
@@ -621,18 +673,51 @@ class GameAudioEngine {
   }
 
   public setBgmTrackEnabled(trackId: string, enabled: boolean): void {
-    if (!(trackId in this.bgmEnabledMap)) return;
+    const tr = BGM_PLAYLIST.find((t) => t.id === trackId);
+    if (!tr) return;
     this.bgmEnabledMap[trackId] = enabled;
     try {
       window.localStorage.setItem('tatakai_bgm_enabled_map', JSON.stringify(this.bgmEnabledMap));
     } catch {
       // ignore
     }
+    if (this.bgmMode === 'peace' && tr.kind === 'peace') {
+      if (!enabled && this.bgmCurrentTrackId === trackId) {
+        this.bgmPausedOffsetSec = 0;
+        this.stopMainBgmNode(true);
+        const next = this.pickNextPeaceTrack(trackId);
+        if (next) {
+          this.bgmDesiredTrackId = next.id;
+          if (!this.bgmPreviewTrackId && !this.muted) {
+            void this.startMainBgmTrack(next.id, 0);
+          }
+        }
+      } else if (enabled && !this.bgmIsPlaying && !this.bgmPreviewTrackId && !this.muted) {
+        const next = this.pickNextPeaceTrack(this.lastPeaceTrackId);
+        if (next) {
+          this.bgmDesiredTrackId = next.id;
+          void this.startMainBgmTrack(next.id, 0);
+        }
+      }
+    }
     this.notifyListeners(true);
   }
 
   public getEnabledBgmTracks(): BgmTrackEntry[] {
     return BGM_PLAYLIST.filter((t) => this.bgmEnabledMap[t.id] !== false);
+  }
+
+  public getEnabledPeaceTracks(): BgmTrackEntry[] {
+    return BGM_PLAYLIST.filter((t) => t.kind === 'peace' && this.bgmEnabledMap[t.id] !== false);
+  }
+
+  private pickNextPeaceTrack(excludeId: string | null): BgmTrackEntry | null {
+    const enabled = this.getEnabledPeaceTracks();
+    if (enabled.length === 0) return null;
+    if (enabled.length === 1) return enabled[0];
+    const pool = excludeId ? enabled.filter((t) => t.id !== excludeId) : enabled;
+    const candidates = pool.length > 0 ? pool : enabled;
+    return candidates[Math.floor(Math.random() * candidates.length)];
   }
 
   private syncMasterGains(): void {
@@ -647,15 +732,37 @@ class GameAudioEngine {
       const targetAmb = this.muted ? 0 : this.ambientVolume * 0.2;
       this.ambientMasterGain.gain.setTargetAtTime(targetAmb, now, 0.14);
     }
+    if (this.bgmMasterGain) {
+      const shouldSound =
+        !this.muted && this.bgmMode !== 'none' && !this.bgmPreviewTrackId && this.bgmIsPlaying;
+      const targetBgm = shouldSound ? this.getEffectiveBgmVolume() : 0;
+      this.bgmMasterGain.gain.setTargetAtTime(targetBgm, now, 0.12);
+    }
+    if (this.bgmPreviewGain) {
+      const targetPreview = this.bgmPreviewTrackId ? Math.max(0.18, this.bgmVolume) : 0;
+      this.bgmPreviewGain.gain.setTargetAtTime(targetPreview, now, 0.05);
+    }
+    if (this.bgmFallbackAudio) {
+      this.bgmFallbackAudio.muted = this.muted || Boolean(this.bgmPreviewTrackId);
+      this.bgmFallbackAudio.volume = this.getEffectiveBgmVolume();
+    }
   }
 
   /** ユーザー操作時にAudioContextを解除・初期化 */
   public unlock(): void {
     const ctx = this.ensureContext(true);
-    if (ctx && ctx.state === 'suspended') {
+    if (ctx && (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted')) {
       ctx.resume().then(() => {
+        this.syncMasterGains();
+        if (this.bgmMode !== 'none' && !this.bgmPreviewTrackId && !this.bgmIsPlaying && !this.muted) {
+          this.ensureMainBgmStarted();
+        }
         this.notifyListeners(true);
       }).catch(() => {});
+    } else if (ctx && ctx.state === 'running') {
+      if (this.bgmMode !== 'none' && !this.bgmPreviewTrackId && !this.bgmIsPlaying && !this.muted) {
+        this.ensureMainBgmStarted();
+      }
     }
   }
 
@@ -674,6 +781,14 @@ class GameAudioEngine {
         this.ambientMasterGain = this.ctx.createGain();
         this.ambientMasterGain.gain.value = this.muted ? 0 : this.ambientVolume * 0.2;
         this.ambientMasterGain.connect(this.ctx.destination);
+
+        this.bgmMasterGain = this.ctx.createGain();
+        this.bgmMasterGain.gain.value = 0;
+        this.bgmMasterGain.connect(this.ctx.destination);
+
+        this.bgmPreviewGain = this.ctx.createGain();
+        this.bgmPreviewGain.gain.value = 0;
+        this.bgmPreviewGain.connect(this.ctx.destination);
 
         this.noiseBuffer = this.createNoiseBuffer(this.ctx, 3.0);
         this.initAmbientGraph(this.ctx);
@@ -804,52 +919,342 @@ class GameAudioEngine {
     this.notifyListeners(true);
   }
 
-  /** 試聴画面でBGMプレビューを停止 */
-  public stopBgmPreview(): void {
-    if (this.bgmPreviewTimer !== null) {
-      window.clearTimeout(this.bgmPreviewTimer);
-      this.bgmPreviewTimer = null;
+  private loadBgmBuffer(trackId: string): Promise<AudioBuffer | null> {
+    const existing = this.bgmBufferCache.get(trackId);
+    if (existing) return existing;
+    const track = BGM_PLAYLIST.find((t) => t.id === trackId);
+    if (!track) return Promise.resolve(null);
+    const ctx = this.ensureContext(true);
+    if (!ctx) return Promise.resolve(null);
+    const promise = fetch(track.src)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((buf) => ctx.decodeAudioData(buf))
+      .catch(() => null);
+    this.bgmBufferCache.set(trackId, promise);
+    return promise;
+  }
+
+  private stopMainBgmNode(resetOffset: boolean): void {
+    this.bgmPlayGen++;
+    if (this.bgmSource) {
+      const src = this.bgmSource;
+      this.bgmSource = null;
+      src.onended = null;
+      if (!resetOffset && this.ctx) {
+        const elapsed = Math.max(0, this.ctx.currentTime - this.bgmStartCtxTime);
+        const dur = src.buffer?.duration ?? 0;
+        const rawOffset = this.bgmPausedOffsetSec + elapsed;
+        this.bgmPausedOffsetSec = dur > 0 ? (src.loop ? rawOffset % dur : Math.min(rawOffset, Math.max(0, dur - 0.05))) : 0;
+      }
+      try {
+        src.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.bgmFallbackAudio) {
+      if (!resetOffset) {
+        this.bgmPausedOffsetSec = this.bgmFallbackAudio.currentTime || 0;
+      }
+      this.bgmFallbackAudio.pause();
+      if (resetOffset) {
+        this.bgmFallbackAudio.currentTime = 0;
+      }
+    }
+    if (resetOffset) {
+      this.bgmPausedOffsetSec = 0;
+    }
+    this.bgmIsPlaying = false;
+  }
+
+  private async startMainBgmTrack(trackId: string, offsetSec: number): Promise<void> {
+    const track = BGM_PLAYLIST.find((t) => t.id === trackId);
+    if (!track) return;
+    if (this.muted || this.bgmMode === 'none' || this.bgmPreviewTrackId) {
+      this.bgmDesiredTrackId = trackId;
+      return;
+    }
+    const gen = ++this.bgmPlayGen;
+    const ctx = this.ensureContext(true);
+    if (!ctx || !this.bgmMasterGain) return;
+
+    if (track.kind === 'peace') {
+      this.lastPeaceTrackId = track.id;
+    }
+    this.bgmCurrentTrackId = track.id;
+    this.bgmDesiredTrackId = track.id;
+
+    const buffer = await this.loadBgmBuffer(track.id);
+    if (
+      gen !== this.bgmPlayGen ||
+      this.muted ||
+      String(this.bgmMode) === 'none' ||
+      this.bgmPreviewTrackId
+    ) {
+      return;
+    }
+
+    if (buffer) {
+      if (this.bgmFallbackAudio) {
+        this.bgmFallbackAudio.pause();
+      }
+      if (this.bgmSource) {
+        this.bgmSource.onended = null;
+        try {
+          this.bgmSource.stop();
+        } catch {
+          // ignore
+        }
+        try {
+          this.bgmSource.disconnect();
+        } catch {
+          // ignore
+        }
+        this.bgmSource = null;
+      }
+      const safeOffset = buffer.duration > 0 ? Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05))) : 0;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = track.kind !== 'peace';
+      src.connect(this.bgmMasterGain);
+      this.bgmSource = src;
+      this.bgmStartCtxTime = ctx.currentTime;
+      this.bgmPausedOffsetSec = safeOffset;
+      this.bgmIsPlaying = true;
+      src.onended = () => {
+        if (gen !== this.bgmPlayGen || this.bgmSource !== src) return;
+        this.bgmSource = null;
+        this.bgmIsPlaying = false;
+        this.bgmPausedOffsetSec = 0;
+        if (this.bgmMode === 'peace' && !this.bgmPreviewTrackId && !this.muted) {
+          const next = this.pickNextPeaceTrack(track.id);
+          if (next) {
+            void this.startMainBgmTrack(next.id, 0);
+          }
+        }
+        this.notifyListeners(true);
+      };
+      this.bgmMasterGain.gain.setTargetAtTime(this.getEffectiveBgmVolume(), ctx.currentTime, 0.25);
+      src.start(0, safeOffset);
+      this.notifyListeners(true);
+      return;
+    }
+
+    // Fallback: HTMLAudioElement（デコード不可環境のみ）
+    if (typeof window === 'undefined') return;
+    if (!this.bgmFallbackAudio) {
+      this.bgmFallbackAudio = new Audio();
+      this.bgmFallbackAudio.preload = 'auto';
+    }
+    const audio = this.bgmFallbackAudio;
+    if (!audio.src.endsWith(track.src)) {
+      audio.src = track.src;
+      audio.load();
+    }
+    audio.loop = track.kind !== 'peace';
+    audio.muted = this.muted;
+    audio.volume = this.getEffectiveBgmVolume();
+    audio.onended = () => {
+      if (this.bgmMode === 'peace' && !this.bgmPreviewTrackId && !this.muted) {
+        const next = this.pickNextPeaceTrack(track.id);
+        if (next) {
+          void this.startMainBgmTrack(next.id, 0);
+        }
+      }
+    };
+    try {
+      if (offsetSec > 0) audio.currentTime = offsetSec;
+    } catch {
+      // ignore seek errors before metadata ready
+    }
+    this.bgmIsPlaying = true;
+    audio.play().catch(() => {
+      this.bgmIsPlaying = false;
+    });
+    this.notifyListeners(true);
+  }
+
+  private ensureMainBgmStarted(): void {
+    if (this.bgmMode === 'none' || this.bgmPreviewTrackId || this.muted) return;
+    if (this.bgmIsPlaying && this.bgmSource) return;
+
+    let targetId = this.bgmDesiredTrackId;
+    if (this.bgmMode === 'title') {
+      targetId = 'title';
+    } else if (this.bgmMode === 'war') {
+      targetId = 'war';
+    } else if (this.bgmMode === 'peace') {
+      const currentOk =
+        targetId &&
+        BGM_PLAYLIST.some((t) => t.id === targetId && t.kind === 'peace' && this.bgmEnabledMap[t.id] !== false);
+      if (!currentOk) {
+        targetId = this.pickNextPeaceTrack(this.lastPeaceTrackId)?.id ?? null;
+      }
+    }
+    if (!targetId) return;
+    void this.startMainBgmTrack(targetId, this.bgmPausedOffsetSec);
+  }
+
+  /** タイトル・平穏・戦争・無音のBGMモード切替（AudioContext内で環境音を途切れさせずに切替） */
+  public setBgmMode(mode: BgmPlaybackMode): void {
+    const prevMode = this.bgmMode;
+    this.bgmMode = mode;
+
+    if (mode === 'none') {
+      this.bgmDesiredTrackId = null;
+      this.bgmPausedForPreview = false;
+      this.stopMainBgmNode(true);
+      this.syncMasterGains();
+      this.notifyListeners(true);
+      return;
+    }
+
+    if (prevMode !== mode) {
+      this.bgmPausedOffsetSec = 0;
+      if (mode === 'title') {
+        this.bgmDesiredTrackId = 'title';
+      } else if (mode === 'war') {
+        this.bgmDesiredTrackId = 'war';
+      } else {
+        const next = this.pickNextPeaceTrack(this.lastPeaceTrackId);
+        this.bgmDesiredTrackId = next?.id ?? null;
+      }
+      if (!this.bgmPreviewTrackId) {
+        this.stopMainBgmNode(true);
+        if (!this.muted && this.ctx && this.ctx.state === 'running') {
+          this.ensureMainBgmStarted();
+        }
+      }
+    } else if (!this.bgmPreviewTrackId && !this.bgmIsPlaying && !this.muted && this.ctx && this.ctx.state === 'running') {
+      this.ensureMainBgmStarted();
+    }
+    this.syncMasterGains();
+    this.notifyListeners(true);
+  }
+
+  private stopPreviewNodesOnly(): void {
+    this.bgmPreviewGen++;
+    if (this.bgmPreviewSource) {
+      const src = this.bgmPreviewSource;
+      this.bgmPreviewSource = null;
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
     }
     if (this.bgmPreviewAudio) {
       this.bgmPreviewAudio.pause();
       this.bgmPreviewAudio.currentTime = 0;
+      this.bgmPreviewAudio = null;
     }
-    this.bgmPreviewTrackId = null;
-    this.notifyListeners(true);
   }
 
-  /** 試聴画面で指定BGMトラックをフル試聴（再タップで停止） */
+  /** 試聴画面でBGMプレビューを停止し、一時停止していた元のBGMを続きから再開 */
+  public stopBgmPreview(): void {
+    const hadPreview = Boolean(this.bgmPreviewTrackId || this.bgmPreviewSource || this.bgmPreviewAudio);
+    const shouldResume = this.bgmPausedForPreview;
+    this.stopPreviewNodesOnly();
+    this.bgmPreviewTrackId = null;
+    this.bgmPausedForPreview = false;
+    this.syncMasterGains();
+
+    if (shouldResume && this.bgmMode !== 'none' && !this.muted) {
+      const resumeId = this.bgmDesiredTrackId ?? this.bgmCurrentTrackId;
+      const resumeOffset = this.bgmPausedOffsetSec;
+      if (resumeId) {
+        void this.startMainBgmTrack(resumeId, resumeOffset);
+      } else {
+        this.ensureMainBgmStarted();
+      }
+    }
+    if (hadPreview || shouldResume) {
+      this.notifyListeners(true);
+    }
+  }
+
+  /** 試聴画面で指定BGMトラックを試聴（現在のBGMを一時停止し、停止/終了時に続きから再開） */
   public previewBgmTrack(trackId: string): void {
     this.unlock();
     if (typeof window === 'undefined') return;
-    if (this.bgmPreviewTrackId === trackId && this.bgmPreviewAudio && !this.bgmPreviewAudio.paused) {
+    if (this.bgmPreviewTrackId === trackId) {
       this.stopBgmPreview();
       return;
     }
     const track = BGM_PLAYLIST.find((t) => t.id === trackId) ?? BGM_PLAYLIST[0];
     if (!track) return;
-    this.stopBgmPreview();
-    this.bgmPreviewAudio = new Audio(track.src);
-    this.bgmPreviewAudio.volume = Math.max(0.08, this.bgmVolume);
-    this.bgmPreviewAudio.onended = () => {
-      this.bgmPreviewTrackId = null;
-      this.notifyListeners(true);
-    };
+
+    // すでに別トラック試聴中ならプレビューだけ止め、元のBGM再開フラグは維持
+    const wasPausedForPreview = this.bgmPausedForPreview;
+    this.stopPreviewNodesOnly();
+
+    // 通常BGMが再生中なら再生位置を保存して一時停止
+    if (!wasPausedForPreview && this.bgmIsPlaying) {
+      this.bgmPausedForPreview = true;
+      this.stopMainBgmNode(false);
+    } else if (!wasPausedForPreview && this.bgmMode !== 'none') {
+      this.bgmPausedForPreview = true;
+    }
+
     this.bgmPreviewTrackId = track.id;
-    this.bgmPreviewAudio.play().catch(() => {
-      this.bgmPreviewTrackId = null;
-      this.notifyListeners(true);
-    });
+    const gen = ++this.bgmPreviewGen;
+    this.syncMasterGains();
+
     const entry = CATALOG_MAP.get('bgm_game');
     if (entry) {
       this.recordPlayback(entry, `BGM試聴（${track.name}）`, true);
     }
     this.notifyListeners(true);
+
+    const ctx = this.ensureContext(true);
+    if (ctx && this.bgmPreviewGain) {
+      void this.loadBgmBuffer(track.id).then((buffer) => {
+        if (gen !== this.bgmPreviewGen || this.bgmPreviewTrackId !== track.id) return;
+        if (buffer && this.ctx && this.bgmPreviewGain) {
+          const src = this.ctx.createBufferSource();
+          src.buffer = buffer;
+          src.loop = false;
+          src.connect(this.bgmPreviewGain);
+          this.bgmPreviewSource = src;
+          src.onended = () => {
+            if (gen !== this.bgmPreviewGen || this.bgmPreviewSource !== src) return;
+            this.stopBgmPreview();
+          };
+          this.bgmPreviewGain.gain.setTargetAtTime(Math.max(0.18, this.bgmVolume), this.ctx.currentTime, 0.04);
+          src.start(0, 0);
+          return;
+        }
+        // Fallback: HTMLAudioElement
+        const fallback = new Audio(track.src);
+        fallback.volume = Math.max(0.15, this.bgmVolume);
+        fallback.onended = () => {
+          if (this.bgmPreviewTrackId === track.id) this.stopBgmPreview();
+        };
+        this.bgmPreviewAudio = fallback;
+        fallback.play().catch(() => {
+          if (this.bgmPreviewTrackId === track.id) this.stopBgmPreview();
+        });
+      });
+    }
   }
 
   /** 試聴画面でゲーム中BGMをプレビュー再生 */
   public previewBgm(): void {
-    const first = BGM_PLAYLIST[0];
+    const first = BGM_PLAYLIST.find((t) => t.kind === 'peace') ?? BGM_PLAYLIST[0];
     if (first) this.previewBgmTrack(first.id);
   }
 
@@ -860,12 +1265,23 @@ class GameAudioEngine {
   ): void {
     const nowMs = performance.now();
 
+    // iPadOS Safari等で interrupted / suspended になったAudioContextを自動復帰試行
+    if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
+      this.ctx.resume().catch(() => {});
+    }
+
     // BGMダッキングのなめらかな復帰
     const targetDuck = nowMs < this.bgmDuckUntilMs ? 0.32 : 1.0;
     const prevDuck = this.bgmDuckFactor;
     const duckAlpha = 1 - Math.exp(-dtReal * (targetDuck < this.bgmDuckFactor ? 14 : 2.8));
     this.bgmDuckFactor += (targetDuck - this.bgmDuckFactor) * duckAlpha;
     if (Math.abs(prevDuck - this.bgmDuckFactor) > 0.004) {
+      if (this.ctx && this.bgmMasterGain && !this.muted && !this.bgmPreviewTrackId && this.bgmIsPlaying) {
+        this.bgmMasterGain.gain.setTargetAtTime(this.getEffectiveBgmVolume(), this.ctx.currentTime, 0.06);
+      }
+      if (this.bgmFallbackAudio && !this.muted && !this.bgmPreviewTrackId) {
+        this.bgmFallbackAudio.volume = this.getEffectiveBgmVolume();
+      }
       this.notifyListeners(false);
     }
 
@@ -1109,6 +1525,8 @@ class GameAudioEngine {
       effectiveBgmVolume: this.getEffectiveBgmVolume(),
       bgmEnabledMap: { ...this.bgmEnabledMap },
       bgmPreviewTrackId: this.bgmPreviewTrackId,
+      bgmCurrentTrackId: this.bgmCurrentTrackId,
+      bgmMode: this.bgmMode,
       contextState: this.ctx ? this.ctx.state : 'uninitialized',
       ambientLevels: {
         wind: Math.min(1, this.smoothedAmbient.wind * scale),

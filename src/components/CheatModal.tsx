@@ -107,7 +107,8 @@ export const CheatModal: React.FC<CheatModalProps> = ({
       setCheatState(getCheatState());
       setJsonMsg(null);
     }
-  }, [open, snap, getCheatState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -176,7 +177,7 @@ export const CheatModal: React.FC<CheatModalProps> = ({
 
   return (
     <div
-      className="ui-panel fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 select-none"
+      className="ui-panel pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 select-none"
       data-ui-block="true"
       role="dialog"
       aria-modal="true"

@@ -234,6 +234,24 @@ export interface DecorInfo {
   y: number;
 }
 
+export interface RockInfo {
+  id: number;
+  origin: 'water' | 'mountain';
+  originLabel: '水源性の岩' | '山性の岩';
+  rockType: 1 | 2 | 3;
+  sizeLabel: '1×1' | '1×2' | '2×2';
+  remainingAmount: number;
+  maxAmount: number;
+  mineHours: number;
+  tx: number;
+  tz: number;
+  footprintW: number;
+  footprintD: number;
+  elevation: number;
+  wx: number;
+  wz: number;
+}
+
 export type TreeInfo = DecorInfo;
 
 export interface TerrainVisuals {
@@ -267,7 +285,17 @@ export interface TerrainVisuals {
   countTreesInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
   countRocksInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
   getDecorById: (id: number) => DecorInfo | null;
+  getRockInfoById: (id: number) => RockInfo | null;
+  findRockAtTile: (tx: number, tz: number) => RockInfo | null;
+  getRockMineHours: (id: number) => number;
   getRockRemaining: (id: number) => number;
+  spawnDailyRocks: (
+    waterCount: number,
+    mountainCount: number,
+    waterCap: number,
+    mountainCap: number,
+    isTileBlocked?: (tx: number, tz: number) => boolean
+  ) => { waterSpawned: number; mountainSpawned: number };
   mineRockById: (id: number, takeAmount: number, currentGameHours: number) => { taken: number; depleted: boolean };
   removeTreeById: (id: number, lumberId?: string | null, removedAtHours?: number) => boolean;
   regrowOneTreeForLumber: (lumberId: string) => boolean;
@@ -412,11 +440,17 @@ export function createTerrainVisuals(
     decorById.clear();
   };
 
+  const getRockFootprint = (item: SavedDecorState): { fw: number; fd: number } => {
+    const fw = Math.max(1, item.footprintW ?? 1);
+    const fd = Math.max(1, item.footprintD ?? 1);
+    return { fw, fd };
+  };
+
   const registerDecor = (item: SavedDecorState) => {
     decorItems.push(item);
     decorById.set(item.id, item);
-    const key = item.tz * size + item.tx;
     if (item.kind === 'pine' || item.kind === 'bamboo') {
+      const key = item.tz * size + item.tx;
       let list = treeTileLookup.get(key);
       if (!list) {
         list = [];
@@ -424,13 +458,275 @@ export function createTerrainVisuals(
       }
       list.push(item);
     } else if (item.kind === 'rock') {
-      let list = rockTileLookup.get(key);
-      if (!list) {
-        list = [];
-        rockTileLookup.set(key, list);
+      const { fw, fd } = getRockFootprint(item);
+      for (let dz = 0; dz < fd; dz++) {
+        for (let dx = 0; dx < fw; dx++) {
+          const rx = item.tx + dx;
+          const rz = item.tz + dz;
+          if (rx < 0 || rz < 0 || rx >= size || rz >= size) continue;
+          const key = rz * size + rx;
+          let list = rockTileLookup.get(key);
+          if (!list) {
+            list = [];
+            rockTileLookup.set(key, list);
+          }
+          list.push(item);
+        }
       }
-      list.push(item);
     }
+  };
+
+  // === 指示書17：水源性／山性の岩の候補地解析（川距離BFS＋山の麓マスク） ===
+  const waterRadius = GAME_CONFIG.economy.rockWaterRiverRadius;
+  const riverDist = new Int16Array(size * size);
+  riverDist.fill(-1);
+  const riverBankElev = new Float32Array(size * size);
+  const bfsQueue = new Int32Array(size * size);
+  let qHead = 0;
+  let qTail = 0;
+  for (let z = 0; z < size; z++) {
+    for (let x = 0; x < size; x++) {
+      const idx = z * size + x;
+      const t = map.tiles[idx];
+      if (t.isRiver || t.waterKind === 'river') {
+        riverDist[idx] = 0;
+        // 川の岸の高さは周辺陸地の高さを優先（なければ水面高）
+        let bankH = t.waterHeight;
+        let foundLand = false;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+            const nt = map.tiles[nz * size + nx];
+            if (!nt.isRiver && nt.biome !== 'water') {
+              if (!foundLand || nt.height < bankH) {
+                bankH = nt.height;
+                foundLand = true;
+              }
+            }
+          }
+        }
+        riverBankElev[idx] = bankH;
+        bfsQueue[qTail++] = idx;
+      }
+    }
+  }
+  while (qHead < qTail) {
+    const idx = bfsQueue[qHead++];
+    const d = riverDist[idx];
+    if (d >= waterRadius) continue;
+    const x = idx % size;
+    const z = (idx - x) / size;
+    const elev = riverBankElev[idx];
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dz] of dirs) {
+      const nx = x + dx;
+      const nz = z + dz;
+      if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+      const nIdx = nz * size + nx;
+      if (riverDist[nIdx] !== -1) continue;
+      riverDist[nIdx] = d + 1;
+      riverBankElev[nIdx] = elev;
+      bfsQueue[qTail++] = nIdx;
+    }
+  }
+
+  const waterRockCandidates: Array<{ x: number; z: number; bankElev: number }> = [];
+  const mountainRockCandidates: Array<{ x: number; z: number }> = [];
+  for (let z = 1; z < size - 1; z++) {
+    for (let x = 1; x < size - 1; x++) {
+      const idx = z * size + x;
+      const t = map.tiles[idx];
+      if (t.isRiver || t.biome === 'water' || t.biome === 'swamp' || t.biome === 'mountain' || t.biome === 'snow') {
+        continue;
+      }
+      if (riverDist[idx] >= 1 && riverDist[idx] <= waterRadius) {
+        waterRockCandidates.push({ x, z, bankElev: riverBankElev[idx] });
+      }
+      let touchesMountain = false;
+      for (let dz = -1; dz <= 1 && !touchesMountain; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dz === 0) continue;
+          const nt = map.tiles[(z + dz) * size + (x + dx)];
+          if (nt.biome === 'mountain' || nt.biome === 'snow') {
+            touchesMountain = true;
+            break;
+          }
+        }
+      }
+      if (touchesMountain) {
+        mountainRockCandidates.push({ x, z });
+      }
+    }
+  }
+
+  const hasActiveRockAt = (tx: number, tz: number): boolean => {
+    const list = rockTileLookup.get(tz * size + tx);
+    if (!list) return false;
+    return list.some((r) => !r.removed);
+  };
+
+  const canPlaceRockFootprint = (
+    tx: number,
+    tz: number,
+    fw: number,
+    fd: number,
+    isTileBlocked?: (x: number, z: number) => boolean
+  ): boolean => {
+    if (tx < 0 || tz < 0 || tx + fw > size || tz + fd > size) return false;
+    const baseH = map.tiles[tz * size + tx].height;
+    for (let dz = 0; dz < fd; dz++) {
+      for (let dx = 0; dx < fw; dx++) {
+        const rx = tx + dx;
+        const rz = tz + dz;
+        const t = map.tiles[rz * size + rx];
+        if (t.isRiver || t.biome === 'water' || t.biome === 'swamp' || t.biome === 'mountain' || t.biome === 'snow') {
+          return false;
+        }
+        if (t.buildingId !== null || t.road !== 'none') return false;
+        if (Math.abs(t.height - baseH) > 0.01) return false;
+        if (hasActiveRockAt(rx, rz)) return false;
+        if (isTileBlocked && isTileBlocked(rx, rz)) return false;
+      }
+    }
+    return true;
+  };
+
+  const pickWaterRockType = (bankElev: number, rand: () => number): 1 | 2 | 3 => {
+    const r = rand();
+    if (bankElev >= 3) {
+      // 標高3以上：種類3=75%, 種類2=20%, 種類1=5%
+      return r < 0.75 ? 3 : r < 0.95 ? 2 : 1;
+    }
+    if (bankElev >= 2) {
+      // 標高2〜3未満：種類2=75%, 種類3=20%, 種類1=5%
+      return r < 0.75 ? 2 : r < 0.95 ? 3 : 1;
+    }
+    // 標高2未満：種類1=75%, 種類2=20%, 種類3=5%
+    return r < 0.75 ? 1 : r < 0.95 ? 2 : 3;
+  };
+
+  const pickMountainRockType = (rand: () => number): 1 | 2 | 3 => {
+    const r = rand();
+    return r < 0.35 ? 1 : r < 0.7 ? 2 : 3;
+  };
+
+  const trySpawnOneRock = (
+    origin: 'water' | 'mountain',
+    tx: number,
+    tz: number,
+    preferredType: 1 | 2 | 3,
+    rand: () => number,
+    isTileBlocked?: (x: number, z: number) => boolean
+  ): boolean => {
+    const candidates: Array<1 | 2 | 3> =
+      preferredType === 3 ? [3, 2, 1] : preferredType === 2 ? [2, 1] : [1];
+    for (const rType of candidates) {
+      const spec = GAME_CONFIG.economy.rockTypes[rType];
+      let fw = spec.w;
+      let fd = spec.d;
+      let rot = 0;
+      if (rType === 2) {
+        // 1×2 または 2×1 を向きランダムで試す
+        const orientFirst = rand() < 0.5;
+        const orders: Array<{ w: number; d: number; rot: number }> = orientFirst
+          ? [
+              { w: 1, d: 2, rot: rand() < 0.5 ? 0 : Math.PI },
+              { w: 2, d: 1, rot: rand() < 0.5 ? Math.PI / 2 : -Math.PI / 2 },
+            ]
+          : [
+              { w: 2, d: 1, rot: rand() < 0.5 ? Math.PI / 2 : -Math.PI / 2 },
+              { w: 1, d: 2, rot: rand() < 0.5 ? 0 : Math.PI },
+            ];
+        let chosen: { w: number; d: number; rot: number } | null = null;
+        for (const o of orders) {
+          if (canPlaceRockFootprint(tx, tz, o.w, o.d, isTileBlocked)) {
+            chosen = o;
+            break;
+          }
+        }
+        if (!chosen) continue;
+        fw = chosen.w;
+        fd = chosen.d;
+        rot = chosen.rot;
+      } else {
+        if (!canPlaceRockFootprint(tx, tz, fw, fd, isTileBlocked)) continue;
+        rot = Math.floor(rand() * 4) * (Math.PI / 2);
+      }
+
+      registerDecor({
+        id: nextDecorId++,
+        tx,
+        tz,
+        kind: 'rock',
+        ox: (fw - 1) * 0.5,
+        oz: (fd - 1) * 0.5,
+        scale: 1.0,
+        rot,
+        tint: 0.92 + rand() * 0.16,
+        removed: false,
+        removedAtHours: null,
+        removedByLumberId: null,
+        remainingAmount: spec.stone,
+        maxAmount: spec.stone,
+        mineHours: spec.mineHours,
+        rockOrigin: origin,
+        rockType: rType,
+        footprintW: fw,
+        footprintD: fd,
+        regrowAtHours: null,
+      });
+      for (let dz = 0; dz < fd; dz++) {
+        for (let dx = 0; dx < fw; dx++) {
+          map.tiles[(tz + dz) * size + (tx + dx)].hasDecor = true;
+        }
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const countActiveRocksByOrigin = (origin: 'water' | 'mountain'): number => {
+    let n = 0;
+    for (const d of decorItems) {
+      if (d.kind === 'rock' && !d.removed && (d.rockOrigin ?? 'mountain') === origin) n++;
+    }
+    return n;
+  };
+
+  const spawnRockBatch = (
+    origin: 'water' | 'mountain',
+    wantCount: number,
+    cap: number,
+    rand: () => number,
+    isTileBlocked?: (x: number, z: number) => boolean
+  ): number => {
+    const pool = origin === 'water' ? waterRockCandidates : mountainRockCandidates;
+    if (pool.length === 0 || wantCount <= 0 || cap <= 0) return 0;
+    const current = countActiveRocksByOrigin(origin);
+    const limit = Math.max(0, Math.min(wantCount, cap - current));
+    if (limit <= 0) return 0;
+    let spawned = 0;
+    const maxAttempts = Math.max(120, limit * 32);
+    for (let attempt = 0; attempt < maxAttempts && spawned < limit; attempt++) {
+      const idx = Math.floor(rand() * pool.length);
+      if (origin === 'water') {
+        const cand = waterRockCandidates[idx];
+        const rType = pickWaterRockType(cand.bankElev, rand);
+        if (trySpawnOneRock('water', cand.x, cand.z, rType, rand, isTileBlocked)) spawned++;
+      } else {
+        const cand = mountainRockCandidates[idx];
+        const rType = pickMountainRockType(rand);
+        if (trySpawnOneRock('mountain', cand.x, cand.z, rType, rand, isTileBlocked)) spawned++;
+      }
+    }
+    return spawned;
   };
 
   const rng = createRng(map.numericSeed ^ 0x77112233);
@@ -459,24 +755,6 @@ export function createTerrainVisuals(
             variant: kind === 'pine' && rng() < 1 / 13 ? 'sakura' : 'green',
           });
         }
-        t.hasDecor = true;
-      } else if (t.biome === 'mountain' && rng() < 0.44) {
-        // 仕様書11：石は山の岩肌の岩だけから得る（1つ30個）
-        registerDecor({
-          id: nextDecorId++,
-          tx: x,
-          tz: z,
-          kind: 'rock',
-          ox: (rng() - 0.5) * 0.4,
-          oz: (rng() - 0.5) * 0.4,
-          scale: 0.78 + rng() * 0.5,
-          rot: rng() * Math.PI * 2,
-          tint: 0.86 + rng() * 0.24,
-          removed: false,
-          removedAtHours: null,
-          removedByLumberId: null,
-          remainingAmount: GAME_CONFIG.economy.rockYield,
-        });
         t.hasDecor = true;
       } else if (t.biome === 'plains' && rng() < 0.032) {
         const kind = rng() < 0.6 ? 'pine' : 'bamboo';
@@ -516,6 +794,55 @@ export function createTerrainVisuals(
     }
   }
 
+  // 指示書17：初期岩配置（水源性66 / 山性33、上限の1/3）
+  const rockRng = createRng(map.numericSeed ^ 0x3399aacc);
+  let rockSpawnTick = 1;
+  spawnRockBatch('water', GAME_CONFIG.economy.rockWaterInitial, GAME_CONFIG.economy.rockWaterCap, rockRng);
+  spawnRockBatch('mountain', GAME_CONFIG.economy.rockMountainInitial, GAME_CONFIG.economy.rockMountainCap, rockRng);
+
+  // 3色ドット調ボクセル岩クラスターのジオメトリ生成
+  type VoxelBox = { cx: number; cy: number; cz: number; sx: number; sy: number; sz: number; hex: number };
+  const buildVoxelClusterGeo = (boxes: VoxelBox[]): THREE.BufferGeometry => {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    let vertexOffset = 0;
+    const tmpCol = new THREE.Color();
+    for (const b of boxes) {
+      const g = new THREE.BoxGeometry(b.sx, b.sy, b.sz);
+      g.translate(b.cx, b.cy, b.cz);
+      const posAttr = g.getAttribute('position');
+      const normAttr = g.getAttribute('normal');
+      tmpCol.setHex(b.hex);
+      for (let i = 0; i < posAttr.count; i++) {
+        positions.push(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+        normals.push(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
+        const shade = normAttr.getY(i) > 0.5 ? 1.08 : normAttr.getY(i) < -0.5 ? 0.72 : 0.94;
+        colors.push(
+          Math.min(1, tmpCol.r * shade),
+          Math.min(1, tmpCol.g * shade),
+          Math.min(1, tmpCol.b * shade)
+        );
+      }
+      const idxAttr = g.getIndex();
+      if (idxAttr) {
+        for (let i = 0; i < idxAttr.count; i++) {
+          indices.push(idxAttr.getX(i) + vertexOffset);
+        }
+      }
+      vertexOffset += posAttr.count;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    merged.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    merged.setIndex(indices);
+    merged.computeBoundingSphere();
+    return merged;
+  };
+
   // InstancedMesh ジオメトリ & マテリアル
   const pineTrunkGeo = new THREE.BoxGeometry(0.18, 0.55, 0.18);
   pineTrunkGeo.translate(0, 0.275, 0);
@@ -529,8 +856,32 @@ export function createTerrainVisuals(
   const bambooTopGeo = new THREE.BoxGeometry(0.36, 0.26, 0.34);
   bambooTopGeo.translate(0, 1.15, 0);
 
-  const rockGeo = new THREE.BoxGeometry(0.52, 0.38, 0.48);
-  rockGeo.translate(0, 0.19, 0);
+  // 3色（暗・中・明）のドット調岩：1×1 / 1×2 / 2×2 のマスよりひと回り小さいサイズ
+  const C_ROCK_DARK = 0x56544f;
+  const C_ROCK_MID = 0x7c7a72;
+  const C_ROCK_LIGHT = 0xa8a59b;
+
+  const rock1Geo = buildVoxelClusterGeo([
+    { cx: -0.02, cy: 0.13, cz: 0.02, sx: 0.56, sy: 0.26, sz: 0.50, hex: C_ROCK_DARK },
+    { cx: 0.04, cy: 0.25, cz: -0.03, sx: 0.42, sy: 0.22, sz: 0.36, hex: C_ROCK_MID },
+    { cx: -0.08, cy: 0.34, cz: 0.04, sx: 0.22, sy: 0.14, sz: 0.22, hex: C_ROCK_LIGHT },
+  ]);
+  const rock2Geo = buildVoxelClusterGeo([
+    { cx: -0.02, cy: 0.16, cz: -0.32, sx: 0.62, sy: 0.32, sz: 0.72, hex: C_ROCK_DARK },
+    { cx: 0.04, cy: 0.14, cz: 0.36, sx: 0.58, sy: 0.28, sz: 0.68, hex: C_ROCK_DARK },
+    { cx: -0.04, cy: 0.32, cz: -0.22, sx: 0.48, sy: 0.26, sz: 0.58, hex: C_ROCK_MID },
+    { cx: 0.08, cy: 0.28, cz: 0.34, sx: 0.40, sy: 0.22, sz: 0.44, hex: C_ROCK_MID },
+    { cx: -0.02, cy: 0.46, cz: -0.24, sx: 0.28, sy: 0.16, sz: 0.32, hex: C_ROCK_LIGHT },
+    { cx: 0.06, cy: 0.38, cz: 0.28, sx: 0.22, sy: 0.12, sz: 0.22, hex: C_ROCK_LIGHT },
+  ]);
+  const rock3Geo = buildVoxelClusterGeo([
+    { cx: 0.0, cy: 0.20, cz: 0.0, sx: 1.48, sy: 0.40, sz: 1.40, hex: C_ROCK_DARK },
+    { cx: -0.28, cy: 0.36, cz: -0.22, sx: 0.86, sy: 0.34, sz: 0.82, hex: C_ROCK_MID },
+    { cx: 0.30, cy: 0.30, cz: 0.26, sx: 0.76, sy: 0.28, sz: 0.72, hex: C_ROCK_MID },
+    { cx: -0.34, cy: 0.56, cz: -0.26, sx: 0.52, sy: 0.24, sz: 0.48, hex: C_ROCK_LIGHT },
+    { cx: 0.22, cy: 0.48, cz: 0.18, sx: 0.42, sy: 0.18, sz: 0.38, hex: C_ROCK_LIGHT },
+    { cx: 0.32, cy: 0.18, cz: -0.38, sx: 0.44, sy: 0.24, sz: 0.40, hex: C_ROCK_MID },
+  ]);
 
   const reedGeo = new THREE.BoxGeometry(0.08, 0.42, 0.08);
   reedGeo.translate(0, 0.21, 0);
@@ -538,7 +889,11 @@ export function createTerrainVisuals(
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x452b17, roughness: 0.9 });
   const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
   const bambooMat = new THREE.MeshStandardMaterial({ color: 0x447b2d, roughness: 0.6 });
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x6c6a63, roughness: 0.9 });
+  const rockMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
   const reedMat = new THREE.MeshStandardMaterial({ color: 0x6c7a38, roughness: 0.86 });
 
   let lastSeason = initialSeason;
@@ -655,26 +1010,36 @@ export function createTerrainVisuals(
     }
 
     if (rocks.length > 0) {
-      const mRock = new THREE.InstancedMesh(rockGeo, rockMat, rocks.length);
-      mRock.castShadow = false;
-      mRock.receiveShadow = true;
-      for (let i = 0; i < rocks.length; i++) {
-        const it = rocks[i];
-        const t = map.tiles[it.tz * size + it.tx];
-        const wx = it.tx - half + 0.5 + it.ox;
-        const wz = it.tz - half + 0.5 + it.oz;
-        _dummy.position.set(wx, t.height, wz);
-        _dummy.rotation.set(0, it.rot, 0);
-        _dummy.scale.set(it.scale, it.scale * 0.85, it.scale);
-        _dummy.updateMatrix();
-        mRock.setMatrixAt(i, _dummy.matrix);
-        _color.setHex(0x949087).multiplyScalar(it.tint);
-        mRock.setColorAt(i, _color);
+      const buckets: Array<{ geo: THREE.BufferGeometry; items: SavedDecorState[] }> = [
+        { geo: rock1Geo, items: rocks.filter((r) => (r.rockType ?? 1) === 1) },
+        { geo: rock2Geo, items: rocks.filter((r) => r.rockType === 2) },
+        { geo: rock3Geo, items: rocks.filter((r) => r.rockType === 3) },
+      ];
+      for (const b of buckets) {
+        if (b.items.length === 0) continue;
+        const mRock = new THREE.InstancedMesh(b.geo, rockMat, b.items.length);
+        mRock.castShadow = true;
+        mRock.receiveShadow = true;
+        for (let i = 0; i < b.items.length; i++) {
+          const it = b.items[i];
+          const t = map.tiles[it.tz * size + it.tx];
+          const wx = it.tx - half + 0.5 + it.ox;
+          const wz = it.tz - half + 0.5 + it.oz;
+          _dummy.position.set(wx, t.height, wz);
+          _dummy.rotation.set(0, it.rot, 0);
+          _dummy.scale.setScalar(it.scale || 1.0);
+          _dummy.updateMatrix();
+          mRock.setMatrixAt(i, _dummy.matrix);
+          // 水源性はやや青み・苔みの冷石色、山性はやや暖かみのある花崗岩色
+          const baseHex = it.rockOrigin === 'water' ? 0xd0e2e8 : 0xefe9dd;
+          _color.setHex(baseHex).multiplyScalar(it.tint || 1.0);
+          mRock.setColorAt(i, _color);
+        }
+        mRock.instanceMatrix.needsUpdate = true;
+        if (mRock.instanceColor) mRock.instanceColor.needsUpdate = true;
+        mRock.computeBoundingSphere();
+        decorGroup.add(mRock);
       }
-      mRock.instanceMatrix.needsUpdate = true;
-      if (mRock.instanceColor) mRock.instanceColor.needsUpdate = true;
-      mRock.computeBoundingSphere();
-      decorGroup.add(mRock);
     }
 
     if (reeds.length > 0) {
@@ -1292,13 +1657,14 @@ export function createTerrainVisuals(
     const sZ = spanZ ?? spanX;
     let changed = false;
     for (const d of decorItems) {
-      if (
-        !d.removed &&
-        d.tx >= originX &&
+      if (d.removed) continue;
+      const { fw, fd } = d.kind === 'rock' ? getRockFootprint(d) : { fw: 1, fd: 1 };
+      const overlaps =
         d.tx < originX + spanX &&
-        d.tz >= originZ &&
-        d.tz < originZ + sZ
-      ) {
+        d.tx + fw > originX &&
+        d.tz < originZ + sZ &&
+        d.tz + fd > originZ;
+      if (overlaps) {
         d.removed = true;
         d.removedAtHours = null;
         d.removedByLumberId = null;
@@ -1372,16 +1738,20 @@ export function createTerrainVisuals(
     const minZ = Math.max(0, Math.floor(cz - maxRadius));
     const maxZ = Math.min(size - 1, Math.ceil(cz + maxRadius));
     const maxDistSq = maxRadius * maxRadius;
+    const seen = new Set<number>();
     let count = 0;
     for (let z = minZ; z <= maxZ; z++) {
       for (let x = minX; x <= maxX; x++) {
         const list = lookup.get(z * size + x);
         if (!list) continue;
         for (const d of list) {
-          if (d.removed) continue;
+          if (d.removed || seen.has(d.id)) continue;
           const dx = d.tx + 0.5 + d.ox - cx;
           const dz = d.tz + 0.5 + d.oz - cz;
-          if (dx * dx + dz * dz <= maxDistSq) count++;
+          if (dx * dx + dz * dz <= maxDistSq) {
+            seen.add(d.id);
+            count++;
+          }
         }
       }
     }
@@ -1425,10 +1795,76 @@ export function createTerrainVisuals(
     };
   };
 
+  const toRockInfo = (d: SavedDecorState): RockInfo => {
+    const origin: 'water' | 'mountain' = d.rockOrigin === 'water' ? 'water' : 'mountain';
+    const rockType: 1 | 2 | 3 = d.rockType === 2 ? 2 : d.rockType === 3 ? 3 : 1;
+    const spec = GAME_CONFIG.economy.rockTypes[rockType];
+    const { fw, fd } = getRockFootprint(d);
+    const maxAmount = d.maxAmount ?? Math.max(d.remainingAmount ?? spec.stone, spec.stone);
+    const remainingAmount = Math.max(0, d.remainingAmount ?? maxAmount);
+    const mineHours = d.mineHours ?? spec.mineHours;
+    const t = map.tiles[d.tz * size + d.tx];
+    return {
+      id: d.id,
+      origin,
+      originLabel: origin === 'water' ? '水源性の岩' : '山性の岩',
+      rockType,
+      sizeLabel: rockType === 3 ? '2×2' : rockType === 2 ? '1×2' : '1×1',
+      remainingAmount,
+      maxAmount,
+      mineHours,
+      tx: d.tx,
+      tz: d.tz,
+      footprintW: fw,
+      footprintD: fd,
+      elevation: Number(t.height.toFixed(1)),
+      wx: d.tx - half + 0.5 + d.ox,
+      wz: d.tz - half + 0.5 + d.oz,
+    };
+  };
+
+  const getRockInfoById = (id: number): RockInfo | null => {
+    const d = decorById.get(id);
+    if (!d || d.removed || d.kind !== 'rock') return null;
+    return toRockInfo(d);
+  };
+
+  const findRockAtTile = (tx: number, tz: number): RockInfo | null => {
+    if (tx < 0 || tz < 0 || tx >= size || tz >= size) return null;
+    const list = rockTileLookup.get(tz * size + tx);
+    if (!list) return null;
+    const hit = list.find((d) => !d.removed && d.kind === 'rock');
+    return hit ? toRockInfo(hit) : null;
+  };
+
+  const getRockMineHours = (id: number): number => {
+    const d = decorById.get(id);
+    if (!d || d.removed || d.kind !== 'rock') return GAME_CONFIG.economy.rockTypes[1].mineHours;
+    const rType: 1 | 2 | 3 = d.rockType === 2 ? 2 : d.rockType === 3 ? 3 : 1;
+    return d.mineHours ?? GAME_CONFIG.economy.rockTypes[rType].mineHours;
+  };
+
   const getRockRemaining = (id: number): number => {
     const d = decorById.get(id);
     if (!d || d.removed || d.kind !== 'rock') return 0;
-    return d.remainingAmount ?? GAME_CONFIG.economy.rockYield;
+    const rType: 1 | 2 | 3 = d.rockType === 2 ? 2 : d.rockType === 3 ? 3 : 1;
+    return d.remainingAmount ?? GAME_CONFIG.economy.rockTypes[rType].stone;
+  };
+
+  const spawnDailyRocks = (
+    waterCount: number,
+    mountainCount: number,
+    waterCap: number,
+    mountainCap: number,
+    isTileBlocked?: (tx: number, tz: number) => boolean
+  ): { waterSpawned: number; mountainSpawned: number } => {
+    const dayRng = createRng((map.numericSeed ^ (rockSpawnTick++ * 2654435761)) >>> 0);
+    const waterSpawned = spawnRockBatch('water', waterCount, waterCap, dayRng, isTileBlocked);
+    const mountainSpawned = spawnRockBatch('mountain', mountainCount, mountainCap, dayRng, isTileBlocked);
+    if (waterSpawned > 0 || mountainSpawned > 0) {
+      rebuildDecor(lastSeason);
+    }
+    return { waterSpawned, mountainSpawned };
   };
 
   const mineRockById = (
@@ -1438,14 +1874,16 @@ export function createTerrainVisuals(
   ): { taken: number; depleted: boolean } => {
     const d = decorById.get(id);
     if (!d || d.removed || d.kind !== 'rock') return { taken: 0, depleted: true };
-    const rem = d.remainingAmount ?? GAME_CONFIG.economy.rockYield;
+    const rType: 1 | 2 | 3 = d.rockType === 2 ? 2 : d.rockType === 3 ? 3 : 1;
+    const rem = d.remainingAmount ?? GAME_CONFIG.economy.rockTypes[rType].stone;
     const taken = Math.max(0, Math.min(rem, takeAmount));
     const nextRem = rem - taken;
     d.remainingAmount = nextRem;
     if (nextRem <= 0) {
       d.removed = true;
       d.removedAtHours = currentGameHours;
-      d.regrowAtHours = currentGameHours + GAME_CONFIG.economy.rockRegrowthHours;
+      // 指示書17：掘り終えた岩は消滅し、再生しない
+      d.regrowAtHours = null;
       rebuildDecor(lastSeason);
       return { taken, depleted: true };
     }
@@ -1487,6 +1925,7 @@ export function createTerrainVisuals(
   const regrowExpiredDecor = (currentGameHours: number): boolean => {
     let changed = false;
     for (const d of decorItems) {
+      if (d.kind === 'rock') continue; // 指示書17：岩の再生は廃止
       if (!d.removed || d.regrowAtHours === null || d.regrowAtHours === undefined) continue;
       if (currentGameHours < d.regrowAtHours) continue;
       const t = map.tiles[d.tz * size + d.tx];
@@ -1495,9 +1934,6 @@ export function createTerrainVisuals(
       d.removedAtHours = null;
       d.removedByLumberId = null;
       d.regrowAtHours = null;
-      if (d.kind === 'rock') {
-        d.remainingAmount = GAME_CONFIG.economy.rockYield;
-      }
       changed = true;
     }
     if (changed) {
@@ -1574,7 +2010,9 @@ export function createTerrainVisuals(
   const removeDecorAtTile = (tx: number, tz: number): boolean => {
     let changed = false;
     for (const d of decorItems) {
-      if (!d.removed && d.tx === tx && d.tz === tz) {
+      if (d.removed) continue;
+      const { fw, fd } = d.kind === 'rock' ? getRockFootprint(d) : { fw: 1, fd: 1 };
+      if (tx >= d.tx && tx < d.tx + fw && tz >= d.tz && tz < d.tz + fd) {
         d.removed = true;
         d.removedAtHours = null;
         d.removedByLumberId = null;
@@ -1639,7 +2077,11 @@ export function createTerrainVisuals(
     countTreesInRadius,
     countRocksInRadius,
     getDecorById,
+    getRockInfoById,
+    findRockAtTile,
+    getRockMineHours,
     getRockRemaining,
+    spawnDailyRocks,
     mineRockById,
     removeTreeById,
     regrowOneTreeForLumber,
@@ -1680,7 +2122,9 @@ export function createTerrainVisuals(
       pineLeaf2Geo.dispose();
       bambooGeo.dispose();
       bambooTopGeo.dispose();
-      rockGeo.dispose();
+      rock1Geo.dispose();
+      rock2Geo.dispose();
+      rock3Geo.dispose();
       reedGeo.dispose();
       trunkMat.dispose();
       pineLeafMat.dispose();
