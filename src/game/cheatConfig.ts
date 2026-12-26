@@ -117,7 +117,7 @@ export const CHEAT_PARAM_DEFS: CheatParamDef[] = [
   { key: 'rockMountainDailySpawn', category: 'resource', label: '山性の岩1日生成', unit: '個/日', defaultValue: 8, min: 0, max: 60, step: 1, scoped: false },
   // 人
   { key: 'moveSpeedMult', category: 'human', label: '移動速度倍率', unit: '倍', defaultValue: 1, min: 0.25, max: 5, step: 0.25, scoped: true },
-  { key: 'houseCapacity', category: 'human', label: '住居の定員', unit: '人', defaultValue: 5, min: 1, max: 30, step: 1, scoped: true },
+  { key: 'houseCapacity', category: 'human', label: '住居の定員', unit: '人', defaultValue: 3, min: 1, max: 30, step: 1, scoped: true },
   { key: 'immigrantFoodCost', category: 'human', label: '移住招待の食糧費', unit: '食', defaultValue: 30, min: 0, max: 150, step: 5, scoped: true },
   { key: 'immigrantHours', category: 'human', label: '移住招待の時間', unit: '時間', defaultValue: 1, min: 0.1, max: 12, step: 0.1, scoped: true },
   { key: 'hungerDrainMult', category: 'human', label: '満腹度の減り方', unit: '倍', defaultValue: 1, min: 0, max: 5, step: 0.1, scoped: true },

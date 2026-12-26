@@ -141,6 +141,8 @@ interface GameHUDProps {
   onDismissOpeningGuide: () => void;
   showPerfOverlay?: boolean;
   onSetShowPerfOverlay?: (val: boolean) => void;
+  swapQE?: boolean;
+  onSetSwapQE?: (val: boolean) => void;
 }
 
 function formatBuildTime(hours: number): string {
@@ -301,37 +303,6 @@ const CitizenStatusPanel: React.FC<{
           </div>
         )}
 
-        {/* 仕様書18：住民の生活需要 */}
-        {typeof citizen.needScore === 'number' && (
-          <div className="border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[#c9bfae]">生活充実度</span>
-              <span
-                className={`font-bold tabular-nums ${
-                  citizen.needScore >= 60
-                    ? 'text-[#7fd17c]'
-                    : citizen.needScore >= 25
-                      ? 'text-[#f5cb5c]'
-                      : 'text-[#a89f8e]'
-                }`}
-              >
-                {Math.round(citizen.needScore)} / 100
-              </span>
-            </div>
-            <div className="mt-1 h-1.5 w-full bg-[#13110e]">
-              <div
-                className="h-full bg-[#5cc997] transition-all"
-                style={{ width: `${Math.max(0, Math.min(100, citizen.needScore))}%` }}
-              />
-            </div>
-            {citizen.needSummary && (
-              <div className="mt-1 text-[10px] leading-snug text-[#b4aa98]">
-                {citizen.needSummary}
-              </div>
-            )}
-          </div>
-        )}
-
         <div className="grid grid-cols-2 gap-1.5 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[#a89f8e]">攻撃力</span>
@@ -363,10 +334,39 @@ const CitizenStatusPanel: React.FC<{
           <dl className="flex flex-col gap-1 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5">
             <div className="flex items-center justify-between gap-2">
               <dt className="shrink-0 text-[#a89f8e]">目的地</dt>
-              <dd className="truncate text-right font-medium text-[#f3efe6]">
+              <dd className="truncate text-right font-medium text-[#f3efe6] tabular-nums">
                 {citizen.destination}
+                {citizen.destinationCoords ? ` ${citizen.destinationCoords}` : ''}
               </dd>
             </div>
+            {(citizen.isStopped || citizen.nextTile || citizen.stopReason || citizen.blockedBy) && (
+              <>
+                {citizen.nextTile && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="shrink-0 text-[#a89f8e]">次のマス</dt>
+                    <dd className="truncate text-right font-medium text-[#f3efe6] tabular-nums">
+                      {citizen.nextTile}
+                    </dd>
+                  </div>
+                )}
+                {citizen.stopReason && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="shrink-0 text-[#a89f8e]">止まっている理由</dt>
+                    <dd className="truncate text-right font-medium text-[#fbbf24]">
+                      {citizen.stopReason}
+                    </dd>
+                  </div>
+                )}
+                {citizen.blockedBy && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="shrink-0 text-[#a89f8e]">何に阻まれているか</dt>
+                    <dd className="truncate text-right font-medium text-[#f87171]">
+                      {citizen.blockedBy}
+                    </dd>
+                  </div>
+                )}
+              </>
+            )}
             <div className="flex items-center justify-between gap-2">
               <dt className="shrink-0 text-[#a89f8e]">状況</dt>
               <dd className={`font-bold ${getStatusTextClass(citizen.status)}`}>
@@ -688,6 +688,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDismissOpeningGuide,
   showPerfOverlay = false,
   onSetShowPerfOverlay,
+  swapQE = false,
+  onSetSwapQE,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>(null);
   const [buildCategory, setBuildCategory] = useState<BuildingCategory>('civil');
@@ -963,6 +965,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span className="whitespace-nowrap text-xs font-bold text-[#f7f1e3] tabular-nums">
               {snap.population}/{snap.housingCap}
             </span>
+            <span
+              className="ml-0.5 flex items-center gap-1"
+              title={`住宅需要 ${Math.round(snap.housingDemandPct)}%（目安 ${snap.housingDemandRatePerDay.toFixed(1)}件/日）`}
+            >
+              <span className="relative h-5 w-2 overflow-hidden rounded-[2px] border border-[#4a4134] bg-[#13110e]">
+                <span
+                  className="absolute right-0 bottom-0 left-0 bg-[#4ade80] transition-all"
+                  style={{ height: `${Math.max(0, Math.min(100, snap.housingDemandPct))}%` }}
+                />
+              </span>
+              <span className="text-[10px] font-bold text-[#7fd17c] tabular-nums">
+                {Math.round(snap.housingDemandPct)}%
+              </span>
+            </span>
           </button>
 
           <button
@@ -1073,6 +1089,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onOpenCheatModal={() => setCheatModalOpen(true)}
           onDisableCheat={() => engineRef.current?.setCheatActive(false)}
           onResetAllCheats={() => engineRef.current?.resetAllCheats()}
+          swapQE={swapQE}
+          onSetSwapQE={onSetSwapQE}
         />
       </header>
 
@@ -1247,9 +1265,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       <span className="font-bold text-[#d8d0c0]">{snap.recruitCount}人</span>
                     </div>
                   </div>
-                  <div className="mt-2 flex items-center justify-between border border-[#332e25] bg-[#24211c] px-2.5 py-1 text-[11px] tabular-nums">
-                    <span className="text-[#b4aa98]">街の生活充実度（平均）</span>
-                    <span className="font-bold text-[#5cc997]">{Math.round(snap.avgNeedScore)} / 100</span>
+                  <div className="mt-2 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5 text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#b4aa98]">住宅需要</span>
+                      <span className="font-bold text-[#7fd17c]">
+                        {Math.round(snap.housingDemandPct)}%（{snap.housingDemandRatePerDay.toFixed(1)}件/日）
+                      </span>
+                    </div>
+                    <div className="mt-1 h-2 w-full overflow-hidden rounded-[2px] border border-[#3f372b] bg-[#13110e]">
+                      <div
+                        className="h-full bg-[#4ade80] transition-all"
+                        style={{ width: `${Math.max(0, Math.min(100, snap.housingDemandPct))}%` }}
+                      />
+                    </div>
                   </div>
                   <div className="mt-2 border-t border-[#342f26] pt-2 text-[10px] leading-relaxed text-[#cfc7b8]">
                     <span className="font-bold text-[#d4af6a]">人口の増やし方：</span>
@@ -1945,6 +1973,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     const isFree =
                       (bType === 'capital' && Boolean(snap.freeCapitalAvailable)) ||
                       (bType === 'lumber' && Boolean(snap.freeLumberAvailable)) ||
+                      (bType === 'wood_yard' && Boolean(snap.freeWoodYardAvailable)) ||
+                      (bType === 'stone_yard' && Boolean(snap.freeStoneYardAvailable)) ||
                       ((cfg.cost.wood ?? 0) === 0 && (cfg.cost.stone ?? 0) === 0 && (cfg.cost.gold ?? 0) === 0 && (cfg.cost.food ?? 0) === 0);
 
                     const costWood = isFree ? 0 : (cfg.cost.wood ?? 0);
@@ -1952,12 +1982,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     const costGold = isFree ? 0 : (cfg.cost.gold ?? 0);
                     const costFood = isFree ? 0 : (cfg.cost.food ?? 0);
 
+                    const isRoadLike = bType === 'road' || bType === 'bridge';
                     const canAfford =
                       isFree ||
-                      (snap.resources.wood >= costWood &&
-                        snap.resources.stone >= costStone &&
-                        snap.resources.gold >= costGold &&
-                        snap.resources.food >= costFood);
+                      (isRoadLike
+                        ? snap.resources.wood >= costWood &&
+                          snap.resources.stone >= costStone &&
+                          snap.resources.gold >= costGold &&
+                          snap.resources.food >= costFood
+                        : snap.resources.gold >= costGold && snap.resources.food >= costFood);
 
                     const producesDeficit =
                       (bType === 'farm' && snap.dailyNet.food < 0) ||

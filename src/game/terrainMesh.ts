@@ -8,7 +8,13 @@ import type { MapData } from './types';
  * 100×100ボクセル地形・装飾・道／橋（4隅×8近傍オートタイル）・統治境界・グリッド描画（仕様書5）
  */
 
-function createGroundPixelTexture(): THREE.CanvasTexture {
+function createGroundPixelTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([234, 234, 234, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1);
+    tex.needsUpdate = true;
+    return tex;
+  }
   const size = 16;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -40,7 +46,13 @@ function createGroundPixelTexture(): THREE.CanvasTexture {
  * - 非沼地との境界を不規則に欠けさせて幾何学的な四角を避ける
  * - 1枚のテクスチャ＋1メッシュ（+1ドローコール）で描画負荷を最小化
  */
-function createSeamlessSwampTexture(map: MapData): THREE.CanvasTexture {
+function createSeamlessSwampTexture(map: MapData): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([0, 0, 0, 0]);
+    const tex = new THREE.DataTexture(data, 1, 1);
+    tex.needsUpdate = true;
+    return tex;
+  }
   const size = map.size;
   const pxPerTile = 8;
   const w = size * pxPerTile;
@@ -1242,9 +1254,10 @@ export function createTerrainVisuals(
           const deckH = isBridge ? 0.1 : 0.055;
           const curbH = isBridge ? 0.26 : 0.075;
 
-          // 外角（どちらも繋がっていない場合は角を少し内側へ丸め・切り欠き）
-          const outerTrimX = !linkX ? 0.04 : 0;
-          const outerTrimZ = !linkZ ? 0.04 : 0;
+          // 外角（どちらも繋がっていないが斜め先がつながっている場合は、斜めに途切れない接続舗装を生成）
+          const diagOnlyLink = linkDiag && !linkX && !linkZ;
+          const outerTrimX = !linkX && !diagOnlyLink ? 0.04 : 0;
+          const outerTrimZ = !linkZ && !diagOnlyLink ? 0.04 : 0;
           const qw = 0.5 - outerTrimX;
           const qd = 0.5 - outerTrimZ;
           const centerX = qx - sx * (outerTrimX * 0.5);
@@ -1253,15 +1266,31 @@ export function createTerrainVisuals(
           // 舗装コア
           pushBox(centerX, deckY, centerZ, qw, deckH, qd, baseHex);
 
-          // 隣X側が空なら東西縁（側面）を描画
+          // 斜め接続ブリッジ（対角の道・橋と途切れなく結合し、高低差があれば段も補間）
+          if (linkDiag && (!linkX || !linkZ)) {
+            const dt = map.tiles[(z + sz) * size + (x + sx)];
+            const dIsBridge = dt.road === 'bridge';
+            const dDeckY = dIsBridge
+              ? Math.max(GAME_CONFIG.map.seaLevel + 0.14, dt.height + 0.12)
+              : dt.height + 0.025;
+            const bridgeY = Math.min(deckY, dDeckY);
+            const bridgeH = Math.max(deckH, Math.abs(dDeckY - deckY) + deckH);
+            pushBox(wx + sx * 0.5, bridgeY, wz + sz * 0.5, 0.36, bridgeH, 0.36, baseHex);
+            pushBox(wx + sx * 0.36, deckY, wz + sz * 0.5, 0.32, deckH, 0.24, baseHex);
+            pushBox(wx + sx * 0.5, deckY, wz + sz * 0.36, 0.24, deckH, 0.32, baseHex);
+          }
+
+          // 隣X側が空なら東西縁（側面）を描画（斜め接続時は角を塞がないよう短縮）
           if (!linkX) {
+            const curbLenZ = diagOnlyLink ? qd * 0.58 : qd;
+            const curbCz = diagOnlyLink ? qz - sz * 0.1 : centerZ;
             pushBox(
               wx + sx * (0.5 - outerTrimX - trim * 0.5),
               deckY,
-              centerZ,
+              curbCz,
               trim,
               curbH,
-              qd,
+              curbLenZ,
               edgeHex
             );
             if (isBridge) {
@@ -1269,7 +1298,7 @@ export function createTerrainVisuals(
               pushBox(
                 wx + sx * (0.5 - outerTrimX - trim * 0.5),
                 deckY + curbH,
-                wz + sz * 0.34,
+                wz + sz * (diagOnlyLink ? 0.2 : 0.34),
                 0.08,
                 0.14,
                 0.08,
@@ -1278,20 +1307,22 @@ export function createTerrainVisuals(
             }
           }
 
-          // 隣Z側が空なら南北縁を描画
+          // 隣Z側が空なら南北縁を描画（斜め接続時は角を塞がないよう短縮）
           if (!linkZ) {
+            const curbLenX = diagOnlyLink ? qw * 0.58 : qw;
+            const curbCx = diagOnlyLink ? qx - sx * 0.1 : centerX;
             pushBox(
-              centerX,
+              curbCx,
               deckY,
               wz + sz * (0.5 - outerTrimZ - trim * 0.5),
-              qw,
+              curbLenX,
               curbH,
               trim,
               edgeHex
             );
             if (isBridge) {
               pushBox(
-                wx + sx * 0.34,
+                wx + sx * (diagOnlyLink ? 0.2 : 0.34),
                 deckY + curbH,
                 wz + sz * (0.5 - outerTrimZ - trim * 0.5),
                 0.08,

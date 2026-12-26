@@ -28,9 +28,18 @@ function canBuildOnTile(
 ): boolean {
   if (!inMap(tx, tz, map.size)) return false;
   const t = map.tiles[idx(tx, tz, map.size)];
-  if (t.biome === 'water' || t.isRiver || t.biome === 'snow') return false;
+  if (
+    t.biome === 'water' ||
+    t.isRiver ||
+    t.biome === 'snow' ||
+    t.surface === 'snow' ||
+    t.biome === 'mountain' ||
+    t.surface === 'rock'
+  ) {
+    return false;
+  }
   if (buildingType === 'farm') {
-    if (t.biome !== 'swamp') return false;
+    if (t.biome !== 'plains' && t.biome !== 'forest' && t.biome !== 'swamp') return false;
   } else if (t.biome === 'swamp') {
     return false;
   }
@@ -72,7 +81,10 @@ function findFisheryRotationForSlot(
         t.biome === 'water' ||
         t.isRiver ||
         t.biome === 'swamp' ||
-        t.biome === 'snow'
+        t.biome === 'snow' ||
+        t.surface === 'snow' ||
+        t.biome === 'mountain' ||
+        t.surface === 'rock'
       ) {
         ok = false;
         break;
@@ -299,8 +311,19 @@ export function computeWallRingForPlan(
     if (added.has(key) || !inMap(tx, tz, map.size)) return;
     added.add(key);
     const t = map.tiles[idx(tx, tz, map.size)];
-    // Natural walls: water, river, swamp, steep snow/mountain cliff
-    if (t.biome === 'water' || t.isRiver || t.biome === 'swamp' || t.biome === 'snow' || t.slope > 0.5) return;
+    // Natural walls: water, river, swamp, rock, snow, cliff
+    if (
+      t.biome === 'water' ||
+      t.isRiver ||
+      t.biome === 'swamp' ||
+      t.biome === 'snow' ||
+      t.surface === 'snow' ||
+      t.biome === 'mountain' ||
+      t.surface === 'rock' ||
+      t.slope > 0.5
+    ) {
+      return;
+    }
     if (t.buildingId !== null) return;
 
     const isGate = mainRoadSet.has(key) || roadSet.has(key);
@@ -455,14 +478,13 @@ export function generateTownPlan(
     return placed;
   };
 
-  // 1. Central district: Market (7x7) + Warehouses (3x3) + Commerce/Culture near capital
+  // 1. Central district: Market (7x7) + Warehouses (3x3) + Storage Yards (wood_yard, stone_yard)
+  placeInRing('central', 'wood_yard', cx + crossDx * 3, cz + crossDz * 3, 2, 12, 1);
+  placeInRing('central', 'stone_yard', cx - crossDx * 3, cz - crossDz * 3, 2, 12, 1);
   placeInRing('central', 'market', cx + crossDx * 6, cz + crossDz * 6, 0, 14, 1);
   placeInRing('central', 'warehouse', cx - crossDx * 6, cz - crossDz * 6, 0, 12, 2);
-  placeInRing('central', 'merchant_house', cx + crossDx * 5, cz + crossDz * 5, 2, 15, 2);
-  placeInRing('central', 'inn', cx + crossDx * 5 - mainDx * 3, cz + crossDz * 5 - mainDz * 3, 2, 16, 1);
-  placeInRing('central', 'plaza', cx, cz, 3, 12, 1);
 
-  // 2. Military district: Barracks (5x5), Watchtower (3x3), Ballista (3x3), Guard Post & Palisade toward enemy
+  // 2. Military district: Barracks (5x5), Watchtower (3x3), Ballista (3x3) toward enemy
   placeInRing(
     'military',
     'barracks',
@@ -475,15 +497,9 @@ export function generateTownPlan(
   placeInRing('military', 'watchtower', cx + mainDx * 9, cz + mainDz * 9, 0, 14, 2);
   placeInRing('military', 'watchtower', cx - mainDx * 8, cz - mainDz * 8, 0, 14, 1);
   placeInRing('military', 'ballista', cx + mainDx * 8, cz + mainDz * 8, 0, 14, 2);
-  placeInRing('military', 'guard_post', cx + mainDx * 7, cz + mainDz * 7, 1, 14, 2);
-  placeInRing('military', 'palisade', cx + mainDx * 11, cz + mainDz * 11, 1, 15, 3);
 
-  // 3. Residential district: 3x3 Houses + living need facilities (well, teahouse, shrine, bonfire)
+  // 3. Residential district: 3x3 Houses
   placeInRing('residential', 'house', cx - mainDx * 9, cz - mainDz * 9, 0, 16, 6);
-  placeInRing('residential', 'well', cx - mainDx * 7, cz - mainDz * 7, 1, 15, 2);
-  placeInRing('residential', 'teahouse', cx - mainDx * 8 + crossDx * 4, cz - mainDz * 8 + crossDz * 4, 1, 15, 2);
-  placeInRing('residential', 'shrine', cx - mainDx * 10 - crossDx * 5, cz - mainDz * 10 - crossDz * 5, 1, 16, 1);
-  placeInRing('residential', 'bonfire', cx, cz, 3, 15, 2);
   // 2nd market near residential district
   placeInRing('central', 'market', cx - mainDx * 12 + crossDx * 6, cz - mainDz * 12 + crossDz * 6, 0, 12, 1);
 
@@ -640,9 +656,7 @@ export function extendTownPlanFromOffice(
     helpers.countTreesInRadius(x, z, sz, GAME_CONFIG.economy.lumberChopRadius) > 0
   );
   addNear('residential', 'house', 3);
-  addNear('residential', 'well', 1);
-  addNear('central', 'merchant_house', 1);
-  addNear('military', 'guard_post', 1);
+  addNear('central', 'wood_yard', 1);
   addNear('military', 'watchtower', 1);
   addNear('agriculture', 'farm', 2);
   addNear('central', 'warehouse', 1);

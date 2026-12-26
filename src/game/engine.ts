@@ -22,7 +22,6 @@ import {
 } from './config';
 import {
   buildingLocalToWorld,
-  canCrossBuildingTileEdge,
   castVisionRayDistance,
   computeExteriorReachableMask,
   findNearestExteriorTile,
@@ -32,9 +31,9 @@ import {
   getBuildingEntrancePointLocal,
   getBuildingEntranceWorld,
   getBuildingPointFloorHeight,
-  getBuildingQueueCandidatesWorld,
   getBuildingStaffPointsLocal,
   getBuildingSubcellSamples,
+  getBuildingTileCode,
   getBuildingWorldSpan,
   getCapitalCarrierRoadTile,
   getCapitalGateExteriorSpots,
@@ -42,11 +41,9 @@ import {
   getFisheryTileRoles,
   getGateDoorwayTiles,
   getMarketBuyerPointsLocal,
-  getWalkableBuildingTilePointWorld,
   getWatchtowerArcherSpotsLocal,
   hasLineOfSightSubcell,
   isBuildingTileWalkable,
-  isBuildingWorldPosWalkable,
 } from './buildingFootprints';
 import {
   BUILDING_JP_TO_TYPE,
@@ -88,7 +85,16 @@ import {
 import { assignTerritories, findEnemyCapitalOrigins, generateMap, generateMapV1, getTileIndex, inBounds } from './mapGen';
 import { computeWallRingForPlan, extendTownPlanFromOffice, generateTownPlan } from './townPlanner';
 import { hashSeedString, randomSeedString } from './noise';
-import { canReturnFromDrop, computeFallDamage, consumePathfindingStats, findPathWorld, type PathNode } from './pathfinding';
+import {
+  areBuildingsRoadConnected,
+  canReturnFromDrop,
+  canStepBetween,
+  computeFallDamage,
+  consumePathfindingStats,
+  findPathWorld,
+  isTilePassable,
+  type PathNode,
+} from './pathfinding';
 import {
   saveAutoSave,
   type SavedBuilding,
@@ -286,6 +292,8 @@ function decodeTerrainFromSave(
       hasDecor: false,
       road: 'none',
       roadNationId: -1,
+      development: 0,
+      resourceAmount: 0,
     };
   }
   return {
@@ -374,6 +382,12 @@ interface CitizenActor {
   routeUnreachable: boolean;
   routeUnreachableReason: string | null;
   routeAllowIdsKey: string;
+  activeMoveGoalX: number;
+  activeMoveGoalZ: number;
+  activeMoveSimClock: number;
+  routeBestRemainingDist: number;
+  routeStallHours: number;
+  movedLastStep: boolean;
   // 荷運び用（積み下ろし：1個につき1分）
   carryingResource: ResourceKey | null;
   carryingAmount: number;
@@ -436,11 +450,11 @@ interface CitizenActor {
   manualTargetX: number;
   manualTargetZ: number;
   manualTargetId: string | null;
-  // Ver.0.24 生活需要・見張り台駐留
-  needScore: number;
-  needSummary: string;
+  // Ver.0.26 見張り台駐留・転職クールダウン・搬入区分
   stationedTowerId: string | null;
   stationedTowerSlot: number;
+  lastJobChangeHour: number;
+  carryFromProducer?: boolean;
 }
 
 interface ActiveBattleState {
@@ -483,11 +497,12 @@ export class GameEngine {
   private onSnapshot: (snap: GameSnapshot) => void;
   private onLabelsFrame?: (labels: FloatingLabel[]) => void;
 
-  private renderer: THREE.WebGLRenderer;
+  private renderer: THREE.WebGLRenderer | null = null;
   private isSoftwareGl: boolean;
+  private readonly isHeadless: boolean;
   private scene: THREE.Scene;
   private camera: THREE.OrthographicCamera;
-  private pmrem: THREE.PMREMGenerator;
+  private pmrem: THREE.PMREMGenerator | null = null;
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -521,7 +536,6 @@ export class GameEngine {
   }> = [];
   private fallReturnCache = new Map<number, boolean>();
   private fallReturnCacheFrame = 0;
-  private needsAccumHours = 0;
   private buildingByIdMap = new Map<string, BuildingInstance>();
   private popAnimations = new Map<string, number>();
   private citizens: CitizenActor[] = [];
@@ -622,11 +636,15 @@ export class GameEngine {
   private preOverlaySpeedIndex = 1;
   private freeCapitalUsedPlayer = false;
   private freeLumberUsedPlayer = false;
+  private freeWoodYardUsedPlayer = false;
+  private freeStoneYardUsedPlayer = false;
+  private swapQE = false;
+  private playerAutoBuildAccum = 0;
   private visionCheckAccumSec = 0;
   private titleAnimTimeSec = 0;
   private prefersReducedMotion =
     typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   private visionConeMesh: THREE.Mesh | null = null;
   private spotFrameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.68, 1.38, 0.68));
   private spotFrameMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 });
@@ -733,6 +751,7 @@ export class GameEngine {
   private manualTargetRing: THREE.Mesh;
   private unreachableWorkTargets = new Map<string, Map<number, number>>();
   private dayStartResources: ResourceAmount = { ...GAME_CONFIG.economy.initialResources };
+  private dayConstructionSpent: ResourceAmount = { gold: 0, food: 0, wood: 0, stone: 0 };
   private lastCompletedDayIndex = 0;
   private dailyResourceNetHistory: DailyResourceNetEntry[] = [];
   private lastTacticalLogHours = new Map<number, number>();
@@ -783,54 +802,63 @@ export class GameEngine {
   constructor(
     container: HTMLElement,
     onSnapshot: (snap: GameSnapshot) => void,
-    onLabelsFrame?: (labels: FloatingLabel[]) => void
+    onLabelsFrame?: (labels: FloatingLabel[]) => void,
+    options?: { headless?: boolean }
   ) {
     this.container = container;
     this.onSnapshot = onSnapshot;
     this.onLabelsFrame = onLabelsFrame;
+    this.isHeadless = Boolean(options?.headless);
 
-    this.isSoftwareGl = (() => {
-      try {
-        const gl = document.createElement('canvas').getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
+    this.isSoftwareGl = this.isHeadless
+      ? true
+      : (() => {
+          try {
+            const gl = document.createElement('canvas').getContext('webgl2');
+            if (!gl) return true;
+            const ext = gl.getExtension('WEBGL_debug_renderer_info');
+            const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+            const gpu = String(gl.getParameter(param));
+            gl.getExtension('WEBGL_lose_context')?.loseContext();
+            return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+          } catch {
+            return true;
+          }
+        })();
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.setSize(
-      container.clientWidth || window.innerWidth,
-      container.clientHeight || window.innerHeight
-    );
-    container.appendChild(this.renderer.domElement);
-
-    this.renderer.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    if (!this.isHeadless) {
+      const renderer = new THREE.WebGLRenderer({
+        antialias: !this.isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+      renderer.shadowMap.enabled = !this.isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      renderer.setSize(
+        container.clientWidth || window.innerWidth,
+        container.clientHeight || window.innerHeight
+      );
+      container.appendChild(renderer.domElement);
+      renderer.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault());
+      this.renderer = renderer;
+    }
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xaecae0);
     this.scene.fog = new THREE.FogExp2(0xaecae0, 0.0036);
 
-    this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    if (this.renderer) {
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    }
 
-    const aspect =
-      (container.clientWidth || window.innerWidth) /
-      (container.clientHeight || window.innerHeight);
+    const aspect = this.isHeadless
+      ? 16 / 9
+      : (container.clientWidth || window.innerWidth) /
+        (container.clientHeight || window.innerHeight);
     this.camera = new THREE.OrthographicCamera(
       (-this.frustumSize * aspect) / 2,
       (this.frustumSize * aspect) / 2,
@@ -932,13 +960,19 @@ export class GameEngine {
     this.inspectionGroup.visible = false;
     this.worldGroup.add(this.inspectionGroup);
 
+    try {
+      this.swapQE = typeof localStorage !== 'undefined' && localStorage.getItem('flame_spear_swap_qe') === 'true';
+    } catch {
+      this.swapQE = false;
+    }
+
     this.loadWorld(randomSeedString(), 'title');
     this.azimuth = GAME_CONFIG.camera.initialAzimuth;
     this.azimuthDesired = GAME_CONFIG.camera.initialAzimuth;
     this.frustumSize = GAME_CONFIG.camera.titleFrustumSize;
     this.frustumDesired = GAME_CONFIG.camera.titleFrustumSize;
 
-    if (!this.isSoftwareGl) {
+    if (this.renderer && !this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -951,60 +985,62 @@ export class GameEngine {
     this.boundWheel = this.handleWheel.bind(this);
     this.boundContextMenu = (e: MouseEvent) => e.preventDefault();
 
-    window.addEventListener('resize', this.boundResize);
-    window.addEventListener('keydown', this.boundKeyDown);
-    window.addEventListener('keyup', this.boundKeyUp);
-    const dom = this.renderer.domElement;
-    dom.addEventListener('pointerdown', this.boundPointerDown);
-    window.addEventListener('pointermove', this.boundPointerMove);
-    window.addEventListener('pointerup', this.boundPointerUp);
-    dom.addEventListener('wheel', this.boundWheel, { passive: false });
-    dom.addEventListener('contextmenu', this.boundContextMenu);
+    if (!this.isHeadless && this.renderer) {
+      window.addEventListener('resize', this.boundResize);
+      window.addEventListener('keydown', this.boundKeyDown);
+      window.addEventListener('keyup', this.boundKeyUp);
+      const dom = this.renderer.domElement;
+      dom.addEventListener('pointerdown', this.boundPointerDown);
+      window.addEventListener('pointermove', this.boundPointerMove);
+      window.addEventListener('pointerup', this.boundPointerUp);
+      dom.addEventListener('wheel', this.boundWheel, { passive: false });
+      dom.addEventListener('contextmenu', this.boundContextMenu);
 
-    this.touchManager = initTouchGestureManager(dom, {
-      onTap: (clientX, clientY) => {
-        gameAudio.unlock();
-        if (this.screen !== 'playing') return;
-        this.handlePrimaryTap(clientX, clientY);
-      },
-      onPan: (dx, dy) => {
-        gameAudio.unlock();
-        const h = this.container.clientHeight || window.innerHeight;
-        const worldPerPx = this.frustumSize / h;
-        const rightX = Math.cos(this.azimuth);
-        const rightZ = -Math.sin(this.azimuth);
-        const fwdX = -Math.sin(this.azimuth);
-        const fwdZ = -Math.cos(this.azimuth);
-        const elevScale = 1 / Math.sin(GAME_CONFIG.camera.elevationAngle);
+      this.touchManager = initTouchGestureManager(dom, {
+        onTap: (clientX, clientY) => {
+          gameAudio.unlock();
+          if (this.screen !== 'playing') return;
+          this.handlePrimaryTap(clientX, clientY);
+        },
+        onPan: (dx, dy) => {
+          gameAudio.unlock();
+          const h = this.container.clientHeight || window.innerHeight;
+          const worldPerPx = this.frustumSize / h;
+          const rightX = Math.cos(this.azimuth);
+          const rightZ = -Math.sin(this.azimuth);
+          const fwdX = -Math.sin(this.azimuth);
+          const fwdZ = -Math.cos(this.azimuth);
+          const elevScale = 1 / Math.sin(GAME_CONFIG.camera.elevationAngle);
 
-        this.camTargetDesired.x -= (dx * rightX - dy * fwdX * elevScale) * worldPerPx;
-        this.camTargetDesired.z -= (dx * rightZ - dy * fwdZ * elevScale) * worldPerPx;
-        if (this.map) {
-          const half = this.map.size / 2;
-          this.camTargetDesired.x = Math.max(-half, Math.min(half, this.camTargetDesired.x));
-          this.camTargetDesired.z = Math.max(-half, Math.min(half, this.camTargetDesired.z));
-        }
-      },
-      onZoom: (factor) => {
-        gameAudio.unlock();
-        gameAudio.notifyZoomActivity(Math.min(0.72, Math.max(0.28, Math.abs(factor - 1) * 18)));
-        this.frustumDesired = THREE.MathUtils.clamp(
-          this.frustumDesired * factor,
-          GAME_CONFIG.camera.minFrustumSize,
-          GAME_CONFIG.camera.maxFrustumSize
-        );
-      },
-      onRotate: (dTheta) => {
-        this.azimuthDesired += dTheta;
-      },
-      isBlocked: () => this.overlayPauseDepth > 0 || this.screen !== 'playing',
-    });
+          this.camTargetDesired.x -= (dx * rightX - dy * fwdX * elevScale) * worldPerPx;
+          this.camTargetDesired.z -= (dx * rightZ - dy * fwdZ * elevScale) * worldPerPx;
+          if (this.map) {
+            const half = this.map.size / 2;
+            this.camTargetDesired.x = Math.max(-half, Math.min(half, this.camTargetDesired.x));
+            this.camTargetDesired.z = Math.max(-half, Math.min(half, this.camTargetDesired.z));
+          }
+        },
+        onZoom: (factor) => {
+          gameAudio.unlock();
+          gameAudio.notifyZoomActivity(Math.min(0.72, Math.max(0.28, Math.abs(factor - 1) * 18)));
+          this.frustumDesired = THREE.MathUtils.clamp(
+            this.frustumDesired * factor,
+            GAME_CONFIG.camera.minFrustumSize,
+            GAME_CONFIG.camera.maxFrustumSize
+          );
+        },
+        onRotate: (dTheta) => {
+          this.azimuthDesired += dTheta;
+        },
+        isBlocked: () => this.overlayPauseDepth > 0 || this.screen !== 'playing',
+      });
 
-    this.updateCameraTransform(1);
-    this.emitSnapshot(true);
+      this.updateCameraTransform(1);
+      this.emitSnapshot(true);
 
-    this.lastTimeMs = performance.now();
-    this.loop();
+      this.lastTimeMs = performance.now();
+      this.loop();
+    }
   }
 
   // === 外部UI API ===
@@ -1273,6 +1309,7 @@ export class GameEngine {
         }
       }
     }
+    this.invalidateAllCitizenRoutes();
     this.addChronicle('講和', `${reason}（停戦${truceDays}日間）`, '#34d399');
     if (a === 0 || b === 0) {
       gameAudio.play('build_complete', 'GameEngine.concludePeace');
@@ -1486,6 +1523,7 @@ export class GameEngine {
           }
         }
         this.applyJobProfile(c, targetJob);
+        c.lastJobChangeHour = this.totalGameHours;
         c.workBuildingId = null;
         c.workPhase = 'idle';
         c.workProgressHours = 0;
@@ -1530,6 +1568,7 @@ export class GameEngine {
             c.stationedTowerSlot = -1;
           }
           this.applyJobProfile(c, 'unemployed');
+          c.lastJobChangeHour = this.totalGameHours;
           c.workBuildingId = null;
           c.workPhase = 'idle';
           c.workProgressHours = 0;
@@ -2025,6 +2064,22 @@ export class GameEngine {
     gameAudio.play('ui_confirm', 'GameEngine.focusWorldPos');
   }
 
+  public setSwapQE(enabled: boolean): void {
+    this.swapQE = enabled;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('flame_spear_swap_qe', enabled ? 'true' : 'false');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    this.emitSnapshot(true);
+  }
+
+  public getSwapQE(): boolean {
+    return this.swapQE;
+  }
+
   // === セーブ／ロード エクスポート・インポート（仕様書5：IndexedDB） ===
 
   public exportSaveData(): SavedGameData | null {
@@ -2048,6 +2103,8 @@ export class GameEngine {
           road: t.road,
           roadNationId: t.roadNationId,
           waterKind: t.waterKind,
+          development: t.development,
+          resourceAmount: t.resourceAmount,
         });
       }
     }
@@ -2082,6 +2139,8 @@ export class GameEngine {
       ballistaCooldownHours: b.ballistaCooldownHours,
       fishingBoats: b.fishingBoats ? b.fishingBoats.map((fb) => ({ ...fb })) : undefined,
       legacyHouse2x2: b.legacyHouse2x2,
+      suppliedResources: b.suppliedResources ? { ...b.suppliedResources } : undefined,
+      supplyExempt: b.supplyExempt,
     }));
 
     const citizens: SavedCitizen[] = this.citizens.map((c) => ({
@@ -2149,8 +2208,6 @@ export class GameEngine {
       manualTargetX: c.manualTargetX,
       manualTargetZ: c.manualTargetZ,
       manualTargetId: c.manualTargetId,
-      needScore: c.needScore,
-      needSummary: c.needSummary,
       stationedTowerId: c.stationedTowerId,
       stationedTowerSlot: c.stationedTowerSlot,
     }));
@@ -2178,6 +2235,7 @@ export class GameEngine {
       defenseMarchStyle: this.defenseMarchStyle,
       dailyResourceNetHistory: this.dailyResourceNetHistory.map((d) => ({ ...d })),
       dayStartResources: { ...this.dayStartResources },
+      dayConstructionSpent: { ...this.dayConstructionSpent },
       lastCompletedDayIndex: this.lastCompletedDayIndex,
       buildingSeq: this.buildingSeq,
       trainingSeq: this.trainingSeq,
@@ -2246,6 +2304,37 @@ export class GameEngine {
       t.road = d.road;
       t.roadNationId = d.roadNationId;
       if (d.waterKind) t.waterKind = d.waterKind;
+      t.development = d.development ?? 0;
+      t.resourceAmount = d.resourceAmount ?? 0;
+    }
+
+    // 旧セーブに存在する廃止済み9施設を移行除外（guard_post / bonfire 他）
+    const ABOLISHED_TYPES = new Set<string>([
+      'well',
+      'teahouse',
+      'shrine',
+      'plaza',
+      'merchant_house',
+      'inn',
+      'palisade',
+      'guard_post',
+      'bonfire',
+    ]);
+    const removedBuildingIds = new Set<string>();
+    const keptSavedBuildings: SavedBuilding[] = [];
+    for (const sb of data.buildings) {
+      if (ABOLISHED_TYPES.has(sb.type as string)) {
+        removedBuildingIds.add(sb.id);
+      } else {
+        keptSavedBuildings.push(sb);
+      }
+    }
+    if (removedBuildingIds.size > 0) {
+      for (const t of map.tiles) {
+        if (t.buildingId && removedBuildingIds.has(t.buildingId)) {
+          t.buildingId = null;
+        }
+      }
     }
 
     this.map = map;
@@ -2287,6 +2376,9 @@ export class GameEngine {
     this.dayStartResources = data.dayStartResources
       ? { ...data.dayStartResources }
       : { ...this.resources };
+    this.dayConstructionSpent = data.dayConstructionSpent
+      ? { ...data.dayConstructionSpent }
+      : { gold: 0, food: 0, wood: 0, stone: 0 };
     this.lastCompletedDayIndex =
       data.lastCompletedDayIndex ?? Math.floor(this.totalGameHours / 24);
     this.activeBattle = null;
@@ -2326,13 +2418,16 @@ export class GameEngine {
     this.enemyActionLogSeq =
       data.enemyActionLogSeq ??
       (this.enemyActionLogs.length > 0 ? Math.max(...this.enemyActionLogs.map((l) => l.id)) + 1 : 1);
-    this.freeCapitalUsedPlayer = data.buildings.some((b) => b.nationId === 0 && b.type === 'capital');
-    this.freeLumberUsedPlayer = data.buildings.some((b) => b.nationId === 0 && b.type === 'lumber');
+    this.freeCapitalUsedPlayer = keptSavedBuildings.some((b) => b.nationId === 0 && b.type === 'capital');
+    this.freeLumberUsedPlayer = keptSavedBuildings.some((b) => b.nationId === 0 && b.type === 'lumber');
+    this.freeWoodYardUsedPlayer = keptSavedBuildings.some((b) => b.nationId === 0 && b.type === 'wood_yard');
+    this.freeStoneYardUsedPlayer = keptSavedBuildings.some((b) => b.nationId === 0 && b.type === 'stone_yard');
+    this.playerAutoBuildAccum = 0;
     this.warUpdateInFlight = false;
     this.pendingWarEvents = [];
     this.lastSeason = this.getSeasonName();
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
     this.terrainVisuals = createTerrainVisuals(map, maxAniso, this.lastSeason);
     this.terrainVisuals.setTreesVisible(true);
     this.worldGroup.add(this.terrainVisuals.root);
@@ -2344,17 +2439,20 @@ export class GameEngine {
 
     // 建物を回転込みで復元（旧セーブデータの2x2民家・旧農場は互換維持し定員のみ3人に揃える）
     const halfMap = map.size / 2;
-    for (const sb of data.buildings) {
+    for (const sb of keptSavedBuildings) {
       const palette = GAME_CONFIG.nations[sb.nationId] ?? GAME_CONFIG.nations[0];
       const legacyHouse2x2 = sb.legacyHouse2x2 ?? (sb.type === 'house' && sb.size === 2);
       const span = getBuildingWorldSpan(sb.type, sb.size, sb.rotation ?? 0, sb.sizeX, sb.sizeZ);
       const wx = sb.originX + span.spanX / 2 - halfMap;
       const wz = sb.originZ + span.spanZ / 2 - halfMap;
+      const normStoredRes: ResourceKey | null =
+        sb.type === 'wood_yard' ? 'wood' : sb.type === 'stone_yard' ? 'stone' : sb.storedResource;
       const inst: BuildingInstance = {
         ...sb,
         sizeX: sb.sizeX ?? span.localX,
         sizeZ: sb.sizeZ ?? span.localZ,
         rotation: sb.rotation ?? 0,
+        storedResource: normStoredRes,
         regrowthTimerHours: sb.regrowthTimerHours ?? 0,
         gateOpen: sb.gateOpen ?? true,
         storedResources: sb.storedResources ? { ...sb.storedResources } : undefined,
@@ -2362,6 +2460,8 @@ export class GameEngine {
         ballistaCooldownHours: sb.ballistaCooldownHours ?? 0,
         fishingBoats: sb.fishingBoats ? sb.fishingBoats.map((fb) => ({ ...fb })) : undefined,
         legacyHouse2x2,
+        suppliedResources: sb.suppliedResources ? { ...sb.suppliedResources } : undefined,
+        supplyExempt: sb.supplyExempt ?? (sb.completed ? true : false),
       };
       if (inst.type === 'fishery' && inst.completed && !inst.fishingBoats) {
         inst.fishingBoats = this.createInitialFishingBoats(
@@ -2456,8 +2556,8 @@ export class GameEngine {
         armor: sc.armor,
         status: sc.status,
         destination: sc.destination,
-        homeBuildingId: sc.homeBuildingId,
-        workBuildingId: sc.workBuildingId,
+        homeBuildingId: sc.homeBuildingId && removedBuildingIds.has(sc.homeBuildingId) ? null : sc.homeBuildingId,
+        workBuildingId: sc.workBuildingId && removedBuildingIds.has(sc.workBuildingId) ? null : sc.workBuildingId,
         slotIndex: sc.slotIndex,
         baseX: sc.baseX,
         baseZ: sc.baseZ,
@@ -2480,6 +2580,12 @@ export class GameEngine {
         routeUnreachable: false,
         routeUnreachableReason: null,
         routeAllowIdsKey: '',
+        activeMoveGoalX: sc.x,
+        activeMoveGoalZ: sc.z,
+        activeMoveSimClock: -999,
+        routeBestRemainingDist: Infinity,
+        routeStallHours: 0,
+        movedLastStep: false,
         carryingResource: sc.carryingResource,
         carryingAmount: sc.carryingAmount,
         carrySourceId: sc.carrySourceId,
@@ -2534,18 +2640,18 @@ export class GameEngine {
         manualTargetX: sc.manualTargetX ?? sc.x,
         manualTargetZ: sc.manualTargetZ ?? sc.z,
         manualTargetId: sc.manualTargetId ?? null,
-        needScore: sc.needScore ?? 0,
-        needSummary: sc.needSummary ?? '周辺施設なし',
         stationedTowerId: sc.stationedTowerId ?? null,
         stationedTowerSlot: sc.stationedTowerSlot ?? -1,
+        lastJobChangeHour: 0,
       };
       this.citizens.push(actor);
     }
 
-    this.updateCitizenLivingNeeds();
-    // ロード直後にも入れない場所・閉じ込められた人を外へ自動転送し、全建物の点の到達検証を実施
+    this.recomputeTileDevelopment();
+    // ロード直後にも入れない場所・閉じ込められた人を外へ自動転送し、全建物の点の到達検証と経路再構築を実施
     this.rescueTrappedCitizens();
     this.validateAllBuildingsPointsReachable('ロード時');
+    this.invalidateAllCitizenRoutes();
 
     // 視点（角度・拡大率・位置）を完全復元
     this.camTarget.set(data.camera.targetX, data.camera.targetY, data.camera.targetZ);
@@ -2583,6 +2689,9 @@ export class GameEngine {
     this.selectedGroundTile = null;
     this.freeCapitalUsedPlayer = false;
     this.freeLumberUsedPlayer = false;
+    this.freeWoodYardUsedPlayer = false;
+    this.freeStoneYardUsedPlayer = false;
+    this.playerAutoBuildAccum = 0;
     this.enemyActionLogs = [];
     this.enemyActionLogSeq = 1;
     this.overlayPauseDepth = 0;
@@ -2602,6 +2711,7 @@ export class GameEngine {
     this.defenseMarchStyle = 'defense_line';
     this.soldierMoveCommandMode = false;
     this.dayStartResources = { ...this.resources };
+    this.dayConstructionSpent = { gold: 0, food: 0, wood: 0, stone: 0 };
     this.lastCompletedDayIndex = Math.floor(this.totalGameHours / 24);
     this.dailyResourceNetHistory = [];
     this.inspectionOverlayVisible = false;
@@ -2624,7 +2734,7 @@ export class GameEngine {
     this.invasionDeployCount = 1;
     this.lastSeason = this.getSeasonName();
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
     this.terrainVisuals = createTerrainVisuals(map, maxAniso, this.lastSeason);
     this.worldGroup.add(this.terrainVisuals.root);
     this.terrainVisuals.setTreesVisible(true);
@@ -2682,7 +2792,6 @@ export class GameEngine {
     }
     this.ballistaProjectiles = [];
     this.fallReturnCache.clear();
-    this.needsAccumHours = 0;
     this.buildingByIdMap.clear();
     while (this.buildingGroup.children.length > 0) {
       const child = this.buildingGroup.children[0];
@@ -2907,6 +3016,18 @@ export class GameEngine {
     return amount - rem;
   }
 
+  private deductFromSpecificStorageBuilding(b: BuildingInstance, res: ResourceKey, amount: number): number {
+    if (amount <= 0 || (b.type !== 'capital' && b.type !== 'warehouse')) return 0;
+    const sr = this.ensureStorageBuildingInit(b);
+    const take = Math.min(sr[res], amount);
+    if (take > 0) {
+      sr[res] -= take;
+      b.storedResources = sr;
+      this.syncNationResourceAggregate(b.nationId);
+    }
+    return take;
+  }
+
   private getStorageCaps(): ResourceAmount {
     const cap: ResourceAmount = { gold: 0, food: 0, wood: 0, stone: 0 };
     for (const b of this.buildings) {
@@ -3070,7 +3191,373 @@ export class GameEngine {
   private isPlayerFreeBuild(type: BuildingType): boolean {
     if (type === 'capital' && !this.freeCapitalUsedPlayer) return true;
     if (type === 'lumber' && !this.freeLumberUsedPlayer) return true;
+    if (type === 'wood_yard' && !this.freeWoodYardUsedPlayer) return true;
+    if (type === 'stone_yard' && !this.freeStoneYardUsedPlayer) return true;
     return false;
+  }
+
+  private isMountainOrSnowTile(t: TileData): boolean {
+    return t.biome === 'mountain' || t.biome === 'snow' || t.surface === 'rock' || t.surface === 'snow';
+  }
+
+  private isFarmSwamp(b: BuildingInstance): boolean {
+    if (!this.map || b.type !== 'farm') return false;
+    const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+    let total = 0;
+    let swamp = 0;
+    for (let dz = 0; dz < span.spanZ; dz++) {
+      for (let dx = 0; dx < span.spanX; dx++) {
+        const tx = b.originX + dx;
+        const tz = b.originZ + dz;
+        if (!inBounds(tx, tz, this.map.size)) continue;
+        total++;
+        if (this.map.tiles[getTileIndex(tx, tz, this.map.size)].biome === 'swamp') swamp++;
+      }
+    }
+    return total > 0 && swamp >= total * 0.5;
+  }
+
+  private isBuildingSupplyComplete(b: BuildingInstance): boolean {
+    if (b.completed || b.supplyExempt || b.wasFreeBuild) return true;
+    const cfg = GAME_CONFIG.buildings[b.type];
+    const reqWood = cfg.cost.wood ?? 0;
+    const reqStone = cfg.cost.stone ?? 0;
+    const supWood = b.suppliedResources?.wood ?? 0;
+    const supStone = b.suppliedResources?.stone ?? 0;
+    return supWood >= reqWood && supStone >= reqStone;
+  }
+
+  private getSupplyYardsInRange(
+    nationId: number,
+    wx: number,
+    wz: number,
+    resource?: 'wood' | 'stone'
+  ): BuildingInstance[] {
+    const r = GAME_CONFIG.economy.supplyYard.radius;
+    return this.buildings.filter((b) => {
+      if (b.nationId !== nationId || !b.completed) return false;
+      if (resource === 'wood' && b.type !== 'wood_yard') return false;
+      if (resource === 'stone' && b.type !== 'stone_yard') return false;
+      if (!resource && b.type !== 'wood_yard' && b.type !== 'stone_yard') return false;
+      const c = this.getBuildingWorldCenter(b);
+      return Math.hypot(c.wx - wx, c.wz - wz) <= r;
+    });
+  }
+
+  private recomputeTileDevelopment(): void {
+    if (!this.map) return;
+    const size = this.map.size;
+    const tiles = this.map.tiles;
+    for (let i = 0; i < tiles.length; i++) {
+      tiles[i].development = 0;
+    }
+    const devCfg = GAME_CONFIG.economy.development;
+    const rIn = devCfg.innerRadius;
+    const rOut = devCfg.outerRadius;
+    const rInSq = rIn * rIn;
+    const rOutSq = rOut * rOut;
+
+    for (const b of this.buildings) {
+      if (!b.completed) continue;
+      const bonus = GAME_CONFIG.buildings[b.type].devBonus ?? 0;
+      if (bonus <= 0) continue;
+      const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+      const cx = b.originX + span.spanX * 0.5;
+      const cz = b.originZ + span.spanZ * 0.5;
+      const minX = Math.max(0, Math.floor(cx - rOut));
+      const maxX = Math.min(size - 1, Math.ceil(cx + rOut));
+      const minZ = Math.max(0, Math.floor(cz - rOut));
+      const maxZ = Math.min(size - 1, Math.ceil(cz + rOut));
+      const innerVal = bonus * devCfg.innerWeight;
+      const outerVal = bonus * devCfg.outerWeight;
+      for (let tz = minZ; tz <= maxZ; tz++) {
+        for (let tx = minX; tx <= maxX; tx++) {
+          const dx = tx + 0.5 - cx;
+          const dz = tz + 0.5 - cz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq <= rInSq) {
+            tiles[tz * size + tx].development += innerVal;
+          } else if (dSq <= rOutSq) {
+            tiles[tz * size + tx].development += outerVal;
+          }
+        }
+      }
+    }
+
+    // 道・橋タイルの発展度加算（各タイル r<=3 に 100%, r<=10 に 20%）
+    const roadBonus = GAME_CONFIG.buildings.road.devBonus ?? 1;
+    const bridgeBonus = GAME_CONFIG.buildings.bridge.devBonus ?? 1;
+    for (let tz = 0; tz < size; tz++) {
+      for (let tx = 0; tx < size; tx++) {
+        const t = tiles[tz * size + tx];
+        if (t.road === 'none') continue;
+        const bVal = t.road === 'bridge' ? bridgeBonus : roadBonus;
+        if (bVal <= 0) continue;
+        const innerV = bVal * devCfg.innerWeight;
+        const outerV = bVal * devCfg.outerWeight;
+        const minX = Math.max(0, tx - rOut);
+        const maxX = Math.min(size - 1, tx + rOut);
+        const minZ = Math.max(0, tz - rOut);
+        const maxZ = Math.min(size - 1, tz + rOut);
+        for (let oz = minZ; oz <= maxZ; oz++) {
+          for (let ox = minX; ox <= maxX; ox++) {
+            const dx = ox - tx;
+            const dz = oz - tz;
+            const dSq = dx * dx + dz * dz;
+            if (dSq <= rInSq) tiles[oz * size + ox].development += innerV;
+            else if (dSq <= rOutSq) tiles[oz * size + ox].development += outerV;
+          }
+        }
+      }
+    }
+  }
+
+  private computeHousingDemandMetrics(nationId = 0): { demandPct: number; ratePerDay: number } {
+    const devCfg = GAME_CONFIG.economy.development;
+    const pop =
+      nationId === 0
+        ? this.getPlayerPopulationCount()
+        : this.citizens.filter((c) => c.nationId === nationId).length;
+    const cap = nationId === 0 ? this.getHousingCap() : this.getNationHousingCap(nationId);
+    if (pop <= 0) {
+      return { demandPct: 0, ratePerDay: devCfg.demandBaseRatePerDay };
+    }
+    const ratioPct = (cap / pop) * 100;
+    const zeroR = devCfg.demandZeroRatioPct;
+    const fullR = devCfg.demandFullRatioPct;
+    const t = Math.max(0, Math.min(1, (zeroR - ratioPct) / Math.max(1, zeroR - fullR)));
+    const demandPct = Math.round(t * 100);
+    const ratePerDay = devCfg.demandBaseRatePerDay + t * devCfg.demandMaxBonusRatePerDay;
+    return { demandPct, ratePerDay };
+  }
+
+  private areBuildingsConnectedByRoad(src: BuildingInstance, dest: BuildingInstance): boolean {
+    if (!this.map) return false;
+    const sSpan = getBuildingWorldSpan(src.type, src.size, src.rotation, src.sizeX, src.sizeZ);
+    const dSpan = getBuildingWorldSpan(dest.type, dest.size, dest.rotation, dest.sizeX, dest.sizeZ);
+    return areBuildingsRoadConnected(
+      this.map,
+      src.id,
+      dest.id,
+      (bid, tx, tz) => {
+        const b = this.buildingByIdMap.get(bid);
+        if (!b || !b.completed) return false;
+        return this.canEnterBuildingTile(bid, tx, tz, b.nationId);
+      },
+      (bid, tx, tz) => {
+        const b = this.buildingByIdMap.get(bid);
+        if (!b || !b.completed) return false;
+        if (b.type !== 'gate_small' && b.type !== 'gate_large') return false;
+        return this.canEnterBuildingTile(bid, tx, tz, src.nationId);
+      },
+      { x: src.originX, z: src.originZ, spanX: sSpan.spanX, spanZ: sSpan.spanZ },
+      { x: dest.originX, z: dest.originZ, spanX: dSpan.spanX, spanZ: dSpan.spanZ }
+    );
+  }
+
+  private stepStorageYards(): void {
+    if (!this.map) return;
+    const radius = GAME_CONFIG.economy.supplyYard.radius;
+    const constructing = this.buildings.filter(
+      (b) => !b.completed && !b.supplyExempt && !b.wasFreeBuild && !this.isBuildingSupplyComplete(b)
+    );
+    if (constructing.length === 0) return;
+
+    for (const target of constructing) {
+      const cfg = GAME_CONFIG.buildings[target.type];
+      const tc = this.getBuildingWorldCenter(target);
+      const sup = target.suppliedResources ?? {};
+      let changed = false;
+      for (const res of ['wood', 'stone'] as const) {
+        const req = cfg.cost[res] ?? 0;
+        let cur = sup[res] ?? 0;
+        if (cur >= req) continue;
+        const yardType: BuildingType = res === 'wood' ? 'wood_yard' : 'stone_yard';
+        const yards = this.buildings
+          .filter((y) => {
+            if (y.nationId !== target.nationId || !y.completed || y.type !== yardType || y.storedAmount <= 0) {
+              return false;
+            }
+            const yc = this.getBuildingWorldCenter(y);
+            return Math.hypot(yc.wx - tc.wx, yc.wz - tc.wz) <= radius;
+          })
+          .sort((a, b) => {
+            const ac = this.getBuildingWorldCenter(a);
+            const bc = this.getBuildingWorldCenter(b);
+            return Math.hypot(ac.wx - tc.wx, ac.wz - tc.wz) - Math.hypot(bc.wx - tc.wx, bc.wz - tc.wz);
+          });
+        for (const yard of yards) {
+          if (cur >= req) break;
+          const need = req - cur;
+          const take = Math.min(need, Math.floor(yard.storedAmount));
+          if (take > 0) {
+            yard.storedAmount -= take;
+            cur += take;
+            sup[res] = cur;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        target.suppliedResources = sup;
+        this.snapshotDirty = true;
+      }
+    }
+  }
+
+  private tryAutoBuildForNation(nationId: number, type: BuildingType): boolean {
+    if (!this.map) return false;
+    const cfg = GAME_CONFIG.buildings[type];
+    const range = cfg.autoBuildRange;
+    if (!range) return false;
+    if (!this.isWithinBuildingLimit(nationId, type)) return false;
+    const cap = this.buildings.find((b) => b.nationId === nationId && b.type === 'capital' && b.completed);
+    if (!cap) return false;
+
+    const sx = cfg.sizeX ?? cfg.size;
+    const szZ = cfg.sizeZ ?? cfg.size;
+    const size = this.map.size;
+    const capCenter = { x: cap.originX + Math.floor(cap.size / 2), z: cap.originZ + Math.floor(cap.size / 2) };
+    const existingGates = this.buildings.filter((b) => b.type === 'gate_small' || b.type === 'gate_large');
+
+    const capGateBlocked = new Set<number>();
+    for (const sp of getCapitalGateExteriorSpots(cap, size)) {
+      const gx = Math.floor(sp.wx + size / 2);
+      const gz = Math.floor(sp.wz + size / 2);
+      for (let oz = -1; oz <= 1; oz++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          const rx = gx + ox;
+          const rz = gz + oz;
+          if (rx >= 0 && rz >= 0 && rx < size && rz < size) {
+            capGateBlocked.add(rz * size + rx);
+          }
+        }
+      }
+    }
+
+    let best: { ox: number; oz: number; h: number; score: number } | null = null;
+    for (let dz = -32; dz <= 32; dz += 2) {
+      for (let dx = -32; dx <= 32; dx += 2) {
+        const ox = capCenter.x + dx;
+        const oz = capCenter.z + dz;
+        if (ox < 2 || oz < 2 || ox + sx > size - 2 || oz + szZ > size - 2) continue;
+        let baseH = -1;
+        let devSum = 0;
+        let ok = true;
+        for (let bz = 0; bz < szZ && ok; bz++) {
+          for (let bx = 0; bx < sx && ok; bx++) {
+            const tx = ox + bx;
+            const tz = oz + bz;
+            if (capGateBlocked.has(tz * size + tx)) {
+              ok = false;
+              break;
+            }
+            const t = this.map.tiles[getTileIndex(tx, tz, size)];
+            if (
+              t.nationId !== nationId ||
+              t.buildingId !== null ||
+              t.road !== 'none' ||
+              t.isRiver ||
+              t.biome === 'water' ||
+              t.biome === 'swamp' ||
+              this.isMountainOrSnowTile(t)
+            ) {
+              ok = false;
+              break;
+            }
+            if (existingGates.some((g) => getGateDoorwayTiles(g, size).some((d) => d.tx === tx && d.tz === tz))) {
+              ok = false;
+              break;
+            }
+            if (baseH < 0) baseH = t.height;
+            else if (Math.abs(t.height - baseH) > 0.01) ok = false;
+            devSum += t.development;
+          }
+        }
+        if (!ok) continue;
+        const avgDev = devSum / (sx * szZ);
+        if (avgDev < range.min) continue;
+        if (range.max !== null && avgDev > range.max) continue;
+        const dist = Math.hypot(ox + sx * 0.5 - capCenter.x, oz + szZ * 0.5 - capCenter.z);
+        const score = avgDev - dist * 0.12 + Math.random() * 1.5;
+        if (!best || score > best.score) {
+          best = { ox, oz, h: Math.max(GAME_CONFIG.map.seaLevel, baseH), score };
+        }
+      }
+    }
+    if (!best) return false;
+
+    const id = `${nationId === 0 ? 'auto' : `ai_${nationId}`}_${type}_${this.buildingSeq++}`;
+    for (let bz = 0; bz < szZ; bz++) {
+      for (let bx = 0; bx < sx; bx++) {
+        this.map.tiles[getTileIndex(best.ox + bx, best.oz + bz, size)].buildingId = id;
+      }
+    }
+    this.terrainVisuals?.clearDecorInRect(best.ox, best.oz, sx, szZ);
+    const halfMap = size / 2;
+    const wx = best.ox + sx / 2 - halfMap;
+    const wz = best.oz + szZ / 2 - halfMap;
+    const inst: BuildingInstance = {
+      id,
+      type,
+      nationId,
+      originX: best.ox,
+      originZ: best.oz,
+      size: cfg.size,
+      sizeX: sx,
+      sizeZ: szZ,
+      rotation: 0,
+      baseHeight: best.h,
+      hp: cfg.maxHp,
+      maxHp: cfg.maxHp,
+      progressHours: 0,
+      totalBuildHours: cfg.buildHours,
+      completed: false,
+      productionTimerHours: 0,
+      storedResource: null,
+      storedAmount: 0,
+      activeTreeId: null,
+      activeTreeProgressHours: 0,
+      regrowthTimerHours: 0,
+      suppliedResources: { wood: 0, stone: 0 },
+      supplyExempt: false,
+      wallMask: 0,
+    };
+    const scaffold = buildScaffolding(sx, this.sharedMats, szZ);
+    scaffold.position.set(wx, best.h, wz);
+    this.tagBuildingMeshes(scaffold, id);
+    this.buildingGroup.add(scaffold);
+    this.buildingMeshes.set(id, scaffold);
+    this.buildings.push(inst);
+    this.buildingByIdMap.set(id, inst);
+    this.invalidateAllCitizenRoutes();
+    this.snapshotDirty = true;
+    return true;
+  }
+
+  private stepHousingDemandAndAutoBuild(dtHours: number): void {
+    if (!this.map || dtHours <= 0) return;
+    // 自国（プレイヤー）の住宅需要自動建設
+    if (this.hasPlayerCapital()) {
+      const m = this.computeHousingDemandMetrics(0);
+      this.playerAutoBuildAccum += (m.ratePerDay / 24) * dtHours;
+      while (this.playerAutoBuildAccum >= 1) {
+        this.playerAutoBuildAccum -= 1;
+        this.tryAutoBuildForNation(0, 'house');
+      }
+    }
+    // 他国の住宅需要自動建設
+    if (!(this.cheatActive && this.cheatFlags.freezeEnemies)) {
+      for (const nat of this.nations) {
+        if (nat.isPlayer || nat.defeated) continue;
+        const m = this.computeHousingDemandMetrics(nat.id);
+        nat.autoBuildAccum = (nat.autoBuildAccum ?? 0) + (m.ratePerDay / 24) * dtHours;
+        while ((nat.autoBuildAccum ?? 0) >= 1) {
+          nat.autoBuildAccum = (nat.autoBuildAccum ?? 0) - 1;
+          this.tryAutoBuildForNation(nat.id, 'house');
+        }
+      }
+    }
   }
 
   private getEffectiveCost(type: BuildingType): Partial<ResourceAmount> {
@@ -3081,11 +3568,15 @@ export class GameEngine {
 
   private canAfford(type: BuildingType): boolean {
     if (this.cheatActive && this.cheatFlags.infiniteBuild) return true;
+    const cfg = GAME_CONFIG.buildings[type];
     const cost = this.getEffectiveCost(type);
     if (cost.gold && this.resources.gold < cost.gold) return false;
     if (cost.food && this.resources.food < cost.food) return false;
-    if (cost.wood && this.resources.wood < cost.wood) return false;
-    if (cost.stone && this.resources.stone < cost.stone) return false;
+    // 道・橋は宮廷/倉庫の木材から即消費、その他建物は資材供給制のため配置時点では木/石の所持量を要求しない
+    if (cfg.isRoadLike) {
+      if (cost.wood && this.resources.wood < cost.wood) return false;
+      if (cost.stone && this.resources.stone < cost.stone) return false;
+    }
     return true;
   }
 
@@ -3103,6 +3594,10 @@ export class GameEngine {
       [-1, 0],
       [0, 1],
       [0, -1],
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
     ];
     for (const [dx, dz] of dirs) {
       const nx = tx + dx;
@@ -3135,6 +3630,7 @@ export class GameEngine {
     const isWater = t.biome === 'water' || t.isRiver;
     if (type === 'road') {
       if (isWater) return { valid: false, reason: '道は陸地・沼地に敷きます（水上は「橋」）。', y };
+      if (this.isMountainOrSnowTile(t)) return { valid: false, reason: '岩肌・雪山の上には道を敷けません。', y };
     } else {
       if (!isWater) return { valid: false, reason: '橋は水上に架けます（陸地は「道」）。', y };
     }
@@ -3201,6 +3697,7 @@ export class GameEngine {
       return;
     }
     this.deductFromNationStorage(0, 'wood', totalCost);
+    this.dayConstructionSpent.wood += totalCost;
     for (const item of validItems) {
       const t = this.map.tiles[getTileIndex(item.tx, item.tz, this.map.size)];
       t.road = type;
@@ -3208,13 +3705,10 @@ export class GameEngine {
       this.terrainVisuals?.clearDecorInRect(item.tx, item.tz, 1);
     }
     this.terrainVisuals?.rebuildRoads();
+    this.recomputeTileDevelopment();
     this.clearRoadBatch();
     // 経路を即時再構築させて新しい道・橋をすぐ利用可能に
-    for (const c of this.citizens) {
-      if (c.nationId === 0) {
-        this.clearCitizenRoute(c);
-      }
-    }
+    this.invalidateAllCitizenRoutes();
     gameAudio.play('build_start', 'GameEngine.confirmRoadBatch');
     this.showToast(`${GAME_CONFIG.buildings[type].name}を${validItems.length}マス建設しました（木-${totalCost}）。`, 'success');
     this.emitSnapshot(true);
@@ -3318,7 +3812,7 @@ export class GameEngine {
         if (t.nationId !== 0) landOutside = true;
         if (t.buildingId !== null) fisheryOverlap = true;
         if (t.road !== 'none') fisheryRoad = true;
-        if (t.biome === 'water' || t.isRiver || t.biome === 'swamp' || t.biome === 'snow') {
+        if (t.biome === 'water' || t.isRiver || t.biome === 'swamp' || this.isMountainOrSnowTile(t)) {
           landBadTerrain = true;
         }
         for (const g of existingGates) {
@@ -3371,8 +3865,8 @@ export class GameEngine {
     let sumH = 0;
     let hasWater = false;
     let hasSwamp = false;
-    let allSwamp = true;
-    let hasSnow = false;
+    let hasBadFarmTerrain = false;
+    let hasRockOrSnow = false;
     let hasRiver = false;
     let hasOverlap = false;
     let hasRoad = false;
@@ -3390,8 +3884,10 @@ export class GameEngine {
         sumH += t.height;
         if (t.biome === 'water') hasWater = true;
         if (t.biome === 'swamp') hasSwamp = true;
-        else allSwamp = false;
-        if (t.biome === 'snow') hasSnow = true;
+        if (this.isMountainOrSnowTile(t)) hasRockOrSnow = true;
+        if (t.biome !== 'plains' && t.biome !== 'forest' && t.biome !== 'swamp') {
+          hasBadFarmTerrain = true;
+        }
         if (t.isRiver) hasRiver = true;
         if (t.buildingId !== null) hasOverlap = true;
         if (t.road !== 'none') hasRoad = true;
@@ -3443,9 +3939,9 @@ export class GameEngine {
     if (hasCarrierRoad) return failWithH('宮廷の扉前道（荷運び専用）の上には建てられません。');
     if (hasRoad) return failWithH('道や橋の上には建てられません。');
     if (hasWater || hasRiver) return failWithH('水域・河川の上には建てられません。');
-    if (hasSnow) return failWithH('雪山の上には建てられません。');
+    if (hasRockOrSnow) return failWithH('岩肌・雪山の上には建てられません。');
     if (type === 'farm') {
-      if (!allSwamp) return failWithH('農場は沼地の上にのみ建設できます。');
+      if (hasBadFarmTerrain) return failWithH('農場は平原・森林・沼地の上に建設できます。');
     } else if (hasSwamp) {
       return failWithH('沼地の上には建てられません。');
     }
@@ -3485,20 +3981,32 @@ export class GameEngine {
     if (!check.valid) return;
 
     const wasFree = this.isPlayerFreeBuild(type);
-    const paidCost: Partial<ResourceAmount> = wasFree ? {} : { ...cfg.cost };
-    if (paidCost.gold) this.deductFromNationStorage(0, 'gold', paidCost.gold);
-    if (paidCost.food) this.deductFromNationStorage(0, 'food', paidCost.food);
-    if (paidCost.wood) this.deductFromNationStorage(0, 'wood', paidCost.wood);
-    if (paidCost.stone) this.deductFromNationStorage(0, 'stone', paidCost.stone);
+    const supplyExempt = wasFree || type === 'capital' || (this.cheatActive && this.cheatFlags.instantBuild);
+    // ver.0.26：配置時点では金・食糧のみ支払い、木・石は資材置き場から供給されて着工する
+    const paidCost: Partial<ResourceAmount> = {};
+    if (!wasFree && !(this.cheatActive && this.cheatFlags.infiniteBuild)) {
+      if (cfg.cost.gold) {
+        this.deductFromNationStorage(0, 'gold', cfg.cost.gold);
+        paidCost.gold = cfg.cost.gold;
+        this.dayConstructionSpent.gold += cfg.cost.gold;
+      }
+      if (cfg.cost.food) {
+        this.deductFromNationStorage(0, 'food', cfg.cost.food);
+        paidCost.food = cfg.cost.food;
+        this.dayConstructionSpent.food += cfg.cost.food;
+      }
+    }
     if (wasFree && type === 'capital') this.freeCapitalUsedPlayer = true;
     if (wasFree && type === 'lumber') this.freeLumberUsedPlayer = true;
+    if (wasFree && type === 'wood_yard') this.freeWoodYardUsedPlayer = true;
+    if (wasFree && type === 'stone_yard') this.freeStoneYardUsedPlayer = true;
 
     const id = `b_${this.buildingSeq++}`;
     const sz = cfg.size;
     const { spanX, spanZ, localX, localZ } = getBuildingWorldSpan(type, sz, rotation, cfg.sizeX, cfg.sizeZ);
     const effectiveBuildHours =
       this.cheatActive && this.cheatFlags.instantBuild ? 0 : cfg.buildHours;
-    const instant = effectiveBuildHours <= 0;
+    const instant = supplyExempt && effectiveBuildHours <= 0;
 
     this.terrainVisuals?.clearDecorInRect(originX, originZ, spanX, spanZ);
 
@@ -3515,9 +4023,9 @@ export class GameEngine {
     const storedRes: ResourceKey | null =
       type === 'farm' || type === 'market' || type === 'fishery'
         ? 'food'
-        : type === 'lumber'
+        : type === 'lumber' || type === 'wood_yard'
           ? 'wood'
-          : type === 'quarry'
+          : type === 'quarry' || type === 'stone_yard'
             ? 'stone'
             : null;
 
@@ -3562,6 +4070,8 @@ export class GameEngine {
         instant && type === 'fishery'
           ? this.createInitialFishingBoats(id, 0, check.baseHeight, originX, originZ, rotation)
           : undefined,
+      suppliedResources: { wood: 0, stone: 0 },
+      supplyExempt,
     };
 
     if (instant) {
@@ -3599,18 +4109,14 @@ export class GameEngine {
       if (type === 'fishery') {
         this.syncFisheryBoatMeshes(instance);
       }
-      if ((cfg.livingNeedScore ?? 0) > 0) {
-        this.updateCitizenLivingNeeds();
-      }
+      this.recomputeTileDevelopment();
     }
 
     this.rescueTrappedCitizens();
     if (instance.completed) {
       this.validateBuildingPointsReachable(instance, '完成時');
     }
-    for (const c of this.citizens) {
-      this.clearCitizenRoute(c);
-    }
+    this.invalidateAllCitizenRoutes();
 
     if (type === 'capital') {
       const playerCenterX = originX + Math.floor(sz / 2);
@@ -3684,18 +4190,32 @@ export class GameEngine {
     this.buildingByIdMap.delete(b.id);
     this.buildings = this.buildings.filter((x) => x.id !== b.id);
 
-    // 資材を全額戻す／無料権利を戻す
+    // 資材・無料権利を戻す（供給済みの木・石も返却）
     if (b.wasFreeBuild) {
       if (b.type === 'lumber') this.freeLumberUsedPlayer = false;
-    } else if (b.paidCost) {
-      if (b.paidCost.gold) this.depositToNationStorage(0, 'gold', b.paidCost.gold);
-      if (b.paidCost.food) this.depositToNationStorage(0, 'food', b.paidCost.food);
-      if (b.paidCost.wood) this.depositToNationStorage(0, 'wood', b.paidCost.wood);
-      if (b.paidCost.stone) this.depositToNationStorage(0, 'stone', b.paidCost.stone);
+      if (b.type === 'wood_yard') this.freeWoodYardUsedPlayer = false;
+      if (b.type === 'stone_yard') this.freeStoneYardUsedPlayer = false;
     }
-    for (const c of this.citizens) {
-      this.clearCitizenRoute(c);
+    if (b.paidCost) {
+      if (b.paidCost.gold) {
+        this.depositToNationStorage(0, 'gold', b.paidCost.gold);
+        this.dayConstructionSpent.gold = Math.max(0, this.dayConstructionSpent.gold - b.paidCost.gold);
+      }
+      if (b.paidCost.food) {
+        this.depositToNationStorage(0, 'food', b.paidCost.food);
+        this.dayConstructionSpent.food = Math.max(0, this.dayConstructionSpent.food - b.paidCost.food);
+      }
     }
+    if (b.suppliedResources) {
+      if (b.suppliedResources.wood) {
+        this.depositToNationStorage(0, 'wood', b.suppliedResources.wood);
+      }
+      if (b.suppliedResources.stone) {
+        this.depositToNationStorage(0, 'stone', b.suppliedResources.stone);
+      }
+    }
+    this.recomputeTileDevelopment();
+    this.invalidateAllCitizenRoutes();
     gameAudio.play('ui_cancel', 'GameEngine.cancelConstructingPlan');
     this.showToast(
       `${GAME_CONFIG.buildings[b.type].name}の建設予定を取り消し、${b.wasFreeBuild ? '無料権利' : '資材全額'}を戻しました。`,
@@ -3758,14 +4278,10 @@ export class GameEngine {
     if (this.isWallConnectableBuilding(b)) {
       this.refreshWallsAround(b.originX, b.originZ, spanX, spanZ);
     }
-    if ((GAME_CONFIG.buildings[b.type].livingNeedScore ?? 0) > 0) {
-      this.updateCitizenLivingNeeds();
-    }
+    this.recomputeTileDevelopment();
     this.syncCitizenHomesAndJobs();
     this.releasePointsForBuilding(b.id);
-    for (const c of this.citizens) {
-      this.clearCitizenRoute(c);
-    }
+    this.invalidateAllCitizenRoutes();
     this.terrainVisuals?.rebuildBorders();
     this.labelsDirty = true;
     gameAudio.play('build_destroy', 'GameEngine.demolishBuilding');
@@ -3783,9 +4299,8 @@ export class GameEngine {
     t.road = 'none';
     t.roadNationId = -1;
     this.terrainVisuals?.rebuildRoads();
-    for (const c of this.citizens) {
-      this.clearCitizenRoute(c);
-    }
+    this.recomputeTileDevelopment();
+    this.invalidateAllCitizenRoutes();
     gameAudio.play('ui_cancel', 'GameEngine.demolishRoadAt');
     this.showToast(`${label}を撤去しました。`, 'info');
     this.emitSnapshot(true);
@@ -4240,68 +4755,7 @@ export class GameEngine {
     }
   }
 
-  /** 仕様書12：1点同時1人ルールの占有取得・待機列座標計算（出入り口や通路をふさがない待機候補を優先） */
-  private tryAcquirePointOrQueue(
-    pointKey: string,
-    actorId: string,
-    pointWx: number,
-    pointWz: number,
-    queueDirX = 0,
-    queueDirZ = 1,
-    queueCandidates?: Array<{ wx: number; wz: number }>,
-    allowBuildingIds?: Set<string>
-  ): { granted: boolean; targetWx: number; targetWz: number; queueIndex: number } {
-    const cur = this.pointOccupancy.get(pointKey);
-    const stale = cur && this.simClockSec - cur.lastSeenSec > 2.5;
-    if (!cur || stale || cur.actorId === actorId) {
-      this.pointOccupancy.set(pointKey, { actorId, lastSeenSec: this.simClockSec });
-      const q = this.pointQueueLists.get(pointKey);
-      if (q) {
-        const idx = q.indexOf(actorId);
-        if (idx >= 0) q.splice(idx, 1);
-      }
-      return { granted: true, targetWx: pointWx, targetWz: pointWz, queueIndex: 0 };
-    }
-    let q = this.pointQueueLists.get(pointKey);
-    if (!q) {
-      q = [];
-      this.pointQueueLists.set(pointKey, q);
-    }
-    let idx = q.indexOf(actorId);
-    if (idx < 0) {
-      q.push(actorId);
-      idx = q.length - 1;
-    }
-    if (queueCandidates && queueCandidates.length > 0) {
-      const valid = queueCandidates.filter((cand) =>
-        this.isWalkableWorldPos(cand.wx, cand.wz, allowBuildingIds, true)
-      );
-      const pool = valid.length > 0 ? valid : queueCandidates;
-      const base = pool[idx % pool.length];
-      const ring = Math.floor(idx / pool.length);
-      const qLen = Math.hypot(queueDirX, queueDirZ) || 1;
-      const tx = base.wx + (ring > 0 ? (queueDirX / qLen) * 0.55 * ring : 0);
-      const tz = base.wz + (ring > 0 ? (queueDirZ / qLen) * 0.55 * ring : 0);
-      if (this.isWalkableWorldPos(tx, tz, allowBuildingIds, true)) {
-        return { granted: false, targetWx: tx, targetWz: tz, queueIndex: idx + 1 };
-      }
-      return { granted: false, targetWx: base.wx, targetWz: base.wz, queueIndex: idx + 1 };
-    }
-    const spacing = 0.65 * (idx + 1);
-    const qLen = Math.hypot(queueDirX, queueDirZ) || 1;
-    const rawWx = pointWx + (queueDirX / qLen) * spacing;
-    const rawWz = pointWz + (queueDirZ / qLen) * spacing;
-    if (this.isWalkableWorldPos(rawWx, rawWz, allowBuildingIds, true)) {
-      return { granted: false, targetWx: rawWx, targetWz: rawWz, queueIndex: idx + 1 };
-    }
-    const adj = this.findWalkableAdjacentSpot(pointWx, pointWz, true);
-    return {
-      granted: false,
-      targetWx: adj.wx,
-      targetWz: adj.wz,
-      queueIndex: idx + 1,
-    };
-  }
+  /** 廃止：出入り口では順番待ちをせず、そのまま目的地へ向かう */
 
   private refreshPointOccupancy(pointKey: string, actorId: string): void {
     const cur = this.pointOccupancy.get(pointKey);
@@ -4530,7 +4984,7 @@ export class GameEngine {
     addInstancedBoxes(planRoadCoords, 0.42, 0.05, 0xfde047, 0.65, false, 4);
     addInstancedBoxes(planWallCoords, 0.56, 0.36, 0xa855f7, 0.55, false, 5);
     addInstancedBoxes(blockedTileCoords, 0.86, 0.04, 0xef4444, 0.42, false, 5);
-    addInstancedBoxes(subBlockedCoords, 0.27, 0.06, 0xdc2626, 0.56, false, 6);
+    addInstancedBoxes(subBlockedCoords, 0.82, 0.06, 0xdc2626, 0.56, false, 6);
     addInstancedBoxes(staffSpotCoords, 0.26, staffBoxH, 0x3b82f6, 0.94, true, 10);
     addInstancedBoxes(greenSpotCoords, 0.24, greenBoxH, 0x10b981, 0.92, true, 11);
     addInstancedBoxes(entranceSpotCoords, 0.28, entranceBoxH, 0xec4899, 0.96, true, 12);
@@ -4651,6 +5105,113 @@ export class GameEngine {
     });
   };
 
+  private isPassThroughBuilding(b: BuildingInstance | null): boolean {
+    if (!b) return true;
+    return (
+      b.type === 'road' ||
+      b.type === 'bridge' ||
+      b.type === 'gate_small' ||
+      b.type === 'gate_large'
+    );
+  }
+
+  /** 単一タイル通行判定（経路探索と移動の両方がこの関数のみを参照） */
+  private isTilePassableForCitizen = (
+    tx: number,
+    tz: number,
+    actorNationId: number | undefined,
+    allowBuildingIds?: Set<string>,
+    allowCarrierRoad = false,
+    roadOnly = false
+  ): boolean => {
+    if (!this.map || !inBounds(tx, tz, this.map.size)) return false;
+    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+    return isTilePassable(
+      t,
+      allowBuildingIds,
+      (bid, btx, btz) => {
+        const b = this.buildingByIdMap.get(bid);
+        if (!b) return false;
+        if (!this.isPassThroughBuilding(b) && !(allowBuildingIds && allowBuildingIds.has(bid))) {
+          return false;
+        }
+        return this.canEnterBuildingTile(bid, btx, btz, actorNationId);
+      },
+      allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad,
+      undefined,
+      roadOnly,
+      (bid) => {
+        const b = this.buildingByIdMap.get(bid);
+        return Boolean(b && (b.type === 'gate_small' || b.type === 'gate_large'));
+      }
+    );
+  };
+
+  private canCitizenStepTiles(
+    tx0: number,
+    tz0: number,
+    tx1: number,
+    tz1: number,
+    actorNationId: number | undefined,
+    allowBuildingIds?: Set<string>,
+    allowCarrierRoad = false,
+    roadOnly = false
+  ): boolean {
+    if (!this.map) return false;
+    const size = this.map.size;
+    if (!inBounds(tx0, tz0, size) || !inBounds(tx1, tz1, size)) return false;
+    if (tx0 === tx1 && tz0 === tz1) return true;
+    const t0 = this.map.tiles[getTileIndex(tx0, tz0, size)];
+    const t1 = this.map.tiles[getTileIndex(tx1, tz1, size)];
+    if (!this.isTilePassableForCitizen(tx1, tz1, actorNationId, allowBuildingIds, allowCarrierRoad, roadOnly)) {
+      return false;
+    }
+    const opts = {
+      allowBuildingIds,
+      roadOnly,
+      isGateBuilding: (bid: string) => {
+        const b = this.buildingByIdMap.get(bid);
+        return Boolean(b && (b.type === 'gate_small' || b.type === 'gate_large'));
+      },
+      canEnterBuildingTile: (bid: string, btx: number, btz: number) => {
+        const b = this.buildingByIdMap.get(bid);
+        if (!b) return false;
+        if (!this.isPassThroughBuilding(b) && !(allowBuildingIds && allowBuildingIds.has(bid))) {
+          return false;
+        }
+        return this.canEnterBuildingTile(bid, btx, btz, actorNationId);
+      },
+      isTileBlocked: allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad,
+    };
+    if (!canStepBetween(this.map, t0, t1, opts, this.fallReturnCache)) {
+      return false;
+    }
+    if (tx0 !== tx1 && tz0 !== tz1) {
+      const bothRoadOrBridge =
+        (t0.road === 'road' || t0.road === 'bridge') &&
+        (t1.road === 'road' || t1.road === 'bridge');
+      const roadStepToAllowed =
+        roadOnly &&
+        ((t0.road !== 'none' && t1.buildingId !== null && Boolean(allowBuildingIds?.has(t1.buildingId))) ||
+          (t1.road !== 'none' && t0.buildingId !== null && Boolean(allowBuildingIds?.has(t0.buildingId))));
+      if (!bothRoadOrBridge && !roadStepToAllowed) {
+        const s1 = this.map.tiles[getTileIndex(tx1, tz0, size)];
+        const s2 = this.map.tiles[getTileIndex(tx0, tz1, size)];
+        if (
+          !this.isTilePassableForCitizen(tx1, tz0, actorNationId, allowBuildingIds, allowCarrierRoad, roadOnly) ||
+          !this.isTilePassableForCitizen(tx0, tz1, actorNationId, allowBuildingIds, allowCarrierRoad, roadOnly) ||
+          !canStepBetween(this.map, t0, s1, opts, this.fallReturnCache) ||
+          !canStepBetween(this.map, t0, s2, opts, this.fallReturnCache) ||
+          !canStepBetween(this.map, s1, t1, opts, this.fallReturnCache) ||
+          !canStepBetween(this.map, s2, t1, opts, this.fallReturnCache)
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private isWalkableWorldPos(
     wx: number,
     wz: number,
@@ -4659,29 +5220,10 @@ export class GameEngine {
     actorNationId?: number
   ): boolean {
     if (!this.map) return false;
-    if (this.isWaterBlocked(wx, wz)) return false;
     const half = this.map.size / 2;
     const tx = Math.floor(wx + half);
     const tz = Math.floor(wz + half);
-    if (!allowCarrierRoad && this.isBlockedFromCapitalCarrierRoad(tx, tz)) {
-      return false;
-    }
-    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
-    if (t.buildingId) {
-      const b = this.buildingByIdMap.get(t.buildingId);
-      if (!b) return false;
-      if (
-        !isBuildingWorldPosWalkable(b, wx, wz, this.map.size, {
-          actorNationId,
-          isOwnerAtWar: this.isOwnerAtWar,
-        })
-      ) {
-        return false;
-      }
-      if (allowBuildingIds && allowBuildingIds.has(b.id)) return true;
-      return true;
-    }
-    return true;
+    return this.isTilePassableForCitizen(tx, tz, actorNationId, allowBuildingIds, allowCarrierRoad);
   }
 
   private isOutsideBuildingWalkablePos(
@@ -4691,21 +5233,14 @@ export class GameEngine {
     actorNationId?: number
   ): boolean {
     if (!this.map) return false;
-    if (!this.isWalkableWorldPos(wx, wz, undefined, allowCarrierRoad, actorNationId)) return false;
     const half = this.map.size / 2;
     const tx = Math.floor(wx + half);
     const tz = Math.floor(wz + half);
-    if (tx < 0 || tz < 0 || tx >= this.map.size || tz >= this.map.size) return false;
+    if (!this.isTilePassableForCitizen(tx, tz, actorNationId, undefined, allowCarrierRoad)) return false;
     const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
     if (!t.buildingId) return true;
-    const b = this.buildingByIdMap.get(t.buildingId);
-    if (!b) return false;
-    return (
-      b.type === 'road' ||
-      b.type === 'bridge' ||
-      b.type === 'gate_small' ||
-      b.type === 'gate_large'
-    );
+    const b = this.buildingByIdMap.get(t.buildingId) ?? null;
+    return this.isPassThroughBuilding(b);
   }
 
   private findWalkableAdjacentSpot(
@@ -4715,17 +5250,15 @@ export class GameEngine {
     actorX?: number,
     actorZ?: number,
     ignoreTargetId?: number | null
-  ): { wx: number; wz: number } {
+  ): { wx: number; wz: number } | null {
     const map = this.map;
-    const half = map ? map.size / 2 : 100;
-    let centerH: number | null = null;
-    if (map) {
-      const ctx = Math.floor(wx + half);
-      const ctz = Math.floor(wz + half);
-      if (inBounds(ctx, ctz, map.size)) {
-        centerH = map.tiles[getTileIndex(ctx, ctz, map.size)].height;
-      }
-    }
+    if (!map) return null;
+    const half = map.size / 2;
+    const centerTx = Math.floor(wx + half);
+    const centerTz = Math.floor(wz + half);
+    const centerTile = inBounds(centerTx, centerTz, map.size)
+      ? map.tiles[getTileIndex(centerTx, centerTz, map.size)]
+      : null;
     const baseAngle =
       actorX !== undefined && actorZ !== undefined ? Math.atan2(actorZ - wz, actorX - wx) : 0;
     const angles: number[] = [];
@@ -4736,17 +5269,16 @@ export class GameEngine {
     }
     const nearbyObs = this.terrainVisuals?.getTreeObstaclesNear(wx, wz, 1.55) ?? [];
 
-    for (const radius of [0.62, 0.85, 1.12]) {
+    for (const radius of [0.62, 0.85, 1.15]) {
       for (const ang of angles) {
         const cx = wx + Math.cos(ang) * radius;
         const cz = wz + Math.sin(ang) * radius;
-        if (!this.isWalkableWorldPos(cx, cz, undefined, allowCarrierRoad)) continue;
-        if (map && centerH !== null) {
-          const tx = Math.floor(cx + half);
-          const tz = Math.floor(cz + half);
-          if (!inBounds(tx, tz, map.size)) continue;
-          const th = map.tiles[getTileIndex(tx, tz, map.size)].height;
-          if (Math.abs(th - centerH) > 0.55) continue;
+        const tx = Math.floor(cx + half);
+        const tz = Math.floor(cz + half);
+        if (!this.isTilePassableForCitizen(tx, tz, undefined, undefined, allowCarrierRoad)) continue;
+        if (centerTile && (tx !== centerTx || tz !== centerTz)) {
+          const tCand = map.tiles[getTileIndex(tx, tz, map.size)];
+          if (Math.abs(tCand.height - centerTile.height) > 0.55) continue;
         }
         let blockedByOtherTree = false;
         for (const tr of nearbyObs) {
@@ -4761,36 +5293,7 @@ export class GameEngine {
         }
       }
     }
-    return { wx, wz: wz + 0.64 };
-  }
-
-  private canCrossCitizenTileEdge(
-    tx0: number,
-    tz0: number,
-    tx1: number,
-    tz1: number,
-    actorNationId: number | undefined,
-    allowBuildingIds?: Set<string>
-  ): boolean {
-    if (!this.map) return true;
-    const size = this.map.size;
-    const t0 = this.map.tiles[getTileIndex(tx0, tz0, size)];
-    const t1 = this.map.tiles[getTileIndex(tx1, tz1, size)];
-    const b0 = t0.buildingId ? this.buildingByIdMap.get(t0.buildingId) ?? null : null;
-    const b1 = t1.buildingId ? this.buildingByIdMap.get(t1.buildingId) ?? null : null;
-    if (!b0 && !b1) return true;
-    const isPassThrough = (b: BuildingInstance | null) =>
-      !b ||
-      b.type === 'road' ||
-      b.type === 'bridge' ||
-      b.type === 'gate_small' ||
-      b.type === 'gate_large';
-    if (b0 && !isPassThrough(b0) && !(allowBuildingIds && allowBuildingIds.has(b0.id))) return false;
-    if (b1 && !isPassThrough(b1) && !(allowBuildingIds && allowBuildingIds.has(b1.id))) return false;
-    return canCrossBuildingTileEdge(b0, b1, tx0, tz0, tx1, tz1, size, {
-      actorNationId,
-      isOwnerAtWar: this.isOwnerAtWar,
-    });
+    return null;
   }
 
   private validateBuildingPointsReachable(b: BuildingInstance, phaseLabel: string): boolean {
@@ -4805,6 +5308,7 @@ export class GameEngine {
       return true;
     }
     const size = this.map.size;
+    const half = size / 2;
     const entLocal = getBuildingEntrancePointLocal(b);
     const entW = getBuildingEntranceWorld(b, size);
     const pointsToCheck: Array<{ label: string; mx: number; mz: number }> = [];
@@ -4832,7 +5336,9 @@ export class GameEngine {
 
     for (const pt of pointsToCheck) {
       const wp = buildingLocalToWorld(b, pt.mx, pt.mz, size);
-      if (!isBuildingWorldPosWalkable(b, wp.wx, wp.wz, size, ctx)) {
+      const wtx = Math.floor(wp.wx + half);
+      const wtz = Math.floor(wp.wz + half);
+      if (!isBuildingTileWalkable(b, wtx, wtz, size, ctx)) {
         failedLabels.push(`${pt.label}(通行不可)`);
         continue;
       }
@@ -4841,16 +5347,9 @@ export class GameEngine {
         canEnterBuildingTile: (bid, tx, tz) => {
           const targetB = this.buildingByIdMap.get(bid);
           if (!targetB) return false;
-          const isPassThrough =
-            targetB.type === 'road' ||
-            targetB.type === 'bridge' ||
-            targetB.type === 'gate_small' ||
-            targetB.type === 'gate_large';
-          if (!isPassThrough && !allowIds.has(bid)) return false;
+          if (!this.isPassThroughBuilding(targetB) && !allowIds.has(bid)) return false;
           return this.canEnterBuildingTile(bid, tx, tz, b.nationId);
         },
-        canCrossTileEdge: (tx0, tz0, tx1, tz1) =>
-          this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, b.nationId, allowIds),
       });
       if (!res.reachable) {
         failedLabels.push(`${pt.label}(経路不通)`);
@@ -4919,7 +5418,10 @@ export class GameEngine {
           rescueReason = '水域に入ったため';
         } else if (c.job !== 'carrier' && this.isBlockedFromCapitalCarrierRoad(tx, tz)) {
           rescueReason = '宮廷の荷運び専用道に入ったため';
-        } else if (t.buildingId !== null && !this.isWalkableWorldPos(wx, wz, undefined, c.job === 'carrier', c.nationId)) {
+        } else if (
+          t.buildingId !== null &&
+          !this.canEnterBuildingTile(t.buildingId, tx, tz, c.nationId)
+        ) {
           rescueReason = '建物の壁・塀の中に入ったため';
         } else if (!extMask[idx]) {
           rescueReason = '外へ出られない閉鎖区画にいたため';
@@ -4928,7 +5430,9 @@ export class GameEngine {
 
       if (rescueReason) {
         const isForbidden = c.job === 'carrier' ? undefined : this.isBlockedFromCapitalCarrierRoad;
-        const safe = findNearestExteriorTile(this.map, this.buildingByIdMap, extMask, wx, wz, 16, isForbidden, true);
+        const capBld = this.buildings.find((b) => b.nationId === c.nationId && b.type === 'capital');
+        const prefH = capBld ? capBld.baseHeight : c.rig.root.position.y;
+        const safe = findNearestExteriorTile(this.map, this.buildingByIdMap, extMask, wx, wz, 16, isForbidden, true, prefH);
         if (safe) {
           const gy = this.getGroundHeightAtWorld(safe.wx, safe.wz, c.rig.root.position.y);
           c.rig.root.position.set(safe.wx, gy, safe.wz);
@@ -5025,10 +5529,42 @@ export class GameEngine {
     c.routeUnreachable = false;
     c.routeUnreachableReason = null;
     c.routeAllowIdsKey = '';
+    c.routeBestRemainingDist = Infinity;
+    c.routeStallHours = 0;
+    c.movedLastStep = false;
+  }
+
+  /** 建物・道・橋・城門・外交の変化時に全経路を作り直す */
+  private invalidateAllCitizenRoutes(): void {
+    this.squadPathCache.clear();
+    this.fallReturnCache.clear();
+    for (const c of this.citizens) {
+      this.clearCitizenRoute(c);
+    }
+  }
+
+  private getRemainingRouteDistance(c: CitizenActor, goalX: number, goalZ: number): number {
+    const x = c.rig.root.position.x;
+    const z = c.rig.root.position.z;
+    if (c.routePath.length === 0 || c.routeIndex >= c.routePath.length) {
+      return Math.hypot(goalX - x, goalZ - z);
+    }
+    let total = 0;
+    let px = x;
+    let pz = z;
+    for (let i = c.routeIndex; i < c.routePath.length; i++) {
+      const node = c.routePath[i];
+      total += Math.hypot(node.wx - px, node.wz - pz);
+      px = node.wx;
+      pz = node.wz;
+    }
+    total += Math.hypot(goalX - px, goalZ - pz);
+    return total;
   }
 
   /**
-   * 経路の計画・更新（目的地変更・障害物検知・20分再判定・10分停滞でA*を再構築）
+   * 経路の計画・更新（単一タイル通行データのみ使用）
+   * - 目的地変化・障害物検知・20分再判定・停滞でA*を再構築
    */
   private ensureCitizenRoute(
     c: CitizenActor,
@@ -5036,15 +5572,38 @@ export class GameEngine {
     goalZ: number,
     dtHours: number,
     allowBuildingIds?: Set<string>,
-    allowCarrierRoad = c.job === 'carrier'
+    allowCarrierRoad = c.job === 'carrier',
+    roadOnly = false
   ): boolean {
     if (!this.map) return false;
+    const size = this.map.size;
+    const half = size / 2;
+
+    // 現在地・目的地にある通行可能建物IDを自動で許可（出入り口の強制迂回を不要化）
+    let effectiveAllowIds = allowBuildingIds;
+    const curTx = Math.max(0, Math.min(size - 1, Math.floor(c.rig.root.position.x + half)));
+    const curTz = Math.max(0, Math.min(size - 1, Math.floor(c.rig.root.position.z + half)));
+    const curBId = this.map.tiles[getTileIndex(curTx, curTz, size)].buildingId;
+    if (curBId) {
+      const curB = this.buildingByIdMap.get(curBId);
+      if (
+        curB &&
+        !this.isPassThroughBuilding(curB) &&
+        this.canEnterBuildingTile(curBId, curTx, curTz, c.nationId)
+      ) {
+        if (!effectiveAllowIds || !effectiveAllowIds.has(curBId)) {
+          effectiveAllowIds = new Set([...(effectiveAllowIds ?? []), curBId]);
+        }
+      }
+    }
+
     const allowKey =
-      (allowBuildingIds ? Array.from(allowBuildingIds).sort().join(',') : '') +
-      (allowCarrierRoad ? '|CR1' : '|CR0');
+      (effectiveAllowIds ? Array.from(effectiveAllowIds).sort().join(',') : '') +
+      (allowCarrierRoad ? '|CR1' : '|CR0') +
+      (roadOnly ? '|RO1' : '|RO0');
     const goalChanged =
       !c.routeGoalValid ||
-      Math.hypot(goalX - c.routeGoalX, goalZ - c.routeGoalZ) > 0.65 ||
+      Math.hypot(goalX - c.routeGoalX, goalZ - c.routeGoalZ) > 0.15 ||
       allowKey !== c.routeAllowIdsKey;
 
     if (dtHours > 0) {
@@ -5053,36 +5612,46 @@ export class GameEngine {
 
     let needRepath = goalChanged;
 
-    // 20分に1回、現状維持か更新かを選択
-    if (!needRepath && c.routeRecheckHours >= GAME_CONFIG.path.recheckIntervalHours) {
-      c.routeRecheckHours = 0;
-      let blockedAhead = false;
+    // 進行先の経路タイルが通行不能になっていれば即再計算
+    if (!needRepath && c.routePath.length > 0) {
       for (let i = c.routeIndex; i < Math.min(c.routePath.length, c.routeIndex + 4); i++) {
         const pn = c.routePath[i];
-        const t = this.map.tiles[getTileIndex(pn.tx, pn.tz, this.map.size)];
-        if (t.road !== 'bridge' && (t.biome === 'water' || t.isRiver)) {
-          blockedAhead = true;
-          break;
-        }
-        if (!allowCarrierRoad && this.isBlockedFromCapitalCarrierRoad(pn.tx, pn.tz)) {
-          blockedAhead = true;
-          break;
-        }
-        if (t.buildingId && !this.canEnterBuildingTile(t.buildingId, pn.tx, pn.tz, c.nationId)) {
-          blockedAhead = true;
+        if (
+          !this.isTilePassableForCitizen(
+            pn.tx,
+            pn.tz,
+            c.nationId,
+            effectiveAllowIds,
+            allowCarrierRoad,
+            roadOnly
+          )
+        ) {
+          needRepath = true;
           break;
         }
       }
-      if (blockedAhead || c.routeUnreachable || Math.random() < 0.5) {
+    }
+
+    // 20分に1回、到達不能状態や経路を静かに見直す
+    if (!needRepath && c.routeRecheckHours >= GAME_CONFIG.path.recheckIntervalHours) {
+      c.routeRecheckHours = 0;
+      if (c.routeUnreachable) {
         needRepath = true;
       }
     }
 
     if (needRepath) {
-      // 仕様書15：部隊共有経路キャッシュ & 1フレームあたり経路探索回数上限
-      const isSquadSoldier = c.job === 'soldier' && Boolean(c.squadId);
-      const goalTx = Math.floor(goalX + this.map.size / 2);
-      const goalTz = Math.floor(goalZ + this.map.size / 2);
+      // 目的地変更時は古い経路を必ず即破棄（スロット上限で古い経路を歩き続けないように）
+      if (goalChanged) {
+        c.routePath = [];
+        c.routeIndex = 0;
+        c.routeBestRemainingDist = Infinity;
+        c.routeStallHours = 0;
+      }
+
+      const isSquadSoldier = !roadOnly && c.job === 'soldier' && Boolean(c.squadId);
+      const goalTx = Math.floor(goalX + half);
+      const goalTz = Math.floor(goalZ + half);
       const goalKey = `${goalTx},${goalTz}`;
       const squadCacheKey = isSquadSoldier ? `${c.nationId}:${c.squadId}` : '';
 
@@ -5095,7 +5664,6 @@ export class GameEngine {
           cached.path.length > 0
         ) {
           c.routePath = cached.path;
-          // 自分の現在地に最も近いノードを探索して途中合流
           let bestIdx = 0;
           let bestD = Infinity;
           const cx = c.rig.root.position.x;
@@ -5116,11 +5684,17 @@ export class GameEngine {
           c.routeRecheckHours = 0;
           c.routeUnreachable = false;
           c.routeUnreachableReason = null;
+          c.routeBestRemainingDist = this.getRemainingRouteDistance(c, goalX, goalZ);
+          c.routeStallHours = 0;
           return true;
         }
       }
 
-      if (this.pathCallsThisFrame >= this.MAX_PATHS_PER_FRAME && c.routePath.length > 0) {
+      if (this.pathCallsThisFrame >= this.MAX_PATHS_PER_FRAME && !this.isHeadless) {
+        if (goalChanged) {
+          c.routeGoalValid = false;
+          return true;
+        }
         return !c.routeUnreachable;
       }
       this.pathCallsThisFrame++;
@@ -5132,36 +5706,26 @@ export class GameEngine {
         goalX,
         goalZ,
         {
-          allowBuildingIds,
+          allowBuildingIds: effectiveAllowIds,
+          roadOnly,
+          isGateBuilding: (bid) => {
+            const b = this.buildingByIdMap.get(bid);
+            return Boolean(b && (b.type === 'gate_small' || b.type === 'gate_large'));
+          },
           maxRange: c.job === 'soldier' ? 95 : 140,
-          fallbackToClosest: true,
+          fallbackToClosest: c.job === 'soldier' && !roadOnly,
           canEnterBuildingTile: (bid, tx, tz) => {
             const b = this.buildingByIdMap.get(bid);
             if (!b) return false;
-            const isPassThrough =
-              b.type === 'road' ||
-              b.type === 'bridge' ||
-              b.type === 'gate_small' ||
-              b.type === 'gate_large';
-            if (!isPassThrough && !(allowBuildingIds && allowBuildingIds.has(bid))) {
+            if (
+              !this.isPassThroughBuilding(b) &&
+              !(effectiveAllowIds && effectiveAllowIds.has(bid))
+            ) {
               return false;
             }
             return this.canEnterBuildingTile(bid, tx, tz, c.nationId);
           },
-          canCrossTileEdge: (tx0, tz0, tx1, tz1) =>
-            this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, c.nationId, allowBuildingIds),
           isTileBlocked: allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad,
-          getNodeWorldPos: (tx, tz) => {
-            if (!this.map || !inBounds(tx, tz, this.map.size)) return null;
-            const bid = this.map.tiles[getTileIndex(tx, tz, this.map.size)].buildingId;
-            if (!bid) return null;
-            const b = this.buildingByIdMap.get(bid);
-            if (!b) return null;
-            return getWalkableBuildingTilePointWorld(b, tx, tz, this.map.size, {
-              actorNationId: c.nationId,
-              isOwnerAtWar: this.isOwnerAtWar,
-            });
-          },
         }
       );
       c.routeGoalX = goalX;
@@ -5174,6 +5738,8 @@ export class GameEngine {
         c.routeIndex = 0;
         c.routeUnreachable = false;
         c.routeUnreachableReason = null;
+        c.routeBestRemainingDist = this.getRemainingRouteDistance(c, goalX, goalZ);
+        c.routeStallHours = 0;
         if (isSquadSoldier && res.path.length > 0) {
           this.squadPathCache.set(squadCacheKey, {
             goalKey,
@@ -5182,11 +5748,12 @@ export class GameEngine {
           });
         }
       } else if (res.path.length > 0 && c.job === 'soldier') {
-        // 到達不可でも一番近い地点まで進むフォールバック
         c.routePath = res.path;
         c.routeIndex = 0;
         c.routeUnreachable = false;
         c.routeUnreachableReason = res.reason ?? '付近まで接近';
+        c.routeBestRemainingDist = this.getRemainingRouteDistance(c, goalX, goalZ);
+        c.routeStallHours = 0;
       } else {
         c.routePath = [];
         c.routeIndex = 0;
@@ -5198,83 +5765,10 @@ export class GameEngine {
     return !c.routeUnreachable;
   }
 
-  private canStepContinuous(
-    fromX: number,
-    fromZ: number,
-    toX: number,
-    toZ: number,
-    allowBuildingIds?: Set<string>,
-    allowCarrierRoad = false,
-    actorNationId?: number
-  ): boolean {
-    if (!this.isWalkableWorldPos(toX, toZ, allowBuildingIds, allowCarrierRoad, actorNationId)) return false;
-    if (!this.map) return true;
-    const half = this.map.size / 2;
-    const tx0 = Math.floor(fromX + half);
-    const tz0 = Math.floor(fromZ + half);
-    const tx1 = Math.floor(toX + half);
-    const tz1 = Math.floor(toZ + half);
-    if (tx0 !== tx1 || tz0 !== tz1) {
-      if (inBounds(tx0, tz0, this.map.size) && inBounds(tx1, tz1, this.map.size)) {
-        const t0 = this.map.tiles[getTileIndex(tx0, tz0, this.map.size)];
-        const t1 = this.map.tiles[getTileIndex(tx1, tz1, this.map.size)];
-        const h0 = t0.road === 'bridge' ? Math.max(GAME_CONFIG.map.seaLevel, t0.height) : t0.height;
-        const h1 = t1.road === 'bridge' ? Math.max(GAME_CONFIG.map.seaLevel, t1.height) : t1.height;
-        const dh = h1 - h0;
-        const maxUp = GAME_CONFIG.map.maxStepForLandRoute;
-        if (dh > maxUp + 0.01) {
-          return false;
-        }
-        if (-dh > maxUp + 0.01) {
-          const cacheKey =
-            ((tz1 * this.map.size + tx1) << 6) | Math.max(0, Math.min(63, Math.round(h0 * 2)));
-          let canRet = this.fallReturnCache.get(cacheKey);
-          if (canRet === undefined) {
-            canRet = canReturnFromDrop(this.map, t1, h0, {
-              allowBuildingIds,
-              canEnterBuildingTile: (bid, tx, tz) =>
-                this.canEnterBuildingTile(bid, tx, tz, actorNationId),
-            });
-            this.fallReturnCache.set(cacheKey, canRet);
-          }
-          if (!canRet) {
-            return false;
-          }
-        }
-      }
-    }
-    if (tx0 !== tx1 && tz0 !== tz1) {
-      // 斜め方向へタイル境界を越える時、両隣の角タイルが通行不可または壁越え不可なら角抜け禁止
-      const c1x = tx1 - half + 0.5;
-      const c1z = tz0 - half + 0.5;
-      const c2x = tx0 - half + 0.5;
-      const c2z = tz1 - half + 0.5;
-      if (
-        !this.isWalkableWorldPos(c1x, c1z, allowBuildingIds, allowCarrierRoad, actorNationId) ||
-        !this.isWalkableWorldPos(c2x, c2z, allowBuildingIds, allowCarrierRoad, actorNationId)
-      ) {
-        return false;
-      }
-      const pathA =
-        this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz0, actorNationId, allowBuildingIds) &&
-        this.canCrossCitizenTileEdge(tx1, tz0, tx1, tz1, actorNationId, allowBuildingIds);
-      const pathB =
-        this.canCrossCitizenTileEdge(tx0, tz0, tx0, tz1, actorNationId, allowBuildingIds) &&
-        this.canCrossCitizenTileEdge(tx0, tz1, tx1, tz1, actorNationId, allowBuildingIds);
-      if (!pathA && !pathB) return false;
-    } else if (tx0 !== tx1 || tz0 !== tz1) {
-      if (!this.canCrossCitizenTileEdge(tx0, tz0, tx1, tz1, actorNationId, allowBuildingIds)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   /**
-   * 経路に沿った移動処理
+   * Ver.0.25 移動処理：
+   * - 経路のマスを順に進むだけ（人同士は通り抜け可・出入り口の強制迂回なし・別の当たり判定なし）
    * - 道・橋の上では1.3倍速
-   * - 進行方向の前方に人がいる場合は自動的に少し迂回する（出入り口は通り抜け専用ですれ違える）
-   * - 10分間進まない時は予約解除＋経路再構築、それでも動けなければ建物の外の通れる場所へ移して記録
    */
   private moveActorAlongRoute(
     c: CitizenActor,
@@ -5284,364 +5778,195 @@ export class GameEngine {
     dtSim: number,
     dtHours: number,
     allowBuildingIds?: Set<string>,
-    allowCarrierRoad = c.job === 'carrier'
+    allowCarrierRoad = c.job === 'carrier',
+    roadOnly = false
   ): { distToGoal: number; reachable: boolean } {
     let x = c.rig.root.position.x;
     let z = c.rig.root.position.z;
     const distToGoal = Math.hypot(goalX - x, goalZ - z);
+    c.activeMoveGoalX = goalX;
+    c.activeMoveGoalZ = goalZ;
+    c.activeMoveSimClock = this.simClockSec;
+
     if (distToGoal < 0.12) {
       c.stuckElapsedHours = 0;
       c.stuckRetryCount = 0;
       c.stuckAnchorX = x;
       c.stuckAnchorZ = z;
+      c.routeBestRemainingDist = distToGoal;
+      c.routeStallHours = 0;
+      c.movedLastStep = false;
       return { distToGoal, reachable: true };
-    }
-
-    // 10分間進まない時は予約を解除して経路を作り直し、それでも動けなければ建物外へ移動して記録
-    if (dtHours > 0 && distToGoal >= 0.22) {
-      const progress = Math.hypot(x - c.stuckAnchorX, z - c.stuckAnchorZ);
-      if (progress >= 0.28) {
-        c.stuckAnchorX = x;
-        c.stuckAnchorZ = z;
-        c.stuckElapsedHours = 0;
-        c.stuckRetryCount = 0;
-      } else {
-        c.stuckElapsedHours += dtHours;
-        if (c.stuckElapsedHours >= GAME_CONFIG.path.stuckRepathHours) {
-          this.releaseActorPoints(c.id);
-          this.clearCitizenRoute(c);
-          if (c.stuckRetryCount === 0) {
-            c.stuckRetryCount = 1;
-            c.stuckAnchorX = x;
-            c.stuckAnchorZ = z;
-            c.stuckElapsedHours = 0;
-          } else if (this.map) {
-            const extMask = computeExteriorReachableMask(this.map, this.buildingByIdMap);
-            const isForbidden = allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad;
-            const safe = findNearestExteriorTile(
-              this.map,
-              this.buildingByIdMap,
-              extMask,
-              x,
-              z,
-              20,
-              isForbidden,
-              true
-            );
-            c.stuckRetryCount = 0;
-            c.stuckElapsedHours = 0;
-            if (safe) {
-              const gy = this.getGroundHeightAtWorld(safe.wx, safe.wz, c.rig.root.position.y);
-              c.rig.root.position.set(safe.wx, gy, safe.wz);
-              c.stuckAnchorX = safe.wx;
-              c.stuckAnchorZ = safe.wz;
-              if (c.job === 'carrier' && c.carryingAmount === 0) {
-                c.carrySourceId = null;
-                c.carrierPhase = 'idle';
-              }
-              if (c.buyMarketId !== null) {
-                c.buyMarketId = null;
-                c.buyStallIndex = -1;
-              }
-              this.stuckRelocateCount += 1;
-              const cal = this.getCalendar();
-              const timeText = `${cal.year}年${cal.month}月${cal.day}日 ${String(cal.hour).padStart(2, '0')}:${String(cal.minute).padStart(2, '0')}`;
-              const nat = this.nations.find((n) => n.id === c.nationId);
-              this.rescueLogs.unshift({
-                id: this.rescueLogSeq++,
-                timeText,
-                citizenName: c.name,
-                nationName: nat?.name ?? '無所属',
-                reason: `10分停滞により建物外へ移動（累計${this.stuckRelocateCount}回）`,
-                fromX: Math.round(x * 10) / 10,
-                fromZ: Math.round(z * 10) / 10,
-                toX: Math.round(safe.wx * 10) / 10,
-                toZ: Math.round(safe.wz * 10) / 10,
-              });
-              if (this.rescueLogs.length > 30) {
-                this.rescueLogs.length = 30;
-              }
-              this.snapshotDirty = true;
-              x = safe.wx;
-              z = safe.wz;
-            } else {
-              c.stuckAnchorX = x;
-              c.stuckAnchorZ = z;
-            }
-          }
-        }
-      }
-    }
-
-    let effectiveGoalX = goalX;
-    let effectiveGoalZ = goalZ;
-    let effectiveAllowIds = allowBuildingIds;
-    let inBuildingDoorway = false;
-
-    // 建物の外↔中の移動は必ず出入り口を経由する（出入り口は通り抜け専用：立ち止まらずすれ違い可）
-    if (this.map) {
-      const mapSize = this.map.size;
-      const half = mapSize / 2;
-      const curTx = Math.max(0, Math.min(mapSize - 1, Math.floor(x + half)));
-      const curTz = Math.max(0, Math.min(mapSize - 1, Math.floor(z + half)));
-      const goalTx = Math.max(0, Math.min(mapSize - 1, Math.floor(goalX + half)));
-      const goalTz = Math.max(0, Math.min(mapSize - 1, Math.floor(goalZ + half)));
-      const curBId = this.map.tiles[getTileIndex(curTx, curTz, mapSize)].buildingId;
-      const goalBId = this.map.tiles[getTileIndex(goalTx, goalTz, mapSize)].buildingId;
-      const isPassThrough = (t: BuildingType) =>
-        t === 'road' || t === 'bridge' || t === 'wall' || t === 'gate_small' || t === 'gate_large';
-
-      const curBld = curBId ? this.buildingByIdMap.get(curBId) ?? null : null;
-      const goalBld = goalBId ? this.buildingByIdMap.get(goalBId) ?? null : null;
-
-      if (curBld && !isPassThrough(curBld.type)) {
-        inBuildingDoorway = true;
-      }
-
-      if (curBld && !isPassThrough(curBld.type) && curBld.id !== goalBId) {
-        // 建物の中にいて外へ出る：自分の建物の出入り口を通って外へ出る（立ち止まらない）
-        const entLocal = getBuildingEntrancePointLocal(curBld);
-        if (entLocal) {
-          const entW = getBuildingEntranceWorld(curBld, mapSize);
-          effectiveAllowIds = new Set([...(allowBuildingIds ?? []), curBld.id]);
-          const outOk = this.isWalkableWorldPos(entW.outsideWx, entW.outsideWz, undefined, allowCarrierRoad, c.nationId);
-          if (outOk) {
-            effectiveGoalX = entW.outsideWx;
-            effectiveGoalZ = entW.outsideWz;
-          } else {
-            effectiveGoalX = entW.wx;
-            effectiveGoalZ = entW.wz;
-          }
-        }
-      } else if (goalBld && !isPassThrough(goalBld.type) && curBId !== goalBld.id) {
-        // 外にいて建物の中へ入る：まず正門の外側へ寄り、そこから建物内（出入り口経由）へ入る
-        const entLocal = getBuildingEntrancePointLocal(goalBld);
-        if (entLocal) {
-          const entW = getBuildingEntranceWorld(goalBld, mapSize);
-          const distOut = Math.hypot(entW.outsideWx - x, entW.outsideWz - z);
-          if (distOut > 0.78) {
-            // 外回りで門の前まで移動
-            effectiveGoalX = entW.outsideWx;
-            effectiveGoalZ = entW.outsideWz;
-          } else {
-            inBuildingDoorway = true;
-            effectiveAllowIds = new Set([...(allowBuildingIds ?? []), goalBld.id]);
-            effectiveGoalX = goalX;
-            effectiveGoalZ = goalZ;
-          }
-        }
-      } else if (goalBld && !isPassThrough(goalBld.type) && curBId === goalBld.id) {
-        effectiveAllowIds = new Set([...(allowBuildingIds ?? []), goalBld.id]);
-      }
     }
 
     const reachable = this.ensureCitizenRoute(
       c,
-      effectiveGoalX,
-      effectiveGoalZ,
+      goalX,
+      goalZ,
       dtHours,
-      effectiveAllowIds,
-      allowCarrierRoad
+      allowBuildingIds,
+      allowCarrierRoad,
+      roadOnly
     );
     if (!reachable) {
+      c.movedLastStep = false;
       return { distToGoal, reachable: false };
     }
 
-    let targetX = effectiveGoalX;
-    let targetZ = effectiveGoalZ;
-    while (c.routeIndex < c.routePath.length) {
-      const node = c.routePath[c.routeIndex];
-      const nd = Math.hypot(node.wx - x, node.wz - z);
-      if (nd < 0.28 && c.routeIndex < c.routePath.length - 1) {
-        c.routeIndex++;
-      } else {
-        targetX = node.wx;
-        targetZ = node.wz;
-        break;
-      }
+    if (c.routePath.length === 0) {
+      // 経路計算スロット待ち
+      c.movedLastStep = false;
+      return { distToGoal, reachable: true };
     }
 
-    const dx = targetX - x;
-    const dz = targetZ - z;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 0.01) return { distToGoal, reachable: true };
-
-    const dirX = dx / dist;
-    const dirZ = dz / dist;
-
-    // 道・橋の上では速度1.3倍、空腹（30%以下）時は0.6倍、生活需要充足で最大+18%
+    // 速度計算（道・橋1.3倍、空腹0.6倍）
     const roadMul = this.isOnRoadOrBridge(x, z) ? GAME_CONFIG.path.roadSpeedMultiplier : 1.0;
     const hungerMul =
       c.fullness <= GAME_CONFIG.economy.hunger.hungrySpeedThresholdPct
         ? GAME_CONFIG.economy.hunger.hungrySpeedMult
         : 1.0;
-    const needSpeedMul = c.job !== 'soldier' ? 1 + Math.min(0.18, (c.needScore ?? 0) * 0.0018) : 1.0;
-    const step = Math.min(dist, baseSpeed * roadMul * hungerMul * needSpeedMul * dtSim);
+    let remDist = baseSpeed * roadMul * hungerMul * dtSim;
 
-    let avoidX = 0;
-    let avoidZ = 0;
+    const startX = x;
+    const startZ = z;
+    let lastDx = 0;
+    let lastDz = 0;
+    const mapSize = this.map?.size ?? 100;
+    const half = mapSize / 2;
+    const goalTx = Math.floor(goalX + half);
+    const goalTz = Math.floor(goalZ + half);
+    const goalTilePassable = this.isTilePassableForCitizen(
+      goalTx,
+      goalTz,
+      c.nationId,
+      allowBuildingIds,
+      allowCarrierRoad,
+      roadOnly
+    );
+    let stoppedAtBlockedEdge = false;
 
-    // 木・岩の幹を避けるソフト反発力（自身が伐採・採掘対象にしている木・岩は除外）
-    const obs = this.terrainVisuals?.getTreeObstaclesNear(x, z, 0.9) ?? [];
-    for (const tr of obs) {
-      if (c.workTargetId !== null && tr.id === c.workTargetId) continue;
-      const rx = x - tr.wx;
-      const rz = z - tr.wz;
-      const d = Math.hypot(rx, rz);
-      if (d > 0.001 && d < 0.5) {
-        const push = (0.5 - d) / 0.5;
-        avoidX += (rx / d) * push * 1.4;
-        avoidZ += (rz / d) * push * 1.4;
+    while (remDist > 1e-5) {
+      let targetX: number;
+      let targetZ: number;
+      let onFinalGoal = false;
+
+      if (c.routeIndex < c.routePath.length) {
+        const node = c.routePath[c.routeIndex];
+        targetX = node.wx;
+        targetZ = node.wz;
+      } else if (goalTilePassable) {
+        targetX = goalX;
+        targetZ = goalZ;
+        onFinalGoal = true;
+      } else {
+        stoppedAtBlockedEdge = true;
+        break;
       }
-    }
 
-    // 進行方向に人がいる場合は自動的に少し迂回する（門・建物内では控えめにして壁衝突を防ぐ）
-    const aheadDist = GAME_CONFIG.path.aheadAvoidDistance;
-    const aheadHalfW = inBuildingDoorway ? 0.36 : GAME_CONFIG.path.aheadAvoidHalfWidth;
-    const steerStrength = inBuildingDoorway
-      ? GAME_CONFIG.path.aheadAvoidStrength * 0.25
-      : GAME_CONFIG.path.aheadAvoidStrength;
-    const rightX = -dirZ;
-    const rightZ = dirX;
-    for (const other of this.citizens) {
-      if (other === c || !other.rig.root.visible || other.isSleepingInside || other.isSleepingOutside) {
+      const dx = targetX - x;
+      const dz = targetZ - z;
+      const d = Math.hypot(dx, dz);
+      if (d <= 0.02) {
+        if (onFinalGoal) break;
+        c.routeIndex++;
         continue;
       }
-      const rx = other.rig.root.position.x - x;
-      const rz = other.rig.root.position.z - z;
-      const forwardProj = rx * dirX + rz * dirZ;
-      if (forwardProj <= 0.05 || forwardProj > aheadDist) continue;
-      const sideProj = rx * rightX + rz * rightZ;
-      if (Math.abs(sideProj) < aheadHalfW) {
-        const detourSide = sideProj >= 0 ? -1 : 1;
-        const w = (1 - forwardProj / aheadDist) * (1 - Math.abs(sideProj) / aheadHalfW);
-        avoidX += rightX * detourSide * w * steerStrength;
-        avoidZ += rightZ * detourSide * w * steerStrength;
-      }
-    }
 
-    let vx = dirX + avoidX;
-    let vz = dirZ + avoidZ;
-    const vLen = Math.hypot(vx, vz) || 1;
-    vx /= vLen;
-    vz /= vLen;
+      const step = Math.min(d, remDist);
+      const nx = x + (dx / d) * step;
+      const nz = z + (dz / d) * step;
 
-    let nx = x + vx * step;
-    let nz = z + vz * step;
-
-    if (!this.canStepContinuous(x, z, nx, nz, effectiveAllowIds, allowCarrierRoad, c.nationId)) {
-      const tryDirect = this.canStepContinuous(x, z, x + dirX * step, z + dirZ * step, effectiveAllowIds, allowCarrierRoad, c.nationId);
-      const tryX = this.canStepContinuous(x, z, x + dirX * step, z, effectiveAllowIds, allowCarrierRoad, c.nationId);
-      const tryZ = this.canStepContinuous(x, z, x, z + dirZ * step, effectiveAllowIds, allowCarrierRoad, c.nationId);
-      if (tryDirect) {
-        nx = x + dirX * step;
-        nz = z + dirZ * step;
-        c.stuckTimer = 0;
-      } else if (tryX && tryZ) {
-        if (Math.abs(dirX) >= Math.abs(dirZ)) {
-          nx = x + dirX * step;
-          nz = z;
-        } else {
-          nx = x;
-          nz = z + dirZ * step;
-        }
-        c.stuckTimer = 0;
-      } else if (tryX) {
-        nx = x + dirX * step;
-        nz = z;
-        c.stuckTimer = 0;
-      } else if (tryZ) {
-        nx = x;
-        nz = z + dirZ * step;
-        c.stuckTimer = 0;
-      } else {
-        // 侵入不可サブセルや建物角を滑らかに迂回するため角度を振って進路を探索
-        let detoured = false;
-        const detourAngles = [0.62, -0.62, 1.13, -1.13, 1.66, -1.66];
-        for (const baseAng of detourAngles) {
-          const ang = baseAng * c.avoidSign;
-          const cosA = Math.cos(ang);
-          const sinA = Math.sin(ang);
-          const rx = dirX * cosA - dirZ * sinA;
-          const rz = dirX * sinA + dirZ * cosA;
-          const tx = x + rx * step;
-          const tz = z + rz * step;
-          if (this.canStepContinuous(x, z, tx, tz, effectiveAllowIds, allowCarrierRoad, c.nationId)) {
-            nx = tx;
-            nz = tz;
-            detoured = true;
-            c.stuckTimer = Math.max(0, c.stuckTimer - dtSim * 0.5);
-            break;
-          }
-        }
-        if (!detoured) {
-          nx = x;
-          nz = z;
-          c.stuckTimer += dtSim;
-          if (c.stuckTimer > 0.38) {
-            c.stuckTimer = 0;
-            c.avoidSign = -c.avoidSign;
-            this.clearCitizenRoute(c);
-          }
-        }
-      }
-    } else {
-      c.stuckTimer = 0;
-    }
-
-    // 落差3以上の段差を降りた時の落下ダメージ判定（落差3で10・落差6で80）
-    if (this.map && (nx !== x || nz !== z)) {
-      const mSize = this.map.size;
-      const half = mSize / 2;
-      const ptx = Math.floor(x + half);
-      const ptz = Math.floor(z + half);
-      const ntx = Math.floor(nx + half);
-      const ntz = Math.floor(nz + half);
-      if ((ptx !== ntx || ptz !== ntz) && inBounds(ptx, ptz, mSize) && inBounds(ntx, ntz, mSize)) {
-        const pt = this.map.tiles[getTileIndex(ptx, ptz, mSize)];
-        const nt = this.map.tiles[getTileIndex(ntx, ntz, mSize)];
-        if (pt.road !== 'bridge' && nt.road !== 'bridge') {
-          const drop = pt.height - nt.height;
-          if (drop >= 3.0) {
-            const fallDmg = computeFallDamage(drop);
-            const isInvincible =
-              this.cheatActive &&
-              ((c.nationId === 0 && this.cheatFlags.invincibleSelf) ||
-                (c.nationId !== 0 && this.cheatFlags.invincibleOther));
-            if (fallDmg > 0 && !isInvincible) {
-              c.hp -= fallDmg;
-              if (c.nationId === 0) {
-                this.marketSalePopups.push({
-                  id: `fd_${this.marketSaleSeq++}`,
-                  wx: nx,
-                  wy: nt.height + 1.6,
-                  wz: nz,
-                  text: `落下-${fallDmg}`,
-                  ageSec: 0,
-                  durationSec: 1.8,
-                  isProfit: false,
-                });
-              }
-              if (c.hp <= 0) {
-                if (c.job === 'soldier') this.removeDeadSoldier(c);
-                else this.removeDeadCitizen(c);
-                return { distToGoal, reachable: false };
+      // 落差3以上の段差を降りた時の落下ダメージ判定（落差3で10・落差6で80）
+      if (this.map) {
+        const ptx = Math.floor(x + half);
+        const ptz = Math.floor(z + half);
+        const ntx = Math.floor(nx + half);
+        const ntz = Math.floor(nz + half);
+        if ((ptx !== ntx || ptz !== ntz) && inBounds(ptx, ptz, mapSize) && inBounds(ntx, ntz, mapSize)) {
+          const pt = this.map.tiles[getTileIndex(ptx, ptz, mapSize)];
+          const nt = this.map.tiles[getTileIndex(ntx, ntz, mapSize)];
+          if (pt.road !== 'bridge' && nt.road !== 'bridge') {
+            const drop = pt.height - nt.height;
+            if (drop >= 3.0) {
+              const fallDmg = computeFallDamage(drop);
+              const isInvincible =
+                this.cheatActive &&
+                ((c.nationId === 0 && this.cheatFlags.invincibleSelf) ||
+                  (c.nationId !== 0 && this.cheatFlags.invincibleOther));
+              if (fallDmg > 0 && !isInvincible) {
+                c.hp -= fallDmg;
+                if (c.nationId === 0) {
+                  this.marketSalePopups.push({
+                    id: `fd_${this.marketSaleSeq++}`,
+                    wx: nx,
+                    wy: nt.height + 1.6,
+                    wz: nz,
+                    text: `落下-${fallDmg}`,
+                    ageSec: 0,
+                    durationSec: 1.8,
+                    isProfit: false,
+                  });
+                }
+                if (c.hp <= 0) {
+                  if (c.job === 'soldier') this.removeDeadSoldier(c);
+                  else this.removeDeadCitizen(c);
+                  return { distToGoal, reachable: false };
+                }
               }
             }
           }
         }
       }
+
+      x = nx;
+      z = nz;
+      lastDx = dx;
+      lastDz = dz;
+      remDist -= step;
+
+      if (step >= d - 1e-4) {
+        if (onFinalGoal) break;
+        c.routeIndex++;
+      } else {
+        break;
+      }
     }
 
-    c.rig.root.position.x = nx;
-    c.rig.root.position.z = nz;
-    c.rig.root.position.y = this.getGroundHeightAtWorld(nx, nz, c.rig.root.position.y);
+    c.rig.root.position.x = x;
+    c.rig.root.position.z = z;
+    c.rig.root.position.y = this.getGroundHeightAtWorld(x, z, c.rig.root.position.y);
 
-    const moved = Math.hypot(nx - x, nz - z);
-    const targetFacing = moved > 0.0005 ? Math.atan2(nx - x, nz - z) : Math.atan2(dx, dz);
-    const diff = normalizeAngle(targetFacing - c.rig.root.rotation.y);
-    c.rig.root.rotation.y += diff * Math.min(1, dtSim * 10);
-    return { distToGoal, reachable: true };
+    const moved = Math.hypot(x - startX, z - startZ);
+    c.movedLastStep = moved > 0.0005;
+    if (moved > 0.0005 || Math.hypot(lastDx, lastDz) > 0.0005) {
+      const targetFacing = moved > 0.0005 ? Math.atan2(x - startX, z - startZ) : Math.atan2(lastDx, lastDz);
+      const diff = normalizeAngle(targetFacing - c.rig.root.rotation.y);
+      c.rig.root.rotation.y += diff * Math.min(1, dtSim * 10);
+    }
+
+    // 残り道のりの縮小監視（10分間縮まらない場合のみ再経路探索）
+    const remRouteDist = this.getRemainingRouteDistance(c, goalX, goalZ);
+    if (remRouteDist < c.routeBestRemainingDist - 0.05) {
+      c.routeBestRemainingDist = remRouteDist;
+      c.routeStallHours = 0;
+      c.stuckElapsedHours = 0;
+      c.stuckAnchorX = x;
+      c.stuckAnchorZ = z;
+    } else if (dtHours > 0) {
+      c.routeStallHours += dtHours;
+      c.stuckElapsedHours += dtHours;
+      if (c.routeStallHours >= GAME_CONFIG.path.stuckRepathHours) {
+        c.routeStallHours = 0;
+        c.stuckElapsedHours = 0;
+        this.clearCitizenRoute(c);
+      }
+    }
+
+    const newDistToGoal = Math.hypot(goalX - x, goalZ - z);
+    if (stoppedAtBlockedEdge) {
+      return { distToGoal: newDistToGoal, reachable: false };
+    }
+    return { distToGoal: newDistToGoal, reachable: true };
   }
 
   private applyCitizenSeparation(dtSim: number): void {
@@ -5782,10 +6107,16 @@ export class GameEngine {
     const dist = 3.2 + Math.random() * 2.0;
     let ox = cx + Math.cos(angle) * dist;
     let oz = cz + Math.sin(angle) * dist;
-    if (!this.isOutsideBuildingWalkablePos(ox, oz, false, nationId)) {
+    const maxSpawnStep = GAME_CONFIG.map.maxStepForLandRoute + 0.05;
+    const isSpawnSpotOk = (wx: number, wz: number): boolean => {
+      if (!this.isOutsideBuildingWalkablePos(wx, wz, false, nationId)) return false;
+      const h = this.getGroundHeightAtWorld(wx, wz, y);
+      return Math.abs(h - y) <= maxSpawnStep;
+    };
+    if (!isSpawnSpotOk(ox, oz)) {
       const cap = this.buildings.find((b) => b.nationId === nationId && b.type === 'capital');
       const spots = cap && this.map ? getCapitalGateExteriorSpots(cap, this.map.size) : [];
-      const found = spots.find((s) => this.isOutsideBuildingWalkablePos(s.wx, s.wz, false, nationId));
+      const found = spots.find((s) => isSpawnSpotOk(s.wx, s.wz)) ?? spots.find((s) => this.isOutsideBuildingWalkablePos(s.wx, s.wz, false, nationId));
       if (found) {
         ox = found.wx;
         oz = found.wz;
@@ -5846,6 +6177,12 @@ export class GameEngine {
       routeUnreachable: false,
       routeUnreachableReason: null,
       routeAllowIdsKey: '',
+      activeMoveGoalX: ox,
+      activeMoveGoalZ: oz,
+      activeMoveSimClock: -999,
+      routeBestRemainingDist: Infinity,
+      routeStallHours: 0,
+      movedLastStep: false,
       carryingResource: null,
       carryingAmount: 0,
       carrySourceId: null,
@@ -5900,10 +6237,9 @@ export class GameEngine {
       manualTargetX: ox,
       manualTargetZ: oz,
       manualTargetId: null,
-      needScore: 0,
-      needSummary: '周辺施設なし',
       stationedTowerId: null,
       stationedTowerSlot: -1,
+      lastJobChangeHour: this.totalGameHours,
     };
     this.citizens.push(actor);
     return actor;
@@ -5973,6 +6309,12 @@ export class GameEngine {
       routeUnreachable: false,
       routeUnreachableReason: null,
       routeAllowIdsKey: '',
+      activeMoveGoalX: wx,
+      activeMoveGoalZ: wz,
+      activeMoveSimClock: -999,
+      routeBestRemainingDist: Infinity,
+      routeStallHours: 0,
+      movedLastStep: false,
       carryingResource: null,
       carryingAmount: 0,
       carrySourceId: null,
@@ -6027,10 +6369,9 @@ export class GameEngine {
       manualTargetX: wx,
       manualTargetZ: wz,
       manualTargetId: null,
-      needScore: 0,
-      needSummary: '周辺施設なし',
       stationedTowerId: null,
       stationedTowerSlot: -1,
+      lastJobChangeHour: this.totalGameHours,
     };
     this.citizens.push(actor);
     return actor;
@@ -6398,7 +6739,8 @@ export class GameEngine {
       type === 'quarry' ||
       type === 'ballista' ||
       type === 'watchtower' ||
-      (cfg.livingNeedRadius ?? cfg.commerceRadius ?? 0) > 0
+      type === 'wood_yard' ||
+      type === 'stone_yard'
     ) {
       const r =
         type === 'lumber'
@@ -6409,7 +6751,7 @@ export class GameEngine {
               ? GAME_CONFIG.economy.ballistaRange
               : type === 'watchtower'
                 ? GAME_CONFIG.weapons.bow.range * GAME_CONFIG.economy.watchtowerRangeMultiplier
-                : cfg.livingNeedRadius ?? cfg.commerceRadius ?? 10;
+                : GAME_CONFIG.economy.supplyYard.radius;
       const pts: THREE.Vector3[] = [];
       for (let i = 0; i < 48; i++) {
         const a = (i / 48) * Math.PI * 2;
@@ -6613,9 +6955,12 @@ export class GameEngine {
         detail = `${workers}名・勤務${workHoursShift}h・往復${roundTripHours.toFixed(1)}h・採掘${mineHours.toFixed(1)}h`;
       } else if (inst.type === 'farm') {
         res = 'food';
-        const foodPerHour = (econ.farmFoodPer2HoursPerFarmer / 2) * prodMult;
+        const per2h = this.isFarmSwamp(inst)
+          ? econ.farmSwampFoodPer2HoursPerFarmer
+          : econ.farmPlainsFoodPer2HoursPerFarmer;
+        const foodPerHour = (per2h / 2) * prodMult;
         rawPerDay = farmerShift * foodPerHour * workers * halfPenalty;
-        detail = `${workers}名・勤務${farmerShift}h・固定${econ.farmFoodPer2HoursPerFarmer}/2h`;
+        detail = `${workers}名・勤務${farmerShift}h・${this.isFarmSwamp(inst) ? '沼地' : '平原/森林'}${per2h}/2h`;
       } else if (inst.type === 'fishery') {
         res = 'food';
         const avgCatch = (econ.fisheryCatchMin + econ.fisheryCatchMax) * 0.5 * prodMult;
@@ -6656,16 +7001,9 @@ export class GameEngine {
       });
     }
 
-    // 市民の食糧需要（生活需要充足で消費が最大28%緩和）
-    const avgNeedScore =
-      pop > 0
-        ? this.citizens
-            .filter((c) => c.nationId === 0)
-            .reduce((s, c) => s + (c.needScore ?? 0), 0) / pop
-        : 0;
-    const needDrainFactor = 1 - Math.min(0.28, avgNeedScore * 0.0028);
+    // 市民の食糧需要
     const avgDrainPerHour =
-      (econ.hunger.drainMinPctPerHour + econ.hunger.drainMaxPctPerHour) * 0.5 * needDrainFactor;
+      (econ.hunger.drainMinPctPerHour + econ.hunger.drainMaxPctPerHour) * 0.5;
     const awakeHours = 24 - (24 - GAME_CONFIG.citizens.sleepStartHour + GAME_CONFIG.citizens.sleepEndHour);
     const estFoodDemand = Math.round(pop * ((awakeHours * avgDrainPerHour) / econ.hunger.foodRestorePct));
     if (estFoodDemand > 0) {
@@ -6673,26 +7011,24 @@ export class GameEngine {
       b.food.sources.push({
         label: `市場での食糧需要（${pop}人）`,
         amountPerDay: -estFoodDemand,
-        detail: `活動${awakeHours}hの満腹減少と生活需要緩和から算出`,
+        detail: `活動${awakeHours}hの満腹減少から算出`,
       });
     }
 
-    // 市場取引による金銭収入（パン2個＝1銭 × 周辺商家・旅籠ボーナス）
+    // 市場取引による金銭収入（パン2個＝1銭）
     const bundleSize = this.numCheat('foodBundleSize', econ.hunger.foodBundleSize, 0);
     const bundlePrice = this.numCheat('foodBundlePriceGold', econ.hunger.foodBundlePriceGold, 0);
     const playerMarkets = this.buildings.filter((x) => x.nationId === 0 && x.completed && x.type === 'market');
     const marketCount = playerMarkets.length;
     const merchants = this.citizens.filter((c) => c.nationId === 0 && c.job === 'merchant').length;
     if (marketCount > 0 && merchants > 0 && bundleSize > 0) {
-      const avgCommerceMult =
-        playerMarkets.reduce((s, m) => s + this.getMarketCommerceBonusMult(m), 0) / marketCount;
       const tradableFood = Math.min(Math.max(0, b.food.incomePerDay + this.resources.food * 0.2), estFoodDemand);
-      const estGold = Math.round((tradableFood / bundleSize) * bundlePrice * avgCommerceMult);
+      const estGold = Math.round((tradableFood / bundleSize) * bundlePrice);
       b.gold.incomePerDay += estGold;
       b.gold.sources.push({
         label: `市場取引（${marketCount}軒・商人${merchants}名）`,
         amountPerDay: estGold,
-        detail: `パン${bundleSize}個＝${bundlePrice}銭×商業補正${Math.round(avgCommerceMult * 100)}%`,
+        detail: `パン${bundleSize}個＝${bundlePrice}銭`,
       });
     } else {
       b.gold.sources.push({
@@ -6823,9 +7159,7 @@ export class GameEngine {
     if (this.isWallConnectableBuilding(b)) {
       this.refreshWallsAround(b.originX, b.originZ, bSpan.spanX, bSpan.spanZ);
     }
-    if ((GAME_CONFIG.buildings[b.type].livingNeedScore ?? 0) > 0) {
-      this.updateCitizenLivingNeeds();
-    }
+    this.recomputeTileDevelopment();
 
     // 攻撃国側の目標リストからも削除
     for (const n of this.nations) {
@@ -6833,6 +7167,9 @@ export class GameEngine {
         n.invasionTargetIds = n.invasionTargetIds.filter((id) => id !== b.id);
       }
     }
+
+    // 建物破壊時は全経路を再構築
+    this.invalidateAllCitizenRoutes();
 
     // === 仕様書6：宮廷破壊による滅亡・譲渡・勝敗 ===
     if (isCapital) {
@@ -7168,60 +7505,6 @@ export class GameEngine {
     }
     if (candidates.length === 0) return dock;
     return candidates[Math.floor(Math.random() * candidates.length)];
-  }
-
-  private updateCitizenLivingNeeds(): void {
-    const needSources = this.buildings.filter(
-      (b) => b.completed && (GAME_CONFIG.buildings[b.type].livingNeedScore ?? 0) > 0
-    );
-    const byId = this.buildingByIdMap;
-    for (const c of this.citizens) {
-      if (c.job === 'soldier') {
-        c.needScore = 0;
-        c.needSummary = '兵役中';
-        continue;
-      }
-      const home = c.homeBuildingId ? byId.get(c.homeBuildingId) : null;
-      const refPos = home ? this.getBuildingWorldCenter(home) : { wx: c.rig.root.position.x, wz: c.rig.root.position.z };
-      let score = 0;
-      const tags: string[] = [];
-      const seenTypes = new Set<BuildingType>();
-      for (const src of needSources) {
-        if (src.nationId !== c.nationId) continue;
-        const cfg = GAME_CONFIG.buildings[src.type];
-        const rad = cfg.livingNeedRadius ?? 0;
-        if (rad <= 0) continue;
-        const sc = this.getBuildingWorldCenter(src);
-        if (Math.hypot(sc.wx - refPos.wx, sc.wz - refPos.wz) <= rad) {
-          if (!seenTypes.has(src.type)) {
-            score += cfg.livingNeedScore ?? 0;
-            seenTypes.add(src.type);
-            tags.push(cfg.shortName);
-          } else {
-            score += Math.round((cfg.livingNeedScore ?? 0) * 0.25);
-          }
-        }
-      }
-      c.needScore = Math.min(100, score);
-      c.needSummary = tags.length > 0 ? tags.slice(0, 4).join('・') : '周辺施設なし';
-    }
-  }
-
-  private getMarketCommerceBonusMult(market: BuildingInstance): number {
-    const mc = this.getBuildingWorldCenter(market);
-    let bonus = 0;
-    for (const b of this.buildings) {
-      if (!b.completed || b.nationId !== market.nationId) continue;
-      const cfg = GAME_CONFIG.buildings[b.type];
-      const mult = cfg.commerceBonusRate ?? 0;
-      const rad = cfg.commerceRadius ?? 0;
-      if (mult <= 0 || rad <= 0) continue;
-      const bc = this.getBuildingWorldCenter(b);
-      if (Math.hypot(bc.wx - mc.wx, bc.wz - mc.wz) <= rad) {
-        bonus += mult;
-      }
-    }
-    return Math.min(2.0, 1 + bonus);
   }
 
   private stepFisheryBoats(dtSim: number, dtHours: number, isWorkHours: boolean): void {
@@ -7803,18 +8086,39 @@ export class GameEngine {
     return cap;
   }
 
-  private tryAiBuildStructure(nation: NationState, type: BuildingType): boolean {
+  private tryAiBuildStructure(
+    nation: NationState,
+    type: BuildingType,
+    options?: { supplyExempt?: boolean; bypassYardRule?: boolean }
+  ): boolean {
     if (!this.map || !nation.resources) return false;
     if (!this.isWithinBuildingLimit(nation.id, type)) return false;
     const cfg = GAME_CONFIG.buildings[type];
+    const supplyExempt = Boolean(options?.supplyExempt || type === 'wood_yard' || type === 'stone_yard');
     const woodCost = cfg.cost.wood ?? 0;
     const stoneCost = cfg.cost.stone ?? 0;
-    if (nation.resources.wood < woodCost || nation.resources.stone < stoneCost) return false;
     const sz = cfg.size;
     const sx = cfg.sizeX ?? sz;
     const szZ = cfg.sizeZ ?? sz;
     const cap = this.buildings.find((b) => b.nationId === nation.id && b.type === 'capital');
     if (!cap) return false;
+    const capGateBlocked = new Set<number>();
+    if (type !== 'wall' && type !== 'gate_small' && type !== 'gate_large') {
+      const mSize = this.map.size;
+      for (const sp of getCapitalGateExteriorSpots(cap, mSize)) {
+        const gx = Math.floor(sp.wx + mSize / 2);
+        const gz = Math.floor(sp.wz + mSize / 2);
+        for (let oz = -1; oz <= 1; oz++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const rx = gx + ox;
+            const rz = gz + oz;
+            if (rx >= 0 && rz >= 0 && rx < mSize && rz < mSize) {
+              capGateBlocked.add(rz * mSize + rx);
+            }
+          }
+        }
+      }
+    }
 
     const isFisheryClear = (ox: number, oz: number, rot: number): number | null => {
       if (!this.map) return null;
@@ -7830,7 +8134,7 @@ export class GameEngine {
           t.isRiver ||
           t.biome === 'water' ||
           t.biome === 'swamp' ||
-          t.biome === 'snow' ||
+          this.isMountainOrSnowTile(t) ||
           this.isBlockedFromCapitalCarrierRoad(lt.tx, lt.tz)
         ) {
           return null;
@@ -7853,11 +8157,16 @@ export class GameEngine {
       if (type === 'fishery') return isFisheryClear(ox, oz, rot);
       if (!this.map) return null;
       if (ox < 2 || oz < 2 || ox + w > this.map.size - 2 || oz + d > this.map.size - 2) return null;
+      // 1日以内の撤去跡地クールダウン回避
+      if (nation.demolishedSpots?.some((sp) => sp.untilHour > this.totalGameHours && Math.abs(sp.tx - ox) <= 2 && Math.abs(sp.tz - oz) <= 2)) {
+        return null;
+      }
       let baseH = -1;
       for (let bz = 0; bz < d; bz++) {
         for (let bx = 0; bx < w; bx++) {
           const tx = ox + bx;
           const tz = oz + bz;
+          if (capGateBlocked.has(tz * this.map.size + tx)) return null;
           const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
           if (
             (!cfg.allowOutsideTerritory && t.nationId !== nation.id) ||
@@ -7866,8 +8175,10 @@ export class GameEngine {
             t.road !== 'none' ||
             t.isRiver ||
             t.biome === 'water' ||
-            t.biome === 'snow' ||
-            (type === 'farm' ? t.biome !== 'swamp' : t.biome === 'swamp') ||
+            this.isMountainOrSnowTile(t) ||
+            (type === 'farm'
+              ? t.biome !== 'plains' && t.biome !== 'forest' && t.biome !== 'swamp'
+              : t.biome === 'swamp') ||
             this.isBlockedFromCapitalCarrierRoad(tx, tz)
           ) {
             return null;
@@ -7889,6 +8200,19 @@ export class GameEngine {
       return Math.max(GAME_CONFIG.map.seaLevel, baseH);
     };
 
+    const halfMap = this.map.size / 2;
+    const yardCfg = GAME_CONFIG.economy.supplyYard;
+    const checkYardRule = (ox: number, oz: number, w: number, d: number): boolean => {
+      if (supplyExempt || options?.bypassYardRule || (woodCost === 0 && stoneCost === 0)) return true;
+      const cx = ox + w / 2 - halfMap;
+      const cz = oz + d / 2 - halfMap;
+      const hasWoodYard = woodCost <= 0 || this.getSupplyYardsInRange(nation.id, cx, cz, 'wood').length > 0;
+      const hasStoneYard = stoneCost <= 0 || this.getSupplyYardsInRange(nation.id, cx, cz, 'stone').length > 0;
+      if (hasWoodYard && hasStoneYard) return true;
+      // 置き場範囲外は10%の確率でのみ予定地設置を許可（残りはまず置き場を建てる）
+      return Math.random() < yardCfg.noYardPlaceChance;
+    };
+
     let found: { x: number; z: number; h: number; rotation: number; slotRef?: typeof nation.townPlan extends undefined ? never : NonNullable<typeof nation.townPlan>['slots'][number] } | null = null;
 
     // 仕様書13：町づくり計画のスロットを優先して使用（道路に正対する向きで配置）
@@ -7897,35 +8221,44 @@ export class GameEngine {
         if (sl.builtBuildingId || sl.buildingType !== type) continue;
         const span = getBuildingWorldSpan(type, sz, sl.rotation, sx, szZ);
         const h = isSlotClear(sl.originX, sl.originZ, span.spanX, span.spanZ, sl.rotation);
-        if (h !== null) {
+        if (h !== null && checkYardRule(sl.originX, sl.originZ, span.spanX, span.spanZ)) {
           found = { x: sl.originX, z: sl.originZ, h, rotation: sl.rotation, slotRef: sl };
           break;
         }
       }
     }
 
-    // 計画スロットが埋まっている／役所で岩場近く・漁港で海辺・農場で沼地を狙う場合は周辺探索
+    // 計画スロットが埋まっている／役所で岩場近く・漁港で海辺・農場で沼地優先探索
     if (!found) {
       const cx = cap.originX + Math.floor(cap.size / 2);
       const cz = cap.originZ + Math.floor(cap.size / 2);
       const maxR = cfg.allowOutsideTerritory ? 38 : type === 'farm' || type === 'fishery' ? 34 : 26;
-      for (let r = 4; r <= maxR && !found; r++) {
-        for (let dz = -r; dz <= r && !found; dz++) {
-          for (let dx = -r; dx <= r && !found; dx++) {
-            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
-            const ox = cx + dx;
-            const oz = cz + dz;
-            if (type === 'fishery') {
-              for (let rot = 0; rot < 4 && !found; rot++) {
-                const h = isFisheryClear(ox, oz, rot);
-                if (h !== null) {
-                  found = { x: ox, z: oz, h, rotation: rot };
+      const allowPasses = type === 'farm' ? [true, false] : [false];
+      for (const preferSwamp of allowPasses) {
+        if (found) break;
+        for (let r = 4; r <= maxR && !found; r++) {
+          for (let dz = -r; dz <= r && !found; dz++) {
+            for (let dx = -r; dx <= r && !found; dx++) {
+              if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+              const ox = cx + dx;
+              const oz = cz + dz;
+              if (type === 'fishery') {
+                for (let rot = 0; rot < 4 && !found; rot++) {
+                  const h = isFisheryClear(ox, oz, rot);
+                  if (h !== null && checkYardRule(ox, oz, 3, 5)) {
+                    found = { x: ox, z: oz, h, rotation: rot };
+                  }
                 }
-              }
-            } else {
-              const h = isSlotClear(ox, oz, sx, szZ, 0);
-              if (h !== null) {
-                found = { x: ox, z: oz, h, rotation: 0 };
+              } else {
+                const h = isSlotClear(ox, oz, sx, szZ, 0);
+                if (h !== null) {
+                  if (preferSwamp) {
+                    const centerTile = this.map.tiles[getTileIndex(ox + Math.floor(sx / 2), oz + Math.floor(szZ / 2), this.map.size)];
+                    if (centerTile.biome !== 'swamp') continue;
+                  }
+                  if (!checkYardRule(ox, oz, sx, szZ)) continue;
+                  found = { x: ox, z: oz, h, rotation: 0 };
+                }
               }
             }
           }
@@ -7934,10 +8267,7 @@ export class GameEngine {
     }
 
     if (!found) return false;
-    if (woodCost > 0) this.deductFromNationStorage(nation.id, 'wood', woodCost);
-    if (stoneCost > 0) this.deductFromNationStorage(nation.id, 'stone', stoneCost);
     const id = `ai_${nation.id}_${type}_${this.buildingSeq++}`;
-    const halfMap = this.map.size / 2;
     const span = getBuildingWorldSpan(type, sz, found.rotation, sx, szZ);
     this.terrainVisuals?.clearDecorInRect(found.x, found.z, span.spanX, span.spanZ);
     for (let dz = 0; dz < span.spanZ; dz++) {
@@ -7946,7 +8276,13 @@ export class GameEngine {
       }
     }
     const storedRes: ResourceKey | null =
-      type === 'farm' || type === 'fishery' ? 'food' : type === 'lumber' ? 'wood' : type === 'quarry' ? 'stone' : null;
+      type === 'farm' || type === 'fishery' || type === 'market'
+        ? 'food'
+        : type === 'lumber' || type === 'wood_yard'
+          ? 'wood'
+          : type === 'quarry' || type === 'stone_yard'
+            ? 'stone'
+            : null;
     const wallMask = type === 'wall' ? this.computeWallMaskAt(found.x, found.z, nation.id) : 0;
     const inst: BuildingInstance = {
       id,
@@ -7963,7 +8299,7 @@ export class GameEngine {
       maxHp: cfg.maxHp,
       progressHours: 0,
       totalBuildHours: cfg.buildHours,
-      completed: cfg.buildHours <= 0,
+      completed: supplyExempt && cfg.buildHours <= 0,
       productionTimerHours: 0,
       storedResource: storedRes,
       storedAmount: 0,
@@ -7971,6 +8307,8 @@ export class GameEngine {
       activeTreeProgressHours: 0,
       regrowthTimerHours: 0,
       wallMask,
+      suppliedResources: { wood: 0, stone: 0 },
+      supplyExempt,
     };
     const wx = found.x + span.spanX / 2 - halfMap;
     const wz = found.z + span.spanZ / 2 - halfMap;
@@ -8009,13 +8347,13 @@ export class GameEngine {
         );
         this.syncFisheryBoatMeshes(inst);
       }
-      if ((cfg.livingNeedScore ?? 0) > 0) {
-        this.updateCitizenLivingNeeds();
-      }
+      this.recomputeTileDevelopment();
     }
     if (found.slotRef) {
       found.slotRef.builtBuildingId = inst.id;
     }
+    nation.pendingRoadLinks = nation.pendingRoadLinks ?? [];
+    nation.pendingRoadLinks.push({ tx: found.x + Math.floor(span.spanX / 2), tz: found.z + Math.floor(span.spanZ / 2) });
     this.rescueTrappedCitizens();
     for (const c of this.citizens) {
       this.clearCitizenRoute(c);
@@ -8023,6 +8361,103 @@ export class GameEngine {
     this.syncCitizenHomesAndJobs();
     nation.lastActionText = `${cfg.shortName}を建設`;
     return true;
+  }
+
+  /** ver.0.26：AI国の建物を宮廷/既存道路網へ道・橋で自動接続（伐採所等が川向こうでも必ず接続） */
+  private tryAiConnectBuildingsByRoad(nation: NationState): boolean {
+    if (!this.map || !nation.resources) return false;
+    const size = this.map.size;
+    const cap = this.buildings.find((b) => b.nationId === nation.id && b.type === 'capital' && b.completed);
+    if (!cap) return false;
+
+    const priorityTypes: BuildingType[] = ['lumber', 'wood_yard', 'stone_yard', 'market', 'farm', 'warehouse', 'quarry', 'fishery'];
+    const targets = this.buildings
+      .filter((b) => b.nationId === nation.id && b.completed && priorityTypes.includes(b.type))
+      .sort((a, b) => priorityTypes.indexOf(a.type) - priorityTypes.indexOf(b.type));
+
+    const unconnected = targets.find((b) => !this.areBuildingsConnectedByRoad(cap, b));
+    if (!unconnected) return false;
+
+    const cSpan = getBuildingWorldSpan(cap.type, cap.size, cap.rotation, cap.sizeX, cap.sizeZ);
+    const tSpan = getBuildingWorldSpan(unconnected.type, unconnected.size, unconnected.rotation, unconnected.sizeX, unconnected.sizeZ);
+    const sx = cap.originX + Math.floor(cSpan.spanX / 2);
+    const sz = cap.originZ + Math.floor(cSpan.spanZ / 2);
+    const gx = unconnected.originX + Math.floor(tSpan.spanX / 2);
+    const gz = unconnected.originZ + Math.floor(tSpan.spanZ / 2);
+
+    // 簡易BFSで道・橋を敷設可能な最短ルートを探す
+    const maxVisited = 2600;
+    const visited = new Uint8Array(size * size);
+    const parent = new Int32Array(size * size).fill(-1);
+    const queue: number[] = [];
+    const startIdx = sz * size + sx;
+    visited[startIdx] = 1;
+    queue.push(startIdx);
+    let head = 0;
+    let foundIdx = -1;
+    const isNearGoal = (tx: number, tz: number) =>
+      tx >= unconnected.originX - 1 &&
+      tx <= unconnected.originX + tSpan.spanX &&
+      tz >= unconnected.originZ - 1 &&
+      tz <= unconnected.originZ + tSpan.spanZ;
+
+    while (head < queue.length && visited.length > 0 && head < maxVisited) {
+      const cur = queue[head++];
+      const cx = cur % size;
+      const cz = (cur / size) | 0;
+      if (isNearGoal(cx, cz) && this.map.tiles[cur].buildingId === null) {
+        foundIdx = cur;
+        break;
+      }
+      const curT = this.map.tiles[cur];
+      for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (!inBounds(nx, nz, size)) continue;
+        const nIdx = nz * size + nx;
+        if (visited[nIdx]) continue;
+        const nt = this.map.tiles[nIdx];
+        if (nt.buildingId !== null && nt.buildingId !== cap.id && nt.buildingId !== unconnected.id) continue;
+        if (this.isMountainOrSnowTile(nt)) continue;
+        const maxUp = curT.road === 'bridge' || nt.road === 'bridge' || nt.isRiver || nt.biome === 'water' ? 1.25 : 0.55;
+        if (Math.abs(nt.height - curT.height) > maxUp) continue;
+        visited[nIdx] = 1;
+        parent[nIdx] = cur;
+        queue.push(nIdx);
+      }
+    }
+    if (foundIdx < 0) return false;
+
+    const roadCost = GAME_CONFIG.buildings.road.cost.wood ?? 10;
+    const bridgeCost = GAME_CONFIG.buildings.bridge.cost.wood ?? 50;
+    const pathTiles: number[] = [];
+    let p = foundIdx;
+    while (p !== -1 && p !== startIdx) {
+      pathTiles.push(p);
+      p = parent[p];
+    }
+    pathTiles.reverse();
+
+    let builtAny = false;
+    for (const idx of pathTiles) {
+      const t = this.map.tiles[idx];
+      if (t.buildingId !== null || t.road !== 'none') continue;
+      const isWater = t.biome === 'water' || t.isRiver;
+      const cost = isWater ? bridgeCost : roadCost;
+      if (nation.resources.wood < cost) break;
+      this.deductFromNationStorage(nation.id, 'wood', cost);
+      t.road = isWater ? 'bridge' : 'road';
+      t.roadNationId = nation.id;
+      this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
+      builtAny = true;
+    }
+    if (builtAny) {
+      this.terrainVisuals?.rebuildRoads();
+      this.recomputeTileDevelopment();
+      this.invalidateAllCitizenRoutes();
+      return true;
+    }
+    return false;
   }
 
   private tryAiBuildBridgeToward(nation: NationState, targetCap: BuildingInstance): boolean {
@@ -8054,9 +8489,7 @@ export class GameEngine {
     }
     if (builtCount > 0) {
       this.terrainVisuals?.rebuildRoads();
-      for (const c of this.citizens) {
-        this.clearCitizenRoute(c);
-      }
+      this.invalidateAllCitizenRoutes();
       nation.lastActionText = `橋を${builtCount}マス建設`;
     }
     return true;
@@ -8863,6 +9296,7 @@ export class GameEngine {
     // 開戦時は相手の宮廷情報だけ更新
     this.refreshIntelForPair(a, b, '開戦');
     this.refreshIntelForPair(b, a, '開戦');
+    this.invalidateAllCitizenRoutes();
     this.queueWarUpdateEvent(msg);
     this.snapshotDirty = true;
     return war;
@@ -10946,19 +11380,12 @@ export class GameEngine {
       build_quarry: 'quarry',
       build_fishery: 'fishery',
       build_warehouse: 'warehouse',
+      build_wood_yard: 'wood_yard',
+      build_stone_yard: 'stone_yard',
       build_barracks: 'barracks',
       build_watchtower: 'watchtower',
       build_ballista: 'ballista',
       build_house: 'house',
-      build_palisade: 'palisade',
-      build_guard_post: 'guard_post',
-      build_well: 'well',
-      build_teahouse: 'teahouse',
-      build_shrine: 'shrine',
-      build_plaza: 'plaza',
-      build_merchant_house: 'merchant_house',
-      build_inn: 'inn',
-      build_bonfire: 'bonfire',
     };
 
     while (queue.length > 0) {
@@ -10975,17 +11402,15 @@ export class GameEngine {
           continue;
         }
         const existing = this.buildings.filter((b) => b.nationId === nation.id && b.type === buildType).length;
+        const lim = GAME_CONFIG.buildingLimits[buildType];
         const capLimit =
-          GAME_CONFIG.buildingLimits[buildType] ??
-          (buildType === 'barracks'
-            ? 3
-            : buildType === 'warehouse'
-              ? 3
-              : buildType === 'house'
-                ? 10
-                : buildType === 'palisade' || buildType === 'bonfire'
-                  ? 6
-                  : 4);
+          lim === null
+            ? buildType === 'house'
+              ? 24
+              : buildType === 'warehouse'
+                ? 12
+                : 10
+            : lim ?? 4;
         if (existing >= capLimit) {
           advanceStep();
           continue;
@@ -11160,6 +11585,7 @@ export class GameEngine {
       for (const b of this.buildings) {
         if (b.nationId !== nation.id) continue;
         if (!b.completed) {
+          if (!this.isBuildingSupplyComplete(b)) continue;
           b.progressHours += dtHours;
           if (b.progressHours >= b.totalBuildHours) {
             b.completed = true;
@@ -11216,14 +11642,10 @@ export class GameEngine {
               );
               this.syncFisheryBoatMeshes(b);
             }
-            if ((GAME_CONFIG.buildings[b.type].livingNeedScore ?? 0) > 0) {
-              this.updateCitizenLivingNeeds();
-            }
+            this.recomputeTileDevelopment();
             this.rescueTrappedCitizens();
             this.validateBuildingPointsReachable(b, '完成時');
-            for (const c of this.citizens) {
-              this.clearCitizenRoute(c);
-            }
+            this.invalidateAllCitizenRoutes();
             this.syncCitizenHomesAndJobs();
           }
           continue;
@@ -11361,11 +11783,11 @@ export class GameEngine {
       nation.lastAiHour = this.totalGameHours;
       if (nation.defendingActive) continue;
 
-      // 仕様書13：町づくり計画の道路を少しずつ敷設（木が余っている時）
+      // 町づくり計画の道路・建物接続道路を敷設（岩山・雪上は除外）
       if (nation.townPlan && nation.resources.wood >= 24 && this.map) {
         const unbuiltRoad = nation.townPlan.roads.find((r) => {
           const t = this.map!.tiles[getTileIndex(r.tx, r.tz, this.map!.size)];
-          return t.road === 'none' && t.buildingId === null && t.biome !== 'snow';
+          return t.road === 'none' && t.buildingId === null && !this.isMountainOrSnowTile(t);
         });
         if (unbuiltRoad) {
           const t = this.map.tiles[getTileIndex(unbuiltRoad.tx, unbuiltRoad.tz, this.map.size)];
@@ -11378,9 +11800,13 @@ export class GameEngine {
             t.road = isBridge ? 'bridge' : 'road';
             t.roadNationId = nation.id;
             this.terrainVisuals?.rebuildRoads();
+            this.recomputeTileDevelopment();
+            this.invalidateAllCitizenRoutes();
           }
         }
       }
+      // 未接続の建物（伐採所・農場・倉庫・置き場など）を道・橋で宮廷へ接続
+      this.tryAiConnectBuildingsByRoad(nation);
 
       const myBlds = this.buildings.filter((b) => b.nationId === nation.id);
       const countOf = (t: BuildingType) => myBlds.filter((b) => b.type === t).length;
@@ -11406,14 +11832,28 @@ export class GameEngine {
         totalFoodAvail >= cons1d * 2.2 &&
         (prod1d >= cons1d * 1.1 || (this.totalGameHours < 30 && nation.resources.food >= 40));
 
-      // 職業切替ヘルパー（最後の荷運びは外さない）
-      const findWorkerForAssign = (): CitizenActor | undefined => {
-        const idle = this.citizens.find((c) => c.nationId === nation.id && c.job === 'unemployed');
+      // 職業切替ヘルパー（24時間クールダウン＆最後の荷運びは保護）
+      const jobCooldown = GAME_CONFIG.ai.jobSwitchCooldownHours;
+      const canSwitchJob = (c: CitizenActor): boolean =>
+        this.totalGameHours - (c.lastJobChangeHour ?? -999) >= jobCooldown;
+      const assignJobWithCooldown = (c: CitizenActor, job: AssignableJob): void => {
+        this.applyJobProfile(c, job);
+        c.lastJobChangeHour = this.totalGameHours;
+        this.syncCitizenHomesAndJobs();
+      };
+      const findWorkerForAssign = (allowCooldownOverride = false): CitizenActor | undefined => {
+        const idle = this.citizens.find(
+          (c) => c.nationId === nation.id && c.job === 'unemployed' && (allowCooldownOverride || canSwitchJob(c))
+        );
         if (idle) return idle;
-        const rec = this.citizens.find((c) => c.nationId === nation.id && c.job === 'recruit');
+        const rec = this.citizens.find(
+          (c) => c.nationId === nation.id && c.job === 'recruit' && (allowCooldownOverride || canSwitchJob(c))
+        );
         if (rec) return rec;
         if (myCarriers > 1) {
-          return this.citizens.find((c) => c.nationId === nation.id && c.job === 'carrier');
+          return this.citizens.find(
+            (c) => c.nationId === nation.id && c.job === 'carrier' && (allowCooldownOverride || canSwitchJob(c))
+          );
         }
         return undefined;
       };
@@ -11426,24 +11866,45 @@ export class GameEngine {
           if (ok) {
             nation.resources!.wood = prevWood;
             nation.freeLumberUsed = true;
+            this.tryAiConnectBuildingsByRoad(nation);
             this.pushEnemyActionLog(nation, '内政', '最初の無料枠で伐採所を計画配置で建設。');
           }
           return ok;
         }
         const ok = this.tryAiBuildStructure(nation, 'lumber');
-        if (ok) this.pushEnemyActionLog(nation, '内政', '木が不足しているため伐採所を計画配置で建設。');
+        if (ok) {
+          this.tryAiConnectBuildingsByRoad(nation);
+          this.pushEnemyActionLog(nation, '内政', '木が不足しているため伐採所を計画配置で建設。');
+        }
         return ok;
       };
 
-      // (0) 基本インフラ：伐採所（無料）→ 木こり → 荷運び
+      // (0) 基本インフラ：伐採所（無料）→ 初回資材置き場（無料）→ 木こり → 荷運び
       if (countOf('lumber') === 0) {
         if (buildWithFreeLumber()) continue;
       }
+      if (!nation.freeWoodYardUsed && countOf('wood_yard') === 0) {
+        const ok = this.tryAiBuildStructure(nation, 'wood_yard');
+        if (ok) {
+          nation.freeWoodYardUsed = true;
+          this.tryAiConnectBuildingsByRoad(nation);
+          this.pushEnemyActionLog(nation, '内政', '最初の無料枠で木材置き場を建設。');
+          continue;
+        }
+      }
+      if (!nation.freeStoneYardUsed && countOf('stone_yard') === 0) {
+        const ok = this.tryAiBuildStructure(nation, 'stone_yard');
+        if (ok) {
+          nation.freeStoneYardUsed = true;
+          this.tryAiConnectBuildingsByRoad(nation);
+          this.pushEnemyActionLog(nation, '内政', '最初の無料枠で石材置き場を建設。');
+          continue;
+        }
+      }
       if (countOf('lumber') > 0 && myLumbers === 0) {
-        const w = findWorkerForAssign();
+        const w = findWorkerForAssign(true);
         if (w) {
-          this.applyJobProfile(w, 'lumberjack');
-          this.syncCitizenHomesAndJobs();
+          assignJobWithCooldown(w, 'lumberjack');
           this.pushEnemyActionLog(nation, '内政', '伐採所を動かすため木こりを割り当て。');
           continue;
         }
@@ -11453,8 +11914,7 @@ export class GameEngine {
           this.citizens.find((c) => c.nationId === nation.id && c.job === 'unemployed') ??
           this.citizens.find((c) => c.nationId === nation.id && c.job === 'recruit');
         if (w) {
-          this.applyJobProfile(w, 'carrier');
-          this.syncCitizenHomesAndJobs();
+          assignJobWithCooldown(w, 'carrier');
           this.pushEnemyActionLog(nation, '内政', '資源を運ぶため荷運びを割り当て。');
           continue;
         }
@@ -11551,19 +12011,70 @@ export class GameEngine {
       const farmsUnderConstruction = farms.filter((b) => !b.completed).length;
       const fisheries = myBlds.filter((b) => b.type === 'fishery');
       const completedFisheries = fisheries.filter((b) => b.completed);
+      // ver.0.26：食糧生産所の詰まり監視（80%以上が6時間継続→12時間ごとに再診断）
+      const fullRatio = GAME_CONFIG.ai.foodBottleneckFullThresholdRatio;
       const farmOrFishNearFull = myBlds.some(
-        (b) => (b.type === 'farm' || b.type === 'fishery') && b.completed && b.storedAmount >= GAME_CONFIG.economy.buildingStorageCap * 0.8
+        (b) =>
+          (b.type === 'farm' || b.type === 'fishery') &&
+          b.completed &&
+          b.storedAmount >= GAME_CONFIG.economy.buildingStorageCap * fullRatio
       );
       if (farmOrFishNearFull) {
-        const w =
-          this.citizens.find((c) => c.nationId === nation.id && c.job === 'unemployed') ??
-          this.citizens.find((c) => c.nationId === nation.id && c.job === 'recruit');
-        if (w) {
-          this.applyJobProfile(w, 'carrier');
-          this.syncCitizenHomesAndJobs();
-          this.pushEnemyActionLog(nation, '内政', '食糧生産所の貯蔵が80%以上のため荷運びを増員。');
-          continue;
+        if (nation.foodFullSinceHour == null) {
+          nation.foodFullSinceHour = this.totalGameHours;
         }
+        const fullDur = this.totalGameHours - nation.foodFullSinceHour;
+        const sinceLastCheck = this.totalGameHours - (nation.foodBottleneckLastCheckHour ?? -999);
+        if (
+          fullDur >= GAME_CONFIG.ai.foodBottleneckDurationHours &&
+          sinceLastCheck >= GAME_CONFIG.ai.foodBottleneckRecheckHours
+        ) {
+          nation.foodBottleneckLastCheckHour = this.totalGameHours;
+          const foodStorageRatio = caps.food > 0 ? nation.resources.food / caps.food : 0;
+          if (foodStorageRatio >= fullRatio) {
+            const reserveTarget =
+              pop *
+              GAME_CONFIG.ai.foodConsumptionPerPopPerDayEstimate *
+              GAME_CONFIG.ai.foodStorageReserveDaysTarget;
+            if (caps.food < reserveTarget) {
+              if (this.tryAiBuildStructure(nation, 'warehouse')) {
+                this.pushEnemyActionLog(nation, '内政', '食糧保管上限が不足しているため倉庫を増設。');
+                continue;
+              }
+            } else if (
+              pop + nation.immigrantQueue.length < hCap &&
+              nation.resources.food >= GAME_CONFIG.economy.immigrantFoodCost
+            ) {
+              this.deductFromNationStorage(nation.id, 'food', GAME_CONFIG.economy.immigrantFoodCost);
+              nation.immigrantQueue.push({
+                id: `aiim_${this.trainingSeq++}`,
+                remainingHours: GAME_CONFIG.economy.immigrantHours,
+                totalHours: GAME_CONFIG.economy.immigrantHours,
+              });
+              this.pushEnemyActionLog(nation, '内政', '余剰食糧を消費して移住者を招待。');
+              continue;
+            } else if (this.tryAiTrainOrRecruit(nation, recruits, soldiers, maxSol)) {
+              this.pushEnemyActionLog(nation, '内政', '余剰食糧を消費して兵士を訓練。');
+              continue;
+            }
+          } else {
+            const boostCutoff = this.totalGameHours - GAME_CONFIG.ai.foodBottleneckRecheckHours;
+            nation.foodCarrierBoostHours = (nation.foodCarrierBoostHours ?? []).filter((h) => h >= boostCutoff);
+            if (nation.foodCarrierBoostHours.length < GAME_CONFIG.ai.foodBottleneckMaxCarriersPer12h) {
+              const w =
+                this.citizens.find((c) => c.nationId === nation.id && c.job === 'unemployed' && canSwitchJob(c)) ??
+                this.citizens.find((c) => c.nationId === nation.id && c.job === 'recruit' && canSwitchJob(c));
+              if (w) {
+                assignJobWithCooldown(w, 'carrier');
+                nation.foodCarrierBoostHours.push(this.totalGameHours);
+                this.pushEnemyActionLog(nation, '内政', '食糧生産所の詰まり解消のため荷運びを1名増員。');
+                continue;
+              }
+            }
+          }
+        }
+      } else {
+        nation.foodFullSinceHour = null;
       }
 
       const markets = myBlds.filter((b) => b.type === 'market');
@@ -11758,7 +12269,7 @@ export class GameEngine {
                   tile.biome !== 'water' &&
                   !tile.isRiver &&
                   tile.biome !== 'swamp' &&
-                  tile.biome !== 'snow'
+                  !this.isMountainOrSnowTile(tile)
                 ) {
                   this.deductFromNationStorage(nation.id, 'stone', costS);
                   const wid = `ai_${nation.id}_${nextW.kind}_${this.buildingSeq++}`;
@@ -11790,6 +12301,8 @@ export class GameEngine {
                     activeTreeProgressHours: 0,
                     regrowthTimerHours: 0,
                     wallMask,
+                    suppliedResources: { wood: 0, stone: 0 },
+                    supplyExempt: true,
                   };
                   const scaffold = buildScaffolding(1, this.sharedMats);
                   scaffold.position.set(nextW.tx + 0.5 - halfMap, inst.baseHeight, nextW.tz + 0.5 - halfMap);
@@ -11800,7 +12313,13 @@ export class GameEngine {
                   this.buildingByIdMap.set(wid, inst);
                   nextW.built = true;
                   continue;
-                } else if (tile.buildingId !== null || tile.biome === 'water' || tile.isRiver || tile.biome === 'swamp') {
+                } else if (
+                  tile.buildingId !== null ||
+                  tile.biome === 'water' ||
+                  tile.isRiver ||
+                  tile.biome === 'swamp' ||
+                  this.isMountainOrSnowTile(tile)
+                ) {
                   nextW.built = true;
                 }
               }
@@ -11818,48 +12337,35 @@ export class GameEngine {
           }
         }
 
-        // 木柵・辻番所・篝火での外周防備強化
-        if (countOf('guard_post') < 2 && nation.resources.wood >= 50) {
-          if (this.tryAiBuildStructure(nation, 'guard_post')) {
-            this.pushEnemyActionLog(nation, '内政', '治安と防衛のため辻番所を建設。');
-            continue;
-          }
-        }
-        if (countOf('palisade') < 4 && nation.resources.wood >= 40) {
-          if (this.tryAiBuildStructure(nation, 'palisade')) {
-            this.pushEnemyActionLog(nation, '内政', '簡易防衛線として木柵を設置。');
-            continue;
-          }
-        }
       }
 
-      // === (6) 街のにぎわい・生活・商業施設の整備（無理のない余力で順次設置） ===
-      if (coreBuilt && nation.resources.wood >= 75) {
-        const livelyCandidates: Array<{ type: BuildingType; targetCount: number; label: string }> = [
-          { type: 'well', targetCount: 2, label: '井戸' },
-          { type: 'merchant_house', targetCount: 2, label: '商家' },
-          { type: 'teahouse', targetCount: 2, label: '茶屋' },
-          { type: 'bonfire', targetCount: 2, label: '篝火' },
-          { type: 'inn', targetCount: 1, label: '旅籠' },
-          { type: 'plaza', targetCount: 1, label: '広場' },
-          { type: 'shrine', targetCount: 1, label: '神社' },
-        ];
-        let builtLively = false;
-        for (const cand of livelyCandidates) {
-          if (countOf(cand.type) >= cand.targetCount) continue;
-          const bCfg = GAME_CONFIG.buildings[cand.type];
+      // === 余剰建物の安全整理（宮廷・最後の伐採所・最後の市場を保護＆24h間隔） ===
+      if (coreBuilt) {
+        const spotCooldown = GAME_CONFIG.ai.demolishSpotCooldownHours;
+        nation.demolishedSpots = (nation.demolishedSpots ?? []).filter((s) => s.untilHour > this.totalGameHours);
+        if (countOf('quarry') > 1) {
+          const emptyQuarry = completedOf('quarry').find(
+            (q) =>
+              q.storedAmount <= 0 &&
+              this.terrainVisuals &&
+              this.terrainVisuals.countRocksInRadius(q.originX, q.originZ, q.size, GAME_CONFIG.economy.quarryRadius) === 0
+          );
           if (
-            nation.resources.wood >= (bCfg.cost.wood ?? 0) + 35 &&
-            nation.resources.stone >= (bCfg.cost.stone ?? 0)
+            emptyQuarry &&
+            !nation.demolishedSpots.some(
+              (s) => Math.abs(s.tx - emptyQuarry.originX) <= 2 && Math.abs(s.tz - emptyQuarry.originZ) <= 2
+            )
           ) {
-            if (this.tryAiBuildStructure(nation, cand.type)) {
-              this.pushEnemyActionLog(nation, '内政', `城下を賑わせるため${cand.label}を建設。`);
-              builtLively = true;
-              break;
-            }
+            nation.demolishedSpots.push({
+              tx: emptyQuarry.originX,
+              tz: emptyQuarry.originZ,
+              untilHour: this.totalGameHours + spotCooldown,
+            });
+            this.destroyBuilding(emptyQuarry, nation.id);
+            this.pushEnemyActionLog(nation, '内政', '周囲に岩がない余剰石切場を整理。');
+            continue;
           }
         }
-        if (builtLively) continue;
       }
 
       // 計画スロットに空きがない場合は役所で拡張
@@ -12017,6 +12523,7 @@ export class GameEngine {
   }
 
   private updateGateDoors(dtSim: number): void {
+    let anyChanged = false;
     for (const b of this.buildings) {
       if (!b.completed || (b.type !== 'gate_small' && b.type !== 'gate_large')) continue;
       const atWar = this.isOwnerAtWar(b.nationId);
@@ -12031,9 +12538,15 @@ export class GameEngine {
           }
         }
       }
-      b.gateOpen = open;
+      if (b.gateOpen !== open) {
+        b.gateOpen = open;
+        anyChanged = true;
+      }
       const mesh = this.buildingMeshes.get(b.id);
       if (mesh) updateGateDoorVisual(mesh, open, dtSim);
+    }
+    if (anyChanged) {
+      this.invalidateAllCitizenRoutes();
     }
   }
 
@@ -12133,10 +12646,18 @@ export class GameEngine {
     const dayIndex = Math.floor(this.totalGameHours / 24);
     if (dayIndex > this.lastCompletedDayIndex) {
       const completedDays = dayIndex - this.lastCompletedDayIndex;
-      const dGold = Math.round(this.resources.gold - this.dayStartResources.gold);
-      const dFood = Math.round(this.resources.food - this.dayStartResources.food);
-      const dWood = Math.round(this.resources.wood - this.dayStartResources.wood);
-      const dStone = Math.round(this.resources.stone - this.dayStartResources.stone);
+      const dGold = Math.round(
+        this.resources.gold - this.dayStartResources.gold + this.dayConstructionSpent.gold
+      );
+      const dFood = Math.round(
+        this.resources.food - this.dayStartResources.food + this.dayConstructionSpent.food
+      );
+      const dWood = Math.round(
+        this.resources.wood - this.dayStartResources.wood + this.dayConstructionSpent.wood
+      );
+      const dStone = Math.round(
+        this.resources.stone - this.dayStartResources.stone + this.dayConstructionSpent.stone
+      );
       const tCfg = GAME_CONFIG.time;
       for (let d = 0; d < completedDays; d++) {
         const doneDayIdx = this.lastCompletedDayIndex + d;
@@ -12160,6 +12681,7 @@ export class GameEngine {
         wood: this.resources.wood,
         stone: this.resources.stone,
       };
+      this.dayConstructionSpent = { gold: 0, food: 0, wood: 0, stone: 0 };
       this.lastCompletedDayIndex = dayIndex;
       // 指示書17：1日ごとに水源性／山性の岩を上限まで新規生成（建物出入口・農場を避ける）
       if (this.terrainVisuals && this.map) {
@@ -12241,11 +12763,8 @@ export class GameEngine {
     }
     this.stepActiveBattle(dtHours);
     this.stepBallistas(dtSim, dtHours);
-    this.needsAccumHours += dtHours;
-    if (this.needsAccumHours >= 0.25) {
-      this.needsAccumHours = 0;
-      this.updateCitizenLivingNeeds();
-    }
+    this.stepStorageYards();
+    this.stepHousingDemandAndAutoBuild(dtHours);
     this.updateVisionAndSpotting(dtSim, dtHours);
     this.updateGateDoors(dtSim);
     this.terrainVisuals?.regrowExpiredDecor(this.totalGameHours);
@@ -12272,6 +12791,7 @@ export class GameEngine {
     for (const b of this.buildings) {
       if (b.nationId !== 0) continue;
       if (!b.completed) {
+        if (!this.isBuildingSupplyComplete(b)) continue;
         b.progressHours += dtHours;
         if (b.progressHours >= b.totalBuildHours) {
           b.completed = true;
@@ -12321,14 +12841,10 @@ export class GameEngine {
             );
             this.syncFisheryBoatMeshes(b);
           }
-          if ((GAME_CONFIG.buildings[b.type].livingNeedScore ?? 0) > 0) {
-            this.updateCitizenLivingNeeds();
-          }
+          this.recomputeTileDevelopment();
           this.rescueTrappedCitizens();
           this.validateBuildingPointsReachable(b, '完成時');
-          for (const c of this.citizens) {
-            this.clearCitizenRoute(c);
-          }
+          this.invalidateAllCitizenRoutes();
           this.syncCitizenHomesAndJobs();
           gameAudio.play('build_complete', 'GameEngine.stepSimulation(建物完成)');
           this.showToast(`${GAME_CONFIG.buildings[b.type].name}が完成しました。`, 'success');
@@ -13240,6 +13756,11 @@ export class GameEngine {
               c.isSleepingOutside = true;
               c.rig.root.visible = true;
               c.destination = mv.reachable ? '宮廷の門外（休息）' : '移動不可（野宿）';
+              if (mv.reachable) {
+                c.routeGoalValid = false;
+                c.routeStallHours = 0;
+                c.activeMoveSimClock = -999;
+              }
               c.rig.root.position.y = this.getGroundHeightAtWorld(
                 c.rig.root.position.x,
                 c.rig.root.position.z,
@@ -13296,8 +13817,7 @@ export class GameEngine {
         const hCfg = GAME_CONFIG.economy.hunger;
         const drainRate =
           hCfg.drainMinPctPerHour + Math.random() * (hCfg.drainMaxPctPerHour - hCfg.drainMinPctPerHour);
-        const needRelief = Math.min(0.28, (c.needScore ?? 0) * 0.0028);
-        c.fullness = Math.max(0, c.fullness - drainRate * (1 - needRelief) * dtHours);
+        c.fullness = Math.max(0, c.fullness - drainRate * dtHours);
         if (c.fullness <= hCfg.eatTriggerPct && c.carriedFood > 0) {
           while (c.fullness < hCfg.eatTargetPct && c.carriedFood > 0) {
             c.carriedFood -= 1;
@@ -13326,8 +13846,7 @@ export class GameEngine {
             if (qty >= bundle) {
               mBld.storedAmount -= qty;
               c.carriedFood += qty;
-              const commerceMult = this.getMarketCommerceBonusMult(mBld);
-              const goldEarned = Math.max(1, Math.round((qty / bundle) * hCfg.foodBundlePriceGold * commerceMult));
+              const goldEarned = Math.max(1, Math.round((qty / bundle) * hCfg.foodBundlePriceGold));
               this.depositToNationStorage(mBld.nationId, 'gold', goldEarned);
               const ownerNat = this.nations.find((n) => n.id === mBld.nationId);
               if (ownerNat) {
@@ -13399,29 +13918,19 @@ export class GameEngine {
             const bp = buyerLocalPts[Math.min(c.buyStallIndex, buyerLocalPts.length - 1)];
             const bw = buildingLocalToWorld(market, bp.mx, bp.mz, this.map.size);
             const buyerAllow = new Set([market.id]);
-            const buyerQueues = getBuildingQueueCandidatesWorld(market, 'buyer', this.map.size, c.buyStallIndex);
-            const q = this.tryAcquirePointOrQueue(
-              `stall_buy_${market.id}_${c.buyStallIndex}`,
-              c.id,
-              bw.wx,
-              bw.wz,
-              0,
-              1,
-              buyerQueues,
-              buyerAllow
-            );
             const mv = this.moveActorAlongRoute(
               c,
-              q.targetWx,
-              q.targetWz,
+              bw.wx,
+              bw.wz,
               GAME_CONFIG.citizens.walkSpeed,
               dtSim,
               dtHours,
               buyerAllow,
               false
             );
+            const q = { granted: true, targetWx: bw.wx, targetWz: bw.wz };
             c.status = '自由時間';
-            c.destination = q.granted ? '市場でパン購入' : '市場の列で待機';
+            c.destination = '市場でパン購入';
             if (!mv.reachable) {
               c.buyMarketId = null;
               c.buyStallIndex = -1;
@@ -13435,8 +13944,7 @@ export class GameEngine {
               if (qty >= bundle) {
                 market.storedAmount -= qty;
                 c.carriedFood += qty;
-                const commerceMult = this.getMarketCommerceBonusMult(market);
-                const goldEarned = Math.max(1, Math.round((qty / bundle) * hCfg.foodBundlePriceGold * commerceMult));
+                const goldEarned = Math.max(1, Math.round((qty / bundle) * hCfg.foodBundlePriceGold));
                 this.depositToNationStorage(market.nationId, 'gold', goldEarned);
                 const ownerNat = this.nations.find((n) => n.id === market.nationId);
                 if (ownerNat) {
@@ -13478,23 +13986,13 @@ export class GameEngine {
         const sp = staffPts[si];
         const sw = buildingLocalToWorld(workBld, sp.mx, sp.mz, this.map.size);
         const staffAllow = new Set([workBld.id]);
-        const staffQueues = getBuildingQueueCandidatesWorld(workBld, 'staff', this.map.size, si);
-        const q = this.tryAcquirePointOrQueue(
-          `staff_${workBld.id}_${si}`,
-          c.id,
-          sw.wx,
-          sw.wz,
-          0,
-          -1,
-          staffQueues,
-          staffAllow
-        );
+        const q = { granted: true, targetWx: sw.wx, targetWz: sw.wz };
         c.status = '勤務中';
         c.destination = workBld.storedAmount <= 0 ? '市場（品薄待機）' : `市場屋台${si + 1}（販売中）`;
         const mv = this.moveActorAlongRoute(
           c,
-          q.targetWx,
-          q.targetWz,
+          sw.wx,
+          sw.wz,
           GAME_CONFIG.citizens.walkSpeed,
           dtSim,
           dtHours,
@@ -13552,6 +14050,7 @@ export class GameEngine {
                   src.storedAmount -= take;
                   c.carryingResource = res;
                   c.carryingAmount = take;
+                  c.carryFromProducer = true;
                   c.rig.setCarrying(true);
                   c.carrierPhase = 'to_dest';
                 } else {
@@ -13569,7 +14068,7 @@ export class GameEngine {
             }
           }
 
-          // B. 宮廷・倉庫で荷下ろし中（1個1分・時間外も保持して継続）
+          // B. 宮廷・倉庫・市場・資材置き場で荷下ろし中（1個1分・時間外も保持して継続）
           if (c.carrierPhase === 'unloading') {
             const dest = c.carryDestId ? buildingById.get(c.carryDestId) ?? null : null;
             if (!dest || dest.nationId !== c.nationId || !c.carryingResource || c.carryingAmount <= 0) {
@@ -13593,6 +14092,15 @@ export class GameEngine {
                   deposit = Math.min(space, c.carryingAmount);
                   dest.storedResource = 'food';
                   dest.storedAmount += deposit;
+                } else if (
+                  (dest.type === 'wood_yard' && res === 'wood') ||
+                  (dest.type === 'stone_yard' && res === 'stone')
+                ) {
+                  const yCap = GAME_CONFIG.buildings[dest.type].localStorageCap ?? 300;
+                  const space = Math.max(0, yCap - dest.storedAmount);
+                  deposit = Math.min(space, c.carryingAmount);
+                  dest.storedResource = res;
+                  dest.storedAmount += deposit;
                 } else {
                   deposit = this.depositToStorageBuilding(dest, res, c.carryingAmount);
                 }
@@ -13602,6 +14110,7 @@ export class GameEngine {
                 c.carryingAmount = 0;
                 c.carryingResource = null;
                 c.carryDestId = null;
+                c.carryFromProducer = false;
                 c.carrierPhase = 'idle';
                 c.carrierWorkTimerHours = 0;
                 c.carrierWorkTotalHours = 0;
@@ -13614,34 +14123,67 @@ export class GameEngine {
             }
           }
 
-          // C. 荷物を持って自国の最寄り空き宮廷・倉庫（または品薄の市場）へ移動中
+          const isCarrierOnRoadNet = (): boolean => {
+            if (!this.map) return false;
+            const size = this.map.size;
+            const halfMap = size / 2;
+            const tx = Math.floor(c.rig.root.position.x + halfMap);
+            const tz = Math.floor(c.rig.root.position.z + halfMap);
+            if (!inBounds(tx, tz, size)) return false;
+            const t = this.map.tiles[getTileIndex(tx, tz, size)];
+            if (t.road === 'road' || t.road === 'bridge') return true;
+            if (t.buildingId) {
+              const b = this.buildingByIdMap.get(t.buildingId);
+              if (
+                b &&
+                (b.type === 'gate_small' ||
+                  b.type === 'gate_large' ||
+                  b.type === 'capital' ||
+                  b.type === 'warehouse' ||
+                  b.type === 'market' ||
+                  b.type === 'wood_yard' ||
+                  b.type === 'stone_yard' ||
+                  b.type === 'farm' ||
+                  b.type === 'lumber' ||
+                  b.type === 'quarry' ||
+                  b.type === 'fishery')
+              ) {
+                return true;
+              }
+            }
+            return false;
+          };
+
+          // C. 荷物を持って道路接続先へ搬入（生産所→宮廷/倉庫、保管庫→市場/資材置き場）
           if (c.carryingAmount > 0 && c.carryingResource) {
             c.carrierPhase = 'to_dest';
             const res = c.carryingResource;
+            const fromProd = Boolean(c.carryFromProducer);
             const prevDestId = c.carryDestId;
             let dest = c.carryDestId ? buildingById.get(c.carryDestId) ?? null : null;
             const isValidDest = (b: BuildingInstance | null): b is BuildingInstance => {
               if (!b || b.nationId !== c.nationId || !b.completed) return false;
+              if (fromProd) {
+                return (b.type === 'capital' || b.type === 'warehouse') && this.getStorageBuildingFree(b, res) > 0;
+              }
               if (b.type === 'market') {
                 return res === 'food' && b.storedAmount < GAME_CONFIG.economy.marketStorageCap;
               }
-              if (b.type === 'capital' || b.type === 'warehouse') {
-                return this.getStorageBuildingFree(b, res) > 0;
+              if (b.type === 'wood_yard') {
+                const yCap = GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300;
+                return res === 'wood' && b.storedAmount < yCap;
+              }
+              if (b.type === 'stone_yard') {
+                const yCap = GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300;
+                return res === 'stone' && b.storedAmount < yCap;
               }
               return false;
             };
             if (!isValidDest(dest)) {
               dest = null;
               let bestDist = Infinity;
-              // 食糧を運んでいて市場の在庫が60未満なら市場への搬入を優先
-              const preferMarket =
-                res === 'food' &&
-                this.buildings.some(
-                  (mb) => mb.nationId === c.nationId && mb.completed && mb.type === 'market' && mb.storedAmount < 60
-                );
               for (const b of this.buildings) {
                 if (!isValidDest(b)) continue;
-                if (preferMarket && b.type !== 'market') continue;
                 const cpLocal = getBuildingCargoPointsLocal(b)[0];
                 const dd =
                   cpLocal && this.map
@@ -13666,35 +14208,24 @@ export class GameEngine {
                   ? buildingLocalToWorld(dest, cpLocal.mx, cpLocal.mz, this.map.size)
                   : this.getBuildingDoorWorld(dest);
               const destAllow = new Set([dest.id]);
-              const destQueues = this.map ? getBuildingQueueCandidatesWorld(dest, 'cargo', this.map.size) : undefined;
-              const q = this.tryAcquirePointOrQueue(
-                `cargo_${dest.id}`,
-                c.id,
-                dc.wx,
-                dc.wz,
-                0,
-                1,
-                destQueues,
-                destAllow
-              );
+              const q = { granted: true, targetWx: dc.wx, targetWz: dc.wz };
               const mv = this.moveActorAlongRoute(
                 c,
-                q.targetWx,
-                q.targetWz,
+                dc.wx,
+                dc.wz,
                 carrySpeed,
                 dtSim,
                 dtHours,
                 destAllow,
+                true,
                 true
               );
               if (!mv.reachable) {
-                c.destination = `移動不可：${c.routeUnreachableReason ?? '到達不能'}`;
+                c.destination = `道路未接続：${c.routeUnreachableReason ?? '道が必要'}`;
                 c.carryDestId = null;
                 this.releaseActorPoints(c.id);
               } else {
-                c.destination = q.granted
-                  ? `${GAME_CONFIG.buildings[dest.type].shortName}へ搬入`
-                  : `${GAME_CONFIG.buildings[dest.type].shortName}荷下待ち`;
+                c.destination = `${GAME_CONFIG.buildings[dest.type].shortName}へ搬入`;
                 if (q.granted && mv.distToGoal < 0.72) {
                   c.carrierPhase = 'unloading';
                   c.carrierWorkTimerHours = 0;
@@ -13708,25 +14239,94 @@ export class GameEngine {
               continue;
             }
           } else {
-            // D. 自国の作業場から均等配分で集荷先を探す・向かう（市場補充が必要な場合は宮廷・倉庫からも集荷）
+            // D. 道路接続された集荷先と搬入先のペアを厳密選定
+            //    ①生産所(farm/lumber/quarry/fishery) → 宮廷/倉庫
+            //    ②宮廷/倉庫 → 市場(food)・木材置き場(wood)・石材置き場(stone)
             const prevSrcId = c.carrySourceId;
             let src = c.carrySourceId ? buildingById.get(c.carrySourceId) ?? null : null;
-            const needMarketFood = this.buildings.some(
-              (mb) => mb.nationId === c.nationId && mb.completed && mb.type === 'market' && mb.storedAmount < 60
+            const myCompleted = this.buildings.filter((b) => b.nationId === c.nationId && b.completed);
+            const storageBlds = myCompleted.filter((b) => b.type === 'capital' || b.type === 'warehouse');
+            const needMarketBlds = myCompleted.filter(
+              (b) => b.type === 'market' && b.storedAmount < GAME_CONFIG.economy.marketStorageCap
             );
-            const isValidSrc = (b: BuildingInstance | null): b is BuildingInstance => {
-              if (!b || b.nationId !== c.nationId || !b.completed) return false;
-              if (b.storedResource && b.storedAmount > 0 && b.type !== 'market') {
-                return ownerCaps[b.storedResource] - ownerRes[b.storedResource] > 0 || (needMarketFood && b.storedResource === 'food');
+            const needWoodYardBlds = myCompleted.filter(
+              (b) => b.type === 'wood_yard' && b.storedAmount < (GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300)
+            );
+            const needStoneYardBlds = myCompleted.filter(
+              (b) => b.type === 'stone_yard' && b.storedAmount < (GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300)
+            );
+
+            const pickRoadConnectedDestForStorage = (
+              sBld: BuildingInstance,
+              res: ResourceKey
+            ): BuildingInstance | null => {
+              const list =
+                res === 'food'
+                  ? needMarketBlds
+                  : res === 'wood'
+                    ? needWoodYardBlds
+                    : res === 'stone'
+                      ? needStoneYardBlds
+                      : [];
+              for (const d of list) {
+                if (this.areBuildingsConnectedByRoad(sBld, d)) return d;
               }
-              if (needMarketFood && (b.type === 'capital' || b.type === 'warehouse')) {
-                return this.ensureStorageBuildingInit(b).food >= 1;
-              }
-              return false;
+              return null;
             };
-            if (!isValidSrc(src)) {
+            const pickStorageDestForProducer = (pBld: BuildingInstance, res: ResourceKey): BuildingInstance | null => {
+              for (const d of storageBlds) {
+                if (this.getStorageBuildingFree(d, res) > 0 && this.areBuildingsConnectedByRoad(pBld, d)) {
+                  return d;
+                }
+              }
+              return null;
+            };
+
+            const resolveSrcWork = (
+              b: BuildingInstance | null
+            ): { res: ResourceKey; fromProd: boolean; dest: BuildingInstance; avail: number; space: number } | null => {
+              if (!b || b.nationId !== c.nationId || !b.completed) return null;
+              if (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry' || b.type === 'fishery') {
+                if (!b.storedResource || b.storedAmount < 1) return null;
+                const d = pickStorageDestForProducer(b, b.storedResource);
+                if (!d) return null;
+                const space = Math.max(0, ownerCaps[b.storedResource] - ownerRes[b.storedResource]);
+                if (space <= 0) return null;
+                return { res: b.storedResource, fromProd: true, dest: d, avail: Math.floor(b.storedAmount), space };
+              }
+              if (b.type === 'capital' || b.type === 'warehouse') {
+                const st = this.ensureStorageBuildingInit(b);
+                const candidates: Array<{ res: ResourceKey; avail: number; cap: number; cur: number }> = [
+                  { res: 'food', avail: Math.floor(st.food), cap: GAME_CONFIG.economy.marketStorageCap, cur: 0 },
+                  {
+                    res: 'wood',
+                    avail: Math.floor(st.wood),
+                    cap: GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300,
+                    cur: 0,
+                  },
+                  {
+                    res: 'stone',
+                    avail: Math.floor(st.stone),
+                    cap: GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300,
+                    cur: 0,
+                  },
+                ];
+                for (const cand of candidates) {
+                  if (cand.avail < 1) continue;
+                  const d = pickRoadConnectedDestForStorage(b, cand.res);
+                  if (!d) continue;
+                  const space = Math.max(0, cand.cap - Math.floor(d.storedAmount));
+                  if (space > 0) {
+                    return { res: cand.res, fromProd: false, dest: d, avail: cand.avail, space };
+                  }
+                }
+              }
+              return null;
+            };
+
+            let srcWork = resolveSrcWork(src);
+            if (!srcWork) {
               src = null;
-              // 他の荷運びがすでに目指している件数を数え、均等に割り振る
               const assignedCounts = new Map<string, number>();
               for (const other of this.citizens) {
                 if (other === c || other.nationId !== c.nationId || other.job !== 'carrier') continue;
@@ -13736,17 +14336,15 @@ export class GameEngine {
               }
               let bestAssigned = Infinity;
               let bestAmount = -1;
-              for (const b of this.buildings) {
-                if (!isValidSrc(b)) continue;
+              for (const b of myCompleted) {
+                const w = resolveSrcWork(b);
+                if (!w) continue;
                 const assigned = assignedCounts.get(b.id) ?? 0;
-                const avail =
-                  b.type === 'capital' || b.type === 'warehouse'
-                    ? this.ensureStorageBuildingInit(b).food
-                    : b.storedAmount;
-                if (assigned < bestAssigned || (assigned === bestAssigned && avail > bestAmount)) {
+                if (assigned < bestAssigned || (assigned === bestAssigned && w.avail > bestAmount)) {
                   bestAssigned = assigned;
-                  bestAmount = avail;
+                  bestAmount = w.avail;
                   src = b;
+                  srcWork = w;
                 }
               }
               c.carrySourceId = src?.id ?? null;
@@ -13754,95 +14352,78 @@ export class GameEngine {
             if (c.carrySourceId !== prevSrcId) {
               this.releaseActorPoints(c.id);
             }
-            if (src) {
-              const srcRes: ResourceKey | null =
-                src.type === 'capital' || src.type === 'warehouse' ? 'food' : src.storedResource;
-              if (srcRes) {
-                c.carrierPhase = 'to_src';
-                c.status = '輸送中';
-                const cpLocal = getBuildingCargoPointsLocal(src)[0];
-                const sc =
-                  cpLocal && this.map
-                    ? buildingLocalToWorld(src, cpLocal.mx, cpLocal.mz, this.map.size)
-                    : this.getBuildingDoorWorld(src);
-                const srcAllow = new Set([src.id]);
-                const srcQueues = this.map ? getBuildingQueueCandidatesWorld(src, 'cargo', this.map.size) : undefined;
-                const q = this.tryAcquirePointOrQueue(
-                  `cargo_${src.id}`,
-                  c.id,
-                  sc.wx,
-                  sc.wz,
-                  0,
-                  1,
-                  srcQueues,
-                  srcAllow
-                );
-                const mv = this.moveActorAlongRoute(
-                  c,
-                  q.targetWx,
-                  q.targetWz,
-                  carrySpeed,
-                  dtSim,
-                  dtHours,
-                  srcAllow,
-                  true
-                );
-                if (!mv.reachable) {
-                  c.destination = `移動不可：${c.routeUnreachableReason ?? '到達不能'}`;
-                  c.carrySourceId = null;
-                  this.releaseActorPoints(c.id);
-                } else {
-                  c.destination = q.granted
-                    ? `${GAME_CONFIG.buildings[src.type].shortName}へ集荷`
-                    : `${GAME_CONFIG.buildings[src.type].shortName}積込待ち`;
-                  if (q.granted && mv.distToGoal < 0.72) {
-                    const avail =
-                      src.type === 'capital' || src.type === 'warehouse'
-                        ? Math.floor(this.ensureStorageBuildingInit(src).food)
-                        : Math.floor(src.storedAmount);
-                    const space =
-                      src.type === 'capital' || src.type === 'warehouse'
-                        ? GAME_CONFIG.economy.marketStorageCap
-                        : Math.max(0, ownerCaps[srcRes] - ownerRes[srcRes]) + (needMarketFood && srcRes === 'food' ? 60 : 0);
-                    const take = Math.min(GAME_CONFIG.economy.carrierMaxLoad, avail, space);
-                    if (take > 0) {
-                      if (src.type === 'capital' || src.type === 'warehouse') {
-                        const taken = Math.floor(this.deductFromNationStorage(c.nationId, 'food', take));
-                        if (taken > 0) {
-                          c.carryingResource = 'food';
-                          c.carryingAmount = taken;
-                          c.rig.setCarrying(true);
-                          c.carrySourceId = null;
-                          c.carrierPhase = 'to_dest';
-                          this.releaseActorPoints(c.id);
-                          this.clearCitizenRoute(c);
-                          this.snapshotDirty = true;
-                        } else {
-                          c.carrySourceId = null;
-                          c.carrierPhase = 'idle';
-                          this.releaseActorPoints(c.id);
+            if (src && srcWork) {
+              const srcRes = srcWork.res;
+              c.carrierPhase = 'to_src';
+              c.status = '輸送中';
+              const cpLocal = getBuildingCargoPointsLocal(src)[0];
+              const sc =
+                cpLocal && this.map
+                  ? buildingLocalToWorld(src, cpLocal.mx, cpLocal.mz, this.map.size)
+                  : this.getBuildingDoorWorld(src);
+              const srcAllow = new Set([src.id]);
+              const q = { granted: true, targetWx: sc.wx, targetWz: sc.wz };
+              const mv = this.moveActorAlongRoute(
+                c,
+                sc.wx,
+                sc.wz,
+                carrySpeed,
+                dtSim,
+                dtHours,
+                srcAllow,
+                true,
+                isCarrierOnRoadNet()
+              );
+              if (!mv.reachable) {
+                c.destination = `道路未接続：${c.routeUnreachableReason ?? '道が必要'}`;
+                c.carrySourceId = null;
+                this.releaseActorPoints(c.id);
+              } else {
+                c.destination = `${GAME_CONFIG.buildings[src.type].shortName}へ集荷`;
+                if (q.granted && mv.distToGoal < 0.72) {
+                  const take = Math.min(GAME_CONFIG.economy.carrierMaxLoad, srcWork.avail, srcWork.space);
+                  if (take > 0) {
+                    if (!srcWork.fromProd && (src.type === 'capital' || src.type === 'warehouse')) {
+                      const taken = Math.floor(this.deductFromSpecificStorageBuilding(src, srcRes, take));
+                      if (taken > 0) {
+                        if (c.nationId === 0 && (srcRes === 'wood' || srcRes === 'stone')) {
+                          this.dayConstructionSpent[srcRes] += taken;
                         }
-                      } else {
-                        c.carrierPhase = 'loading';
-                        c.carrierPendingAmount = take;
-                        c.carrierWorkTimerHours = 0;
-                        c.carrierWorkTotalHours = Math.max(unitHours, take * unitHours);
-                        c.destination = `積込中（${GAME_CONFIG.buildings[src.type].shortName}）`;
+                        c.carryingResource = srcRes;
+                        c.carryingAmount = taken;
+                        c.carryFromProducer = false;
+                        c.carryDestId = srcWork.dest.id;
+                        c.rig.setCarrying(true);
+                        c.carrySourceId = null;
+                        c.carrierPhase = 'to_dest';
+                        this.releaseActorPoints(c.id);
+                        this.clearCitizenRoute(c);
                         this.snapshotDirty = true;
+                      } else {
+                        c.carrySourceId = null;
+                        c.carrierPhase = 'idle';
+                        this.releaseActorPoints(c.id);
                       }
                     } else {
-                      c.carrySourceId = null;
-                      c.carrierPhase = 'idle';
-                      this.releaseActorPoints(c.id);
+                      c.carrierPhase = 'loading';
+                      c.carryFromProducer = true;
+                      c.carryDestId = srcWork.dest.id;
+                      c.carrierPendingAmount = take;
+                      c.carrierWorkTimerHours = 0;
+                      c.carrierWorkTotalHours = Math.max(unitHours, take * unitHours);
+                      c.destination = `積込中（${GAME_CONFIG.buildings[src.type].shortName}）`;
+                      this.snapshotDirty = true;
                     }
+                  } else {
+                    c.carrySourceId = null;
+                    c.carrierPhase = 'idle';
+                    this.releaseActorPoints(c.id);
                   }
                 }
-                c.phase += dtSim * 9.0;
-                c.rig.updateMotion(dtSim, mv.reachable ? 'walk' : 'idle', c.phase);
-                continue;
-              } else {
-                this.releaseActorPoints(c.id);
               }
+              c.phase += dtSim * 9.0;
+              c.rig.updateMotion(dtSim, mv.reachable ? 'walk' : 'idle', c.phase);
+              continue;
             } else {
               c.carrierPhase = 'idle';
               this.releaseActorPoints(c.id);
@@ -13976,6 +14557,7 @@ export class GameEngine {
               c.rig.setCarrying(false);
             }
             c.workTargetId = null;
+            this.clearCitizenRoute(c);
             this.snapshotDirty = true;
           }
           c.phase += dtSim * 9.0;
@@ -14029,6 +14611,20 @@ export class GameEngine {
               c.rig.root.position.z,
               tree.id
             );
+            if (!adj) {
+              let blockedMap = this.unreachableWorkTargets.get(c.id);
+              if (!blockedMap) {
+                blockedMap = new Map<number, number>();
+                this.unreachableWorkTargets.set(c.id, blockedMap);
+              }
+              blockedMap.set(tree.id, this.totalGameHours + 6);
+              c.workTargetId = null;
+              c.workPhase = 'idle';
+              c.destination = '近づける木を検索中';
+              c.phase += dtSim * 2.0;
+              c.rig.updateMotion(dtSim, 'idle', c.phase);
+              continue;
+            }
             c.workTargetX = adj.wx;
             c.workTargetZ = adj.wz;
             c.workPhase = 'to_site';
@@ -14058,6 +14654,20 @@ export class GameEngine {
               c.rig.root.position.z,
               rock.id
             );
+            if (!adj) {
+              let blockedMap = this.unreachableWorkTargets.get(c.id);
+              if (!blockedMap) {
+                blockedMap = new Map<number, number>();
+                this.unreachableWorkTargets.set(c.id, blockedMap);
+              }
+              blockedMap.set(rock.id, this.totalGameHours + 6);
+              c.workTargetId = null;
+              c.workPhase = 'idle';
+              c.destination = '近づける岩を検索中';
+              c.phase += dtSim * 2.0;
+              c.rig.updateMotion(dtSim, 'idle', c.phase);
+              continue;
+            }
             c.workTargetX = adj.wx;
             c.workTargetZ = adj.wz;
             c.workPhase = 'to_site';
@@ -14133,22 +14743,25 @@ export class GameEngine {
           }
           const motion: HumanMotion =
             c.job === 'lumberjack' ? 'chop' : c.job === 'miner' ? 'mine' : 'farm';
+          const farmPer2h =
+            c.job === 'farmer'
+              ? this.isFarmSwamp(workBld)
+                ? GAME_CONFIG.economy.farmSwampFoodPer2HoursPerFarmer
+                : GAME_CONFIG.economy.farmPlainsFoodPer2HoursPerFarmer
+              : 0;
           c.destination =
             c.job === 'lumberjack'
               ? `伐採中（携行${c.workCarryAmount}/${maxCarry}）`
               : c.job === 'miner'
               ? `採石中（携行${c.workCarryAmount}/${maxCarry}）`
-              : '農作業中（2時間6食糧）';
+              : `農作業中（2時間${farmPer2h}食糧）`;
           c.workProgressHours += dtHours * halfPenalty;
           c.phase += dtSim * 3.0;
           c.rig.updateMotion(dtSim, motion, c.phase);
 
           if (c.job === 'farmer') {
             const prodMult = this.numCheat('productionMult', 1, c.nationId);
-            const ratePerHour =
-              (GAME_CONFIG.economy.farmFoodPerTrip / Math.max(0.25, GAME_CONFIG.economy.farmWorkHours)) *
-              prodMult *
-              halfPenalty;
+            const ratePerHour = (farmPer2h / 2) * prodMult * halfPenalty;
             const space = Math.max(0, GAME_CONFIG.economy.buildingStorageCap - workBld.storedAmount);
             if (space <= 0) {
               c.destination = '貯蔵満杯（待機）';
@@ -14265,18 +14878,45 @@ export class GameEngine {
         c.rig.setHeadYaw(c.headYaw);
         c.rig.updateMotion(dtSim, 'idle', c.phase);
         if (c.waitTimer <= 0) {
+          const curY = c.rig.root.position.y;
+          const maxStep = GAME_CONFIG.map.maxStepForLandRoute + 0.05;
           const rx = anchorX + (Math.random() - 0.5) * 4.2;
           const rz = anchorZ + (Math.random() - 0.5) * 3.4;
-          if (this.isOutsideBuildingWalkablePos(rx, rz, c.job === 'carrier', c.nationId)) {
+          const targetH = this.getGroundHeightAtWorld(rx, rz, curY);
+          const anchorH = this.getGroundHeightAtWorld(anchorX, anchorZ, curY);
+          if (
+            this.isOutsideBuildingWalkablePos(rx, rz, c.job === 'carrier', c.nationId) &&
+            Math.abs(targetH - curY) <= maxStep
+          ) {
             c.targetX = rx;
             c.targetZ = rz;
-          } else {
+          } else if (
+            this.isOutsideBuildingWalkablePos(anchorX, anchorZ, c.job === 'carrier', c.nationId) &&
+            Math.abs(anchorH - curY) <= maxStep
+          ) {
             c.targetX = anchorX;
             c.targetZ = anchorZ;
+          } else {
+            c.targetX = c.rig.root.position.x;
+            c.targetZ = c.rig.root.position.z;
           }
           c.headYawTarget = 0;
         }
       } else {
+        if (!this.isOutsideBuildingWalkablePos(c.targetX, c.targetZ, c.job === 'carrier', c.nationId)) {
+          if (this.isOutsideBuildingWalkablePos(anchorX, anchorZ, c.job === 'carrier', c.nationId)) {
+            c.targetX = anchorX;
+            c.targetZ = anchorZ;
+          } else {
+            c.targetX = c.rig.root.position.x;
+            c.targetZ = c.rig.root.position.z;
+            c.waitTimer = 1.5;
+            c.phase += dtSim * 2.2;
+            c.rig.updateMotion(dtSim, 'idle', c.phase);
+            continue;
+          }
+          this.clearCitizenRoute(c);
+        }
         const mv = this.moveActorAlongRoute(
           c,
           c.targetX,
@@ -14288,6 +14928,11 @@ export class GameEngine {
           c.job === 'carrier'
         );
         if (mv.distToGoal < 0.25 || !mv.reachable) {
+          if (!mv.reachable) {
+            c.targetX = c.rig.root.position.x;
+            c.targetZ = c.rig.root.position.z;
+            this.clearCitizenRoute(c);
+          }
           c.waitTimer = 1.4 + Math.random() * 2.2;
           c.headYawTarget = (Math.random() * 2 - 1) * HEAD_MAX_YAW_RAD * 0.85;
         } else {
@@ -14312,7 +14957,7 @@ export class GameEngine {
       }
     }
 
-    this.applyCitizenSeparation(dtSim);
+    // 廃止：人同士は通り抜けられるため押し出し分離を行わない
 
     // 3. 仕様書12：自然な金銭増加・自然な食糧減少を廃止（市場購入でのみ変動）
     const pop = this.getPlayerPopulationCount();
@@ -14590,8 +15235,9 @@ export class GameEngine {
         this.camTargetDesired.z += (mz / len) * panSpeed * dtReal;
       }
 
-      if (this.keys.has('KeyQ')) this.azimuthDesired -= GAME_CONFIG.camera.rotateSpeed * dtReal;
-      if (this.keys.has('KeyE')) this.azimuthDesired += GAME_CONFIG.camera.rotateSpeed * dtReal;
+      const qeSign = this.swapQE ? -1 : 1;
+      if (this.keys.has('KeyQ')) this.azimuthDesired -= GAME_CONFIG.camera.rotateSpeed * dtReal * qeSign;
+      if (this.keys.has('KeyE')) this.azimuthDesired += GAME_CONFIG.camera.rotateSpeed * dtReal * qeSign;
     }
 
     const lim = (this.map?.size ?? 100) / 2 - 4;
@@ -14615,8 +15261,8 @@ export class GameEngine {
     this.camera.lookAt(this.camTarget);
     this.camera.updateMatrixWorld();
 
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    const w = this.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    const h = this.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
     const aspect = w / h;
     this.camera.left = (-this.frustumSize * aspect) / 2;
     this.camera.right = (this.frustumSize * aspect) / 2;
@@ -14628,7 +15274,7 @@ export class GameEngine {
   // === レイキャスト・入力 ===
 
   private raycastTile(clientX: number, clientY: number): { x: number; z: number } | null {
-    if (!this.map || !this.terrainVisuals) return null;
+    if (!this.map || !this.terrainVisuals || !this.renderer) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     _mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -14646,6 +15292,7 @@ export class GameEngine {
   }
 
   private raycastCitizen(clientX: number, clientY: number): { actor: CitizenActor; dist: number } | null {
+    if (!this.renderer) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     _mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -14664,6 +15311,7 @@ export class GameEngine {
   }
 
   private raycastBuilding(clientX: number, clientY: number): { building: BuildingInstance; dist: number } | null {
+    if (!this.renderer) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     _mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -14695,8 +15343,9 @@ export class GameEngine {
   }
 
   private handleResize(): void {
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    if (!this.renderer) return;
+    const w = this.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    const h = this.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
     this.renderer.setSize(w, h);
     this.updateCameraTransform(0.016);
     this.labelsDirty = true;
@@ -15040,15 +15689,42 @@ export class GameEngine {
       if (!b.completed && b.nationId === 0) {
         const pos = project(wx, b.baseHeight + 2.4, wz);
         if (pos) {
-          const rem = Math.max(0, b.totalBuildHours - b.progressHours);
-          labels.push({
-            id: b.id,
-            x: pos.x,
-            y: pos.y,
-            text: `${GAME_CONFIG.buildings[b.type].shortName} ${formatRemaining(rem)}`,
-            progress: b.totalBuildHours > 0 ? Math.min(1, b.progressHours / b.totalBuildHours) : 1,
-            kind: 'building',
-          });
+          if (!this.isBuildingSupplyComplete(b)) {
+            const cost = GAME_CONFIG.buildings[b.type].cost;
+            const sup = b.suppliedResources ?? {};
+            const supplyItems: Array<{ resource: ResourceKey; supplied: number; required: number }> = [];
+            (['wood', 'stone'] as ResourceKey[]).forEach((rk) => {
+              const req = cost[rk] ?? 0;
+              if (req > 0) {
+                supplyItems.push({
+                  resource: rk,
+                  supplied: Math.min(req, Math.floor(sup[rk] ?? 0)),
+                  required: req,
+                });
+              }
+            });
+            const totalReq = supplyItems.reduce((s, it) => s + it.required, 0);
+            const totalSup = supplyItems.reduce((s, it) => s + it.supplied, 0);
+            labels.push({
+              id: b.id,
+              x: pos.x,
+              y: pos.y,
+              text: '',
+              progress: totalReq > 0 ? Math.min(1, totalSup / totalReq) : 0,
+              kind: 'constructionSupply',
+              supplyItems,
+            });
+          } else {
+            const rem = Math.max(0, b.totalBuildHours - b.progressHours);
+            labels.push({
+              id: b.id,
+              x: pos.x,
+              y: pos.y,
+              text: `${GAME_CONFIG.buildings[b.type].shortName} ${formatRemaining(rem)}`,
+              progress: b.totalBuildHours > 0 ? Math.min(1, b.progressHours / b.totalBuildHours) : 1,
+              kind: 'building',
+            });
+          }
         }
       }
 
@@ -15226,6 +15902,147 @@ export class GameEngine {
     this.snapshotDirty = true;
   }
 
+  private describeBlockingTile(
+    fromTx: number,
+    fromTz: number,
+    toTx: number,
+    toTz: number,
+    actorNationId: number,
+    allowCarrierRoad: boolean
+  ): string | null {
+    if (!this.map) return null;
+    const size = this.map.size;
+    if (!inBounds(toTx, toTz, size)) return 'マップ境界';
+    const targetTile = this.map.tiles[getTileIndex(toTx, toTz, size)];
+    if (!allowCarrierRoad && this.isBlockedFromCapitalCarrierRoad(toTx, toTz)) {
+      return '宮廷の荷運び専用道';
+    }
+    if (targetTile.buildingId) {
+      const b = this.buildingByIdMap.get(targetTile.buildingId);
+      if (b) {
+        if (!b.completed) return `建設中の${GAME_CONFIG.buildings[b.type].name}`;
+        if (b.type === 'wall') return '城壁';
+        if (b.type === 'gate_small' || b.type === 'gate_large') {
+          if (!b.gateOpen || b.nationId !== actorNationId) return '閉じた城門';
+        }
+        const code = getBuildingTileCode(b, toTx, toTz, size);
+        if (code === '#') {
+          if (b.type === 'lumber') return '伐採所（小屋）';
+          return `${GAME_CONFIG.buildings[b.type].name}（壁・建物）`;
+        }
+      }
+    }
+    if (targetTile.road !== 'bridge' && (targetTile.isRiver || targetTile.biome === 'water')) {
+      return '川・海（橋が必要）';
+    }
+    if (inBounds(fromTx, fromTz, size) && (fromTx !== toTx || fromTz !== toTz)) {
+      const fromTile = this.map.tiles[getTileIndex(fromTx, fromTz, size)];
+      const maxClimb =
+        fromTile.road === 'bridge' || targetTile.road === 'bridge'
+          ? 1.25
+          : GAME_CONFIG.map.maxStepForLandRoute + 0.05;
+      const dh = targetTile.height - fromTile.height;
+      if (dh > maxClimb) {
+        return '急な段差（崖）';
+      }
+      if (-dh > maxClimb) {
+        const fallKey = (toTz * size + toTx) * 32 + Math.round(fromTile.height * 2);
+        if (this.fallReturnCache.get(fallKey) === false) {
+          return '戻れない崖下';
+        }
+      }
+    }
+    return null;
+  }
+
+  private diagnoseCitizenMovement(c: CitizenActor): {
+    destinationCoords: string | null;
+    nextTile: string | null;
+    stopReason: string | null;
+    blockedBy: string | null;
+    isStopped: boolean;
+  } {
+    if (!this.map) {
+      return {
+        destinationCoords: null,
+        nextTile: null,
+        stopReason: null,
+        blockedBy: null,
+        isStopped: false,
+      };
+    }
+    const size = this.map.size;
+    const half = size / 2;
+    const curTx = Math.floor(c.rig.root.position.x + half);
+    const curTz = Math.floor(c.rig.root.position.z + half);
+    const hasActiveGoal = c.routeGoalValid && !c.isSleepingInside;
+    const goalTx = hasActiveGoal ? Math.floor(c.routeGoalX + half) : null;
+    const goalTz = hasActiveGoal ? Math.floor(c.routeGoalZ + half) : null;
+    const destinationCoords =
+      hasActiveGoal && goalTx !== null && goalTz !== null ? `(${goalTx}, ${goalTz})` : null;
+
+    if (!hasActiveGoal) {
+      return {
+        destinationCoords: null,
+        nextTile: null,
+        stopReason: null,
+        blockedBy: null,
+        isStopped: false,
+      };
+    }
+
+    const distGoal = Math.hypot(c.routeGoalX - c.rig.root.position.x, c.routeGoalZ - c.rig.root.position.z);
+    const nextNode =
+      c.routePath.length > 0 && c.routeIndex < c.routePath.length
+        ? c.routePath[c.routeIndex]
+        : null;
+    const ntx = nextNode ? Math.floor(nextNode.wx + half) : null;
+    const ntz = nextNode ? Math.floor(nextNode.wz + half) : null;
+    const nextTile = ntx !== null && ntz !== null ? `(${ntx}, ${ntz})` : null;
+
+    const allowCarrierRoad = c.job === 'carrier';
+    const isMovingState = distGoal > 0.72;
+    const isStopped = isMovingState && (c.routeUnreachable || c.routeStallHours >= 1 / 60 || (!c.movedLastStep && c.activeMoveSimClock === this.simClockSec));
+
+    if (!isStopped) {
+      return { destinationCoords, nextTile, stopReason: null, blockedBy: null, isStopped: false };
+    }
+
+    let stopReason = '移動停滞（経路再計算中）';
+    let blockedBy: string | null = null;
+    if (c.routeUnreachable) {
+      stopReason = '経路なし（到達不能）';
+      if (goalTx !== null && goalTz !== null) {
+        blockedBy =
+          this.describeBlockingTile(curTx, curTz, goalTx, goalTz, c.nationId, allowCarrierRoad) ??
+          c.routeUnreachableReason ??
+          '周囲に通行できる道なし';
+      } else {
+        blockedBy = c.routeUnreachableReason ?? '周囲に通行できる道なし';
+      }
+    } else if (ntx !== null && ntz !== null) {
+      const desc = this.describeBlockingTile(curTx, curTz, ntx, ntz, c.nationId, allowCarrierRoad);
+      if (desc) {
+        stopReason = '次のマスが通行不可';
+        blockedBy = desc;
+      } else if (c.routeStallHours >= 10 / 60) {
+        stopReason = '残りの道のりが縮まらず停止';
+        blockedBy = '目的地周辺の通行不可または再探索中';
+      }
+    } else if (goalTx !== null && goalTz !== null) {
+      const desc = this.describeBlockingTile(curTx, curTz, goalTx, goalTz, c.nationId, allowCarrierRoad);
+      if (desc) {
+        stopReason = '目的地に侵入不可';
+        blockedBy = desc;
+      } else {
+        stopReason = '経路生成待ち';
+        blockedBy = '経路未作成';
+      }
+    }
+
+    return { destinationCoords, nextTile, stopReason, blockedBy, isStopped: true };
+  }
+
   private buildCitizenSnapshot(c: CitizenActor): CitizenSnapshot {
     const profile = GAME_CONFIG.citizens.jobs[c.job];
     let jobDetails: Array<{ label: string; value: string }>;
@@ -15234,7 +16051,7 @@ export class GameEngine {
       case 'farmer':
         jobDetails = [
           { label: '右手の持ち物', value: '鍬（くわ）' },
-          { label: '作業内容', value: '沼地農場で栽培（食糧+6 / 2時間）' },
+          { label: '作業内容', value: '平原・森林+3 / 沼地+6（2時間）' },
           { label: '農作業熟練', value: `Lv.${c.skillLv}` },
         ];
         break;
@@ -15316,6 +16133,7 @@ export class GameEngine {
     }
 
     const ownerNat = this.nations.find((n) => n.id === c.nationId);
+    const diag = this.diagnoseCitizenMovement(c);
     return {
       id: c.id,
       name: c.name,
@@ -15333,6 +16151,11 @@ export class GameEngine {
       jobLabel: profile.label,
       destination: c.destination,
       status: c.status,
+      destinationCoords: diag.destinationCoords,
+      nextTile: diag.nextTile,
+      stopReason: diag.stopReason,
+      blockedBy: diag.blockedBy,
+      isStopped: diag.isStopped,
       hasHome: c.homeBuildingId !== null,
       homeName: c.homeBuildingId
         ? c.job === 'soldier'
@@ -15352,8 +16175,6 @@ export class GameEngine {
           : c.manualOrder === 'hold'
             ? '現在地待機'
             : undefined,
-      needScore: Math.round(c.needScore ?? 0),
-      needSummary: c.needSummary ?? '周辺施設なし',
       stationedTowerName: c.stationedTowerId ? '見張り台' : null,
       jobDetails,
     };
@@ -15384,8 +16205,17 @@ export class GameEngine {
 
     const statusLines: BuildingStatusLine[] = [];
 
+    const supplyComplete = b.completed || this.isBuildingSupplyComplete(b);
     if (!b.completed) {
-      statusLines.push({ text: '建設中', tone: 'neutral' });
+      if (!supplyComplete) {
+        const sup = b.suppliedResources ?? {};
+        const parts: string[] = [];
+        if ((cfg.cost.wood ?? 0) > 0) parts.push(`木 ${Math.floor(sup.wood ?? 0)}/${cfg.cost.wood}`);
+        if ((cfg.cost.stone ?? 0) > 0) parts.push(`石 ${Math.floor(sup.stone ?? 0)}/${cfg.cost.stone}`);
+        statusLines.push({ text: `資材供給待ち（${parts.join('・')}）`, tone: 'negative' });
+      } else {
+        statusLines.push({ text: '建設中', tone: 'neutral' });
+      }
     } else if (b.nationId === 0) {
       const halfHp = b.hp <= b.maxHp * 0.5;
       if (halfHp) statusLines.push({ text: '耐久力が半分以下で生産半減', tone: 'negative' });
@@ -15395,6 +16225,24 @@ export class GameEngine {
       if (cfg.maxStorageBonus.food) statusLines.push({ text: `食糧保管 +${cfg.maxStorageBonus.food}`, tone: 'positive' });
       if (cfg.maxStorageBonus.wood) statusLines.push({ text: `木保管 +${cfg.maxStorageBonus.wood}`, tone: 'positive' });
       if (cfg.maxStorageBonus.stone) statusLines.push({ text: `石保管 +${cfg.maxStorageBonus.stone}`, tone: 'positive' });
+      if (b.type === 'farm') {
+        const isSwamp = this.isFarmSwamp(b);
+        const per2h = isSwamp
+          ? GAME_CONFIG.economy.farmSwampFoodPer2HoursPerFarmer
+          : GAME_CONFIG.economy.farmPlainsFoodPer2HoursPerFarmer;
+        statusLines.push({
+          text: isSwamp ? `沼地立地：食糧 +${per2h}/2時間（2倍）` : `平原・森林立地：食糧 +${per2h}/2時間`,
+          tone: isSwamp ? 'positive' : 'neutral',
+        });
+      }
+      if (b.type === 'wood_yard' || b.type === 'stone_yard') {
+        const yCap = cfg.localStorageCap ?? 300;
+        const label = b.type === 'wood_yard' ? '木材' : '石材';
+        statusLines.push({
+          text: `${label}在庫 ${Math.floor(b.storedAmount)}/${yCap}・半径${GAME_CONFIG.economy.supplyYard.radius}マスへ自動供給`,
+          tone: b.storedAmount > 0 ? 'positive' : 'neutral',
+        });
+      }
       if (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry' || b.type === 'fishery') {
         const maxW = cfg.maxWorkers ?? GAME_CONFIG.economy.maxWorkersPerBuilding;
         if (workers === 0) {
@@ -15436,18 +16284,6 @@ export class GameEngine {
           tone: remMin === 0 ? 'positive' : 'neutral',
         });
       }
-      if ((cfg.commerceBonusRate ?? 0) > 0 && cfg.commerceRadius) {
-        statusLines.push({
-          text: `半径${cfg.commerceRadius}マス内の市場売上 +${Math.round((cfg.commerceBonusRate ?? 0) * 100)}%`,
-          tone: 'positive',
-        });
-      }
-      if ((cfg.livingNeedScore ?? 0) > 0 && cfg.livingNeedRadius) {
-        statusLines.push({
-          text: `半径${cfg.livingNeedRadius}マス内の住民の生活充実 +${cfg.livingNeedScore}`,
-          tone: 'positive',
-        });
-      }
       if (b.type === 'office') {
         statusLines.push({
           text: `統治可能範囲 +${GAME_CONFIG.map.officeTerritoryRadius}マス`,
@@ -15456,13 +16292,11 @@ export class GameEngine {
       }
       if (b.type === 'market') {
         const maxW = cfg.maxWorkers ?? 5;
-        const cMult = this.getMarketCommerceBonusMult(b);
         if (b.storedAmount <= 0) {
           statusLines.push({ text: '品薄（食糧の搬入待ち）', tone: 'negative' });
         } else {
-          const bonusPct = Math.round((cMult - 1) * 100);
           statusLines.push({
-            text: `パン販売中（商人${workers}/${maxW}名${bonusPct > 0 ? `・周辺商業+${bonusPct}%` : ''}）`,
+            text: `パン販売中（商人${workers}/${maxW}名）`,
             tone: workers > 0 ? 'positive' : 'negative',
           });
         }
@@ -15510,6 +16344,9 @@ export class GameEngine {
         : (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry' || b.type === 'fishery') &&
           b.storedAmount >= GAME_CONFIG.economy.buildingStorageCap,
       isStockout: b.type === 'market' && b.completed && b.storedAmount <= 0,
+      suppliedResources: b.suppliedResources ? { ...b.suppliedResources } : undefined,
+      supplyExempt: Boolean(b.supplyExempt),
+      isSupplyComplete: supplyComplete,
       workerCount: workers,
       maxWorkers: cfg.maxWorkers ?? 0,
       nearbyTreesCount,
@@ -15544,20 +16381,13 @@ export class GameEngine {
       barracks: 0,
       house: 0,
       warehouse: 0,
+      wood_yard: 0,
+      stone_yard: 0,
       wall: 0,
       gate_small: 0,
       gate_large: 0,
       watchtower: 0,
       ballista: 0,
-      palisade: 0,
-      guard_post: 0,
-      bonfire: 0,
-      well: 0,
-      teahouse: 0,
-      shrine: 0,
-      plaza: 0,
-      merchant_house: 0,
-      inn: 0,
     };
     const buildingUsageCount: Record<BuildingType, number> = { ...completedBuildingsCount };
     const constructing: GameSnapshot['constructing'] = [];
@@ -15574,19 +16404,14 @@ export class GameEngine {
           remainingHours: Math.max(0, b.totalBuildHours - b.progressHours),
           totalHours: b.totalBuildHours,
           progress: b.totalBuildHours > 0 ? Math.min(1, b.progressHours / b.totalBuildHours) : 1,
+          suppliedResources: b.suppliedResources ? { ...b.suppliedResources } : undefined,
+          supplyExempt: Boolean(b.supplyExempt),
+          isSupplyComplete: this.isBuildingSupplyComplete(b),
         });
       }
     }
 
-    let playerNeedSum = 0;
-    let playerCivCount = 0;
-    for (const c of this.citizens) {
-      if (c.nationId === 0) {
-        playerNeedSum += c.needScore ?? 0;
-        playerCivCount++;
-      }
-    }
-    const avgNeedScore = playerCivCount > 0 ? Math.round(playerNeedSum / playerCivCount) : 0;
+    const housingDemand = this.computeHousingDemandMetrics(0);
 
     const selActor = this.selectedCitizenId
       ? this.citizens.find((c) => c.id === this.selectedCitizenId) ?? null
@@ -15681,7 +16506,9 @@ export class GameEngine {
       completedBuildingsCount,
       buildingUsageCount,
       buildingLimits: GAME_CONFIG.buildingLimits,
-      avgNeedScore,
+      housingDemandPct: housingDemand.demandPct,
+      housingDemandRatePerDay: housingDemand.ratePerDay,
+      swapQE: this.swapQE,
       constructing,
       trainingQueue: this.trainingQueue.map((item) => ({ ...item })),
       immigrantQueue: this.immigrantQueue.map((item) => ({ ...item })),
@@ -15736,6 +16563,8 @@ export class GameEngine {
       })(),
       freeCapitalAvailable: !this.freeCapitalUsedPlayer,
       freeLumberAvailable: !this.freeLumberUsedPlayer,
+      freeWoodYardAvailable: !this.freeWoodYardUsedPlayer,
+      freeStoneYardAvailable: !this.freeStoneYardUsedPlayer,
       invasion: {
         planningMode: this.invasionPlanningMode,
         active: this.invasionActive,
@@ -15925,18 +16754,18 @@ export class GameEngine {
       isPeaceful: this.computeIsPlayerPeaceful(),
       perf: {
         fps: this.currentFps,
-        drawCalls: this.renderer.info.render.calls,
-        triangles: this.renderer.info.render.triangles,
+        drawCalls: this.renderer?.info.render.calls ?? 0,
+        triangles: this.renderer?.info.render.triangles ?? 0,
         citizenCount: this.citizens.length,
         soldierCount: this.scratchSoldiers.length,
         pathfindingCount: this.lastPathCount,
         computeMs: Number(this.lastComputeMs.toFixed(2)),
         renderMs: Number(this.renderTimeMsAcc.toFixed(2)),
         uiUpdateMs: Number(this.lastUiUpdateMs.toFixed(2)),
-        renderWidth: this.renderer.domElement.width,
-        renderHeight: this.renderer.domElement.height,
-        pixelRatio: Number(this.renderer.getPixelRatio().toFixed(2)),
-        devicePixelRatio: Number((window.devicePixelRatio || 1).toFixed(2)),
+        renderWidth: this.renderer?.domElement.width ?? 0,
+        renderHeight: this.renderer?.domElement.height ?? 0,
+        pixelRatio: Number((this.renderer?.getPixelRatio() ?? 1).toFixed(2)),
+        devicePixelRatio: Number((typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1).toFixed(2)),
         pathfindingMs: Number(this.lastPathMs.toFixed(2)),
         enemySearchMs: Number(this.lastEnemySearchMs.toFixed(2)),
         collisionMs: Number(this.lastCollisionMs.toFixed(2)),
@@ -15948,6 +16777,7 @@ export class GameEngine {
   }
 
   private afterDraw(cb: () => void): void {
+    if (!this.renderer) return;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!sync) {
@@ -16072,19 +16902,20 @@ export class GameEngine {
     this.renderDebugOptions[key] = value;
     if (key === 'shadows') {
       const enabled = !this.isSoftwareGl && Boolean(value);
-      this.renderer.shadowMap.enabled = enabled;
+      if (this.renderer) {
+        this.renderer.shadowMap.enabled = enabled;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
       this.sunLight.castShadow = enabled;
-      this.renderer.shadowMap.needsUpdate = true;
     } else if (key === 'lowRes') {
-      const nextRatio = value
-        ? 1
-        : this.isSoftwareGl
-        ? 1
-        : Math.min(window.devicePixelRatio || 1, 1.5);
-      this.renderer.setPixelRatio(nextRatio);
-      const w = this.container.clientWidth || window.innerWidth;
-      const h = this.container.clientHeight || window.innerHeight;
-      this.renderer.setSize(w, h);
+      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      const nextRatio = value ? 1 : this.isSoftwareGl ? 1 : Math.min(dpr, 1.5);
+      if (this.renderer) {
+        this.renderer.setPixelRatio(nextRatio);
+        const w = this.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+        const h = this.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
+        this.renderer.setSize(w, h);
+      }
     } else if (key === 'waterFx') {
       this.terrainVisuals?.setWaterFxVisible(Boolean(value));
     } else if (key === 'terrain') {
@@ -16135,7 +16966,7 @@ export class GameEngine {
     }
 
     const tRender0 = performance.now();
-    this.renderer.render(this.scene, this.camera);
+    if (this.renderer) this.renderer.render(this.scene, this.camera);
     this.renderTimeMsAcc = performance.now() - tRender0;
 
     const fps = Math.round(1 / dtReal);
@@ -16363,28 +17194,163 @@ export class GameEngine {
       nationB: b,
       untilHours: this.totalGameHours + 72,
     });
+    this.invalidateAllCitizenRoutes();
     this.snapshotDirty = true;
     this.emitSnapshot(true);
   }
 
+  // === ヘッドレス検証用ヘルパー（3日間移動検証・建物点検） ===
+
+  public getMovementDiagnosticsSnapshot(): Array<{
+    id: string;
+    name: string;
+    nationId: number;
+    job: HumanJob;
+    status: string;
+    destination: string;
+    x: number;
+    z: number;
+    tx: number;
+    tz: number;
+    moving: boolean;
+    remainingDist: number;
+    routeUnreachable: boolean;
+    routeUnreachableReason: string | null;
+    routeStallHours: number;
+    movedLastStep: boolean;
+    destinationCoords: string | null;
+    nextTile: string | null;
+    stopReason: string | null;
+    blockedBy: string | null;
+    carrierPhase: CitizenActor['carrierPhase'];
+    workPhase: CitizenActor['workPhase'];
+  }> {
+    const half = (this.map?.size ?? 100) / 2;
+    return this.citizens.map((c) => {
+      const diag = this.diagnoseCitizenMovement(c);
+      const x = c.rig.root.position.x;
+      const z = c.rig.root.position.z;
+      const activeMove =
+        !c.isSleepingInside &&
+        c.routeGoalValid &&
+        this.simClockSec - c.activeMoveSimClock < 1e-4 &&
+        Math.hypot(c.routeGoalX - x, c.routeGoalZ - z) > 0.72;
+      return {
+        id: c.id,
+        name: c.name,
+        nationId: c.nationId,
+        job: c.job,
+        status: c.status,
+        destination: c.destination,
+        x,
+        z,
+        tx: Math.floor(x + half),
+        tz: Math.floor(z + half),
+        moving: activeMove,
+        remainingDist: activeMove ? this.getRemainingRouteDistance(c, c.routeGoalX, c.routeGoalZ) : 0,
+        routeUnreachable: c.routeUnreachable,
+        routeUnreachableReason: c.routeUnreachableReason,
+        routeStallHours: c.routeStallHours,
+        movedLastStep: c.movedLastStep,
+        destinationCoords: diag.destinationCoords,
+        nextTile: diag.nextTile,
+        stopReason: diag.stopReason,
+        blockedBy: diag.blockedBy,
+        carrierPhase: c.carrierPhase,
+        workPhase: c.workPhase,
+      };
+    });
+  }
+
+  public debugStartPlaying(seed: string): void {
+    this.loadWorld(seed, 'playing');
+  }
+
+  public debugGetMap(): MapData | null {
+    return this.map;
+  }
+
+  public debugGetBuildings(): BuildingInstance[] {
+    return this.buildings;
+  }
+
+  public debugSetResources(res: Partial<Record<ResourceKey, number>>): void {
+    Object.entries(res).forEach(([k, v]) => {
+      if (typeof v === 'number') {
+        this.resources[k as ResourceKey] = v;
+      }
+    });
+    this.syncNationResourceAggregate(0);
+  }
+
+  public debugPlacePlayerBuilding(type: BuildingType, originX: number, originZ: number, rotation = 0): boolean {
+    const prevRot = this.buildRotation;
+    this.buildRotation = rotation % 4;
+    const before = this.buildings.length;
+    this.placeBuilding(type, originX, originZ, this.buildRotation);
+    this.buildRotation = prevRot;
+    return this.buildings.length > before;
+  }
+
+  public debugPlacePlayerRoad(tx: number, tz: number, type: 'road' | 'bridge'): boolean {
+    if (!this.map || !inBounds(tx, tz, this.map.size)) return false;
+    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+    if (t.buildingId !== null) return false;
+    t.road = type;
+    t.roadNationId = 0;
+    this.terrainVisuals?.rebuildRoads();
+    this.invalidateAllCitizenRoutes();
+    return true;
+  }
+
+  public debugCompleteAllPlayerBuildings(): void {
+    for (const b of this.buildings) {
+      if (b.nationId === 0 && !b.completed) {
+        b.progressHours = b.totalBuildHours;
+        b.completed = true;
+      }
+    }
+    this.syncCitizenHomesAndJobs();
+    this.invalidateAllCitizenRoutes();
+  }
+
+  public debugSetPlayerJob(job: AssignableJob, count: number): void {
+    const cur = this.getJobCounts().counts[job] ?? 0;
+    const delta = count - cur;
+    if (delta !== 0) this.adjustJobCount(job, delta);
+  }
+
+  public debugStepSimulation(dtHours: number): void {
+    const dtSec = dtHours * this.realSecondsPerGameHour;
+    this.stepSimulation(dtSec, dtHours);
+  }
+
+  public debugGetTotalGameHours(): number {
+    return this.totalGameHours;
+  }
+
   public dispose(): void {
     this.isDisposed = true;
-    cancelAnimationFrame(this.frameId);
+    if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
 
     if (this.touchManager) {
       this.touchManager.dispose();
       this.touchManager = null;
     }
-    window.removeEventListener('resize', this.boundResize);
-    window.removeEventListener('keydown', this.boundKeyDown);
-    window.removeEventListener('keyup', this.boundKeyUp);
-    const dom = this.renderer.domElement;
-    dom.removeEventListener('pointerdown', this.boundPointerDown);
-    window.removeEventListener('pointermove', this.boundPointerMove);
-    window.removeEventListener('pointerup', this.boundPointerUp);
-    dom.removeEventListener('wheel', this.boundWheel);
-    dom.removeEventListener('contextmenu', this.boundContextMenu);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', this.boundResize);
+      window.removeEventListener('keydown', this.boundKeyDown);
+      window.removeEventListener('keyup', this.boundKeyUp);
+      window.removeEventListener('pointermove', this.boundPointerMove);
+      window.removeEventListener('pointerup', this.boundPointerUp);
+    }
+    const dom = this.renderer?.domElement;
+    if (dom) {
+      dom.removeEventListener('pointerdown', this.boundPointerDown);
+      dom.removeEventListener('wheel', this.boundWheel);
+      dom.removeEventListener('contextmenu', this.boundContextMenu);
+    }
 
     this.clearWorldObjects();
     this.arrowPool.length = 0;
@@ -16406,8 +17372,8 @@ export class GameEngine {
     this.roadTilePreviewGeo.dispose();
     this.sharedMats.dispose();
     if (this.scene.environment) this.scene.environment.dispose();
-    this.pmrem.dispose();
-    this.renderer.dispose();
-    if (dom.parentElement === this.container) this.container.removeChild(dom);
+    this.pmrem?.dispose();
+    this.renderer?.dispose();
+    if (dom && dom.parentElement === this.container) this.container.removeChild(dom);
   }
 }

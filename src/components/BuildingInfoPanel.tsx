@@ -147,7 +147,45 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
           </div>
         </div>
 
-        {/* 貯蔵量・働き手人数（生産建物のみ） */}
+        {/* ver.0.26：資材供給待ちの進捗表示 */}
+        {!building.completed && building.isSupplyComplete === false && (() => {
+          const cost = GAME_CONFIG.buildings[building.type].cost;
+          const sup = building.suppliedResources ?? {};
+          const keys = (['wood', 'stone'] as ResourceKey[]).filter((rk) => (cost[rk] ?? 0) > 0);
+          if (keys.length === 0) return null;
+          return (
+            <div className="border border-[#7c5c26] bg-[#292014] px-2.5 py-2">
+              <div className="mb-1.5 text-[10px] font-bold tracking-wider text-[#f5cb5c]">
+                資材供給待ち（揃い次第着工）
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {keys.map((rk) => {
+                  const req = cost[rk] ?? 0;
+                  const cur = Math.min(req, Math.floor(sup[rk] ?? 0));
+                  const pct = req > 0 ? Math.min(100, (cur / req) * 100) : 100;
+                  return (
+                    <div key={rk}>
+                      <div className="flex items-center justify-between text-[10px] tabular-nums">
+                        <span className="text-[#e5dcc9]">{RESOURCE_LABEL[rk]}</span>
+                        <span className={cur >= req ? 'font-bold text-[#7fd17c]' : 'font-bold text-[#f5cb5c]'}>
+                          {cur} / {req}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 h-1.5 w-full bg-[#13110e]">
+                        <div
+                          className={`h-full transition-all ${cur >= req ? 'bg-[#4f9f5a]' : 'bg-[#eab308]'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 貯蔵量・働き手人数（生産建物・資材置き場のみ） */}
         {building.storedCap > 0 && (
           <div className="border border-[#332e25] bg-[#24211c] px-2.5 py-2">
             <div className="flex items-center justify-between">

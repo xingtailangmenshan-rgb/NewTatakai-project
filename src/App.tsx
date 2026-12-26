@@ -117,6 +117,8 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
           onResetCamera={() => engineRef.current?.resetCameraView()}
+          swapQE={snap.swapQE}
+          onSetSwapQE={(val) => engineRef.current?.setSwapQE(val)}
         />
       )}
 
@@ -172,6 +174,8 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onSetRealSecondsPerGameHour={(sec) => engineRef.current?.setRealSecondsPerGameHour(sec)}
           onResetCamera={() => engineRef.current?.resetCameraView()}
+          swapQE={snap.swapQE}
+          onSetSwapQE={(val) => engineRef.current?.setSwapQE(val)}
           onCloseCitizen={() => engineRef.current?.clearSelectedCitizen()}
           onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
           onCloseRock={() => engineRef.current?.clearSelectedRock()}

@@ -940,6 +940,8 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
         hasDecor: false,
         road: 'none',
         roadNationId: -1,
+        development: 0,
+        resourceAmount: 0,
       };
     }
   }
@@ -1895,6 +1897,8 @@ function generateSingleAttemptBaseTerrainV2(seedStr: string, seed: number): MapD
         hasDecor: false,
         road: 'none',
         roadNationId: -1,
+        development: 0,
+        resourceAmount: 0,
       };
     }
   }
@@ -2232,6 +2236,8 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
         hasDecor: false,
         road: 'none',
         roadNationId: -1,
+        development: 0,
+        resourceAmount: 0,
       };
     }
   }

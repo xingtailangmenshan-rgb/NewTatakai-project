@@ -26,6 +26,8 @@ export interface SavedTileDelta {
   nationId: number;
   road: 'none' | 'road' | 'bridge';
   roadNationId: number;
+  development?: number;
+  resourceAmount?: number;
 }
 
 export interface SavedDecorState {
@@ -82,6 +84,8 @@ export interface SavedBuilding {
   ballistaCooldownHours?: number;
   fishingBoats?: FishingBoatState[];
   legacyHouse2x2?: boolean;
+  suppliedResources?: Partial<ResourceAmount>;
+  supplyExempt?: boolean;
 }
 
 export interface SavedCitizen {
@@ -151,8 +155,6 @@ export interface SavedCitizen {
   manualTargetId?: string | null;
   stationedTowerId?: string | null;
   stationedTowerSlot?: number;
-  needScore?: number;
-  needSummary?: string;
 }
 
 export interface SavedGameData {
@@ -179,6 +181,7 @@ export interface SavedGameData {
   defenseMarchStyle?: MarchStyle;
   dailyResourceNetHistory?: DailyResourceNetEntry[];
   dayStartResources?: ResourceAmount;
+  dayConstructionSpent?: ResourceAmount;
   lastCompletedDayIndex?: number;
   buildingSeq: number;
   trainingSeq: number;

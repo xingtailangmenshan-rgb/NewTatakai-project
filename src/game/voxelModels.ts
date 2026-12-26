@@ -8,7 +8,13 @@ import type { BuildingType } from './config';
  * - 仕様書8最適化：建物ごとの静的ボクセルをマテリアル別に結合（mergeGeometries）し、国旗/屋根アクセントマテリアルも共有キャッシュ化
  */
 
-function createVoxelNoiseTexture(baseHex: string, variance: number, tileSize = 16): THREE.CanvasTexture {
+function createVoxelNoiseTexture(baseHex: string, variance: number, tileSize = 16): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([255, 255, 255, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1);
+    tex.needsUpdate = true;
+    return tex;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = tileSize;
   canvas.height = tileSize;
@@ -707,103 +713,44 @@ export function buildVoxelBuilding(
     tc.buildInto(turret);
     group.add(turret);
     group.userData.ballistaTurret = turret;
-  } else if (type === 'well') {
-    // 1×1 井戸（住民生活需要・衛生）
-    c.addBox(0.92, 0.08, 0.92, 0, 0, 0, m.stoneDark, false, true);
-    c.addBox(0.68, 0.38, 0.68, 0, 0.08, 0, m.stone);
-    c.addBox(0.46, 0.08, 0.46, 0, 0.4, 0, m.paddyWater, false, false);
-    c.addBox(0.1, 0.92, 0.1, -0.34, 0.08, 0, m.darkWood);
-    c.addBox(0.1, 0.92, 0.1, 0.34, 0.08, 0, m.darkWood);
-    c.addBox(0.92, 0.14, 0.64, 0, 0.98, 0, m.roofTile);
-    c.addBox(0.18, 0.18, 0.18, 0, 0.58, 0, m.timber);
-  } else if (type === 'teahouse') {
-    // 2×2 茶屋（住民生活需要・憩い）
-    c.addBox(1.9, 0.14, 1.9, 0, 0, 0, m.gravel, false, true);
-    c.addBox(1.48, 0.72, 1.02, 0, 0.14, -0.32, m.timber);
-    c.addBox(0.55, 0.38, 0.08, 0, 0.14, 0.22, m.vermilion);
-    addCurvedRoof(c, 1.88, 1.48, 0.86, 2, m.roofTile, m.roofTrim);
-    // 前面の赤い毛氈長椅子と茶卓・傘
-    c.addBox(0.86, 0.22, 0.36, -0.45, 0.14, 0.62, m.vermilion);
-    c.addBox(0.62, 0.22, 0.36, 0.55, 0.14, 0.62, m.vermilion);
-    c.addBox(0.08, 0.82, 0.08, 0.55, 0.14, 0.62, m.darkWood);
-    c.addBox(0.74, 0.08, 0.74, 0.55, 0.94, 0.62, m.vermilion);
-  } else if (type === 'shrine') {
-    // 2×2 神社（住民生活需要・信仰）
-    c.addBox(1.92, 0.14, 1.92, 0, 0, 0, m.stone, false, true);
-    c.addBox(0.64, 0.06, 1.86, 0, 0.14, 0, m.stoneDark, false, true);
-    // 本殿（奥）
-    c.addBox(1.26, 0.76, 0.94, 0, 0.18, -0.36, m.plaster);
-    c.addBox(0.12, 0.76, 0.12, -0.62, 0.18, 0.12, m.vermilion);
-    c.addBox(0.12, 0.76, 0.12, 0.62, 0.18, 0.12, m.vermilion);
-    const rt = addCurvedRoof(c, 1.66, 1.38, 0.92, 2, m.roofTile, m.roofTrim, m.gold, 0, 0, -0.36);
-    c.addBox(0.22, 0.16, 0.22, 0, rt, -0.36, m.gold);
-    // 朱の鳥居（前面）
-    c.addBox(0.12, 0.92, 0.12, -0.44, 0.14, 0.68, m.vermilion);
-    c.addBox(0.12, 0.92, 0.12, 0.44, 0.14, 0.68, m.vermilion);
-    c.addBox(1.22, 0.12, 0.14, 0, 1.02, 0.68, m.vermilion);
-    c.addBox(1.06, 0.09, 0.1, 0, 0.82, 0.68, m.vermilion);
-  } else if (type === 'plaza') {
-    // 3×3 広場（全面石畳＋中央灯籠＋四隅の松とベンチ）
-    c.addBox(2.92, 0.14, 2.92, 0, 0, 0, m.stone, false, true);
-    c.addBox(2.58, 0.05, 2.58, 0, 0.14, 0, m.gravel, false, true);
-    c.addBox(1.1, 0.06, 2.86, 0, 0.16, 0, m.stoneDark, false, true);
-    c.addBox(2.86, 0.06, 1.1, 0, 0.16, 0, m.stoneDark, false, true);
-    addStoneLantern(c, 0, 0.2, 0, m);
-    addMiniPine(c, -1.12, 0.18, -1.12, m);
-    addMiniPine(c, 1.12, 0.18, 1.12, m);
-    c.addBox(0.75, 0.22, 0.3, 1.0, 0.18, -1.1, m.timber);
-    c.addBox(0.75, 0.22, 0.3, -1.0, 0.18, 1.1, m.timber);
-  } else if (type === 'merchant_house') {
-    // 2×2 商家（商業連動）
-    c.addBox(1.9, 0.16, 1.9, 0, 0, 0, m.stone, false, true);
-    c.addBox(1.52, 0.84, 1.12, 0, 0.16, -0.22, m.plaster);
-    c.addBox(1.58, 0.42, 0.1, 0, 0.16, 0.36, m.timber);
-    c.addBox(1.24, 0.24, 0.08, 0, 0.68, 0.38, m.vermilion);
-    c.addBox(0.32, 0.24, 0.32, -0.58, 0.16, 0.64, m.straw);
-    c.addBox(0.34, 0.24, 0.32, 0.56, 0.16, 0.64, m.darkWood);
-    addCurvedRoof(c, 1.88, 1.56, 0.98, 2, m.roofTile, m.roofTrim, accentMat, 0, 0, -0.18);
-  } else if (type === 'inn') {
-    // 3×3 旅籠（二階建て宿屋・商業＆生活需要連動）
-    c.addBox(2.88, 0.16, 2.88, 0, 0, 0, m.stone, false, true);
-    c.addBox(2.44, 0.05, 2.44, 0, 0.16, 0, m.gravel, false, true);
-    const iz = -0.16;
-    c.addBox(2.14, 0.88, 1.62, 0, 0.2, iz, m.plaster);
-    c.addBox(0.68, 0.22, 0.12, 0, 0.78, iz + 0.84, m.vermilion);
-    c.addBox(0.56, 0.58, 0.08, 0, 0.2, iz + 0.82, m.darkWood);
-    addCurvedRoof(c, 2.6, 2.15, 1.06, 2, m.roofTile, m.roofTrim, undefined, 0, 0, iz);
-    // 二階部分と高欄・灯り
-    c.addBox(1.66, 0.76, 1.24, 0, 1.48, iz, m.plaster);
-    c.addBox(1.76, 0.2, 0.1, 0, 1.48, iz + 0.68, m.vermilion);
-    c.addBox(0.42, 0.34, 0.08, -0.45, 1.72, iz + 0.63, m.lanternGlow, false, false);
-    c.addBox(0.42, 0.34, 0.08, 0.45, 1.72, iz + 0.63, m.lanternGlow, false, false);
-    addCurvedRoof(c, 2.18, 1.76, 2.22, 2, m.roofTile, m.roofTrim, accentMat, 0, 0, iz);
-    addStoneLantern(c, -1.05, 0.2, 1.05, m);
-    addStoneLantern(c, 1.05, 0.2, 1.05, m);
-  } else if (type === 'palisade') {
-    // 1×1 木柵（木材のみの簡易防御壁）
-    c.addBox(0.92, 0.14, 0.92, 0, 0, 0, m.dirt, false, true);
-    for (const px of [-0.34, -0.17, 0, 0.17, 0.34]) {
-      c.addBox(0.14, 1.02, 0.16, px, 0.14, 0, m.timber);
-      c.addBox(0.08, 0.22, 0.1, px, 1.16, 0, m.darkWood);
+  } else if (type === 'wood_yard') {
+    // 3×3 木材置き場（木小屋＋積み上がった丸太・板材）
+    c.addBox(2.9, 0.14, 2.9, 0, 0, 0, m.dirt, false, true);
+    const sx = -0.58;
+    const sy = 0.14;
+    const sz = -0.58;
+    c.addBox(1.36, 0.84, 1.2, 0, 0, 0, m.timber, true, true, sx, sy, sz);
+    c.addBox(0.12, 0.84, 0.12, -0.64, 0, 0.56, m.darkWood, true, true, sx, sy, sz);
+    c.addBox(0.12, 0.84, 0.12, 0.64, 0, 0.56, m.darkWood, true, true, sx, sy, sz);
+    c.addBox(0.42, 0.54, 0.08, 0, 0, 0.58, m.darkWood, true, true, sx, sy, sz);
+    addCurvedRoof(c, 1.78, 1.56, 0.84, 2, m.straw, m.darkWood, accentMat, sx, sy, sz);
+    // 整然と積まれた木材の山
+    for (let i = 0; i < 3; i++) {
+      c.addBox(1.32, 0.24, 0.26, 0.62, 0.14, -0.82 + i * 0.34, m.timber);
+      c.addBox(1.16, 0.22, 0.24, 0.62, 0.38, -0.78 + i * 0.32, m.darkWood);
     }
-    c.addBox(0.94, 0.12, 0.24, 0, 0.42, 0, m.darkWood);
-    c.addBox(0.94, 0.12, 0.24, 0, 0.82, 0, m.darkWood);
-  } else if (type === 'guard_post') {
-    // 2×2 辻番所（街道警備・安心感）
-    c.addBox(1.88, 0.16, 1.88, 0, 0, 0, m.stone, false, true);
-    c.addBox(1.36, 0.82, 1.04, 0, 0.16, -0.24, m.timber);
-    c.addBox(0.46, 0.48, 0.08, -0.3, 0.16, 0.3, m.darkWood);
-    c.addBox(0.32, 0.3, 0.08, 0.34, 0.46, 0.3, m.lanternGlow, false, false);
-    c.addBox(0.54, 0.62, 0.12, -0.58, 0.16, 0.56, m.darkWood); // 槍架
-    addCurvedRoof(c, 1.82, 1.48, 0.96, 2, m.roofTile, m.roofTrim, accentMat, 0, 0, -0.2);
-  } else if (type === 'bonfire') {
-    // 1×1 篝火（町並みの明かり・士気）
-    c.addBox(0.84, 0.18, 0.84, 0, 0, 0, m.stoneDark);
-    c.addBox(0.66, 0.22, 0.66, 0, 0.18, 0, m.stone);
-    c.addBox(0.48, 0.24, 0.16, 0, 0.34, 0, m.darkWood);
-    c.addBox(0.16, 0.24, 0.48, 0, 0.34, 0, m.darkWood);
-    c.addBox(0.34, 0.32, 0.34, 0, 0.46, 0, m.vermilion, false, false);
-    c.addBox(0.22, 0.46, 0.22, 0, 0.58, 0, m.lanternGlow, false, false);
+    c.addBox(0.95, 0.24, 0.24, -0.65, 0.14, 0.68, m.timber);
+    c.addBox(0.8, 0.22, 0.24, -0.65, 0.38, 0.68, m.timber);
+    addNationBanner(c, 1.18, 0.14, -1.16, bannerHex, m);
+  } else if (type === 'stone_yard') {
+    // 3×3 石材置き場（石工小屋＋切り石ブロック群＋木製クレーン）
+    c.addBox(2.9, 0.14, 2.9, 0, 0, 0, m.gravel, false, true);
+    const sx = -0.58;
+    const sy = 0.14;
+    const sz = -0.58;
+    c.addBox(1.34, 0.82, 1.18, 0, 0, 0, m.plaster, true, true, sx, sy, sz);
+    c.addBox(0.12, 0.82, 0.12, -0.62, 0, 0.56, m.stoneDark, true, true, sx, sy, sz);
+    c.addBox(0.12, 0.82, 0.12, 0.62, 0, 0.56, m.stoneDark, true, true, sx, sy, sz);
+    addCurvedRoof(c, 1.74, 1.54, 0.82, 2, m.roofTile, m.roofTrim, accentMat, sx, sy, sz);
+    // 切り石の山
+    c.addBox(0.56, 0.34, 0.56, 0.72, 0.14, -0.72, m.stone);
+    c.addBox(0.46, 0.28, 0.46, 0.72, 0.48, -0.72, m.stoneDark);
+    c.addBox(0.58, 0.34, 0.56, 0.68, 0.14, 0.05, m.stoneDark);
+    c.addBox(0.48, 0.28, 0.48, -0.68, 0.14, 0.68, m.stone);
+    // クレーン柱
+    c.addBox(0.14, 1.48, 0.14, 1.08, 0.14, 0.72, m.darkWood);
+    c.addBox(0.85, 0.12, 0.12, 0.72, 1.54, 0.72, m.timber);
+    addNationBanner(c, 1.18, 0.14, -1.16, bannerHex, m);
   } else if (type === 'road') {
     c.addBox(0.96, 0.08, 0.96, 0, 0, 0, m.gravel, false, true);
   } else if (type === 'bridge') {

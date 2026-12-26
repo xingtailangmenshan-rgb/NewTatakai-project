@@ -28,6 +28,10 @@ export interface FindPathOptions {
   maxExpanded?: number;
   maxRange?: number;
   fallbackToClosest?: boolean;
+  /** trueの場合、道・橋・門および許可された目的地・出発地建物のみ通行可（荷運び輸送用） */
+  roadOnly?: boolean;
+  /** 建物IDが城門か判定（roadOnly時の通過許可に使用） */
+  isGateBuilding?: (buildingId: string) => boolean;
 }
 
 export interface PathResult {
@@ -42,16 +46,50 @@ export function isTileWalkableBase(t: TileData): boolean {
   return true;
 }
 
+export function isRoadNetworkTile(
+  t: TileData,
+  options?: Pick<FindPathOptions, 'allowBuildingIds' | 'canEnterBuildingTile' | 'isGateBuilding'>
+): boolean {
+  if (t.road === 'road' || t.road === 'bridge') return true;
+  if (t.buildingId !== null) {
+    if (options?.isGateBuilding && options.isGateBuilding(t.buildingId)) {
+      return !options.canEnterBuildingTile || options.canEnterBuildingTile(t.buildingId, t.x, t.z);
+    }
+    if (options?.allowBuildingIds?.has(t.buildingId)) {
+      return !options.canEnterBuildingTile || options.canEnterBuildingTile(t.buildingId, t.x, t.z);
+    }
+  }
+  return false;
+}
+
 /** タイルが経路通行可能か判定（建物の3×3サブセル定義・専用道規制と共通） */
 export function isTilePassable(
   t: TileData,
   allowBuildingIds?: Set<string>,
   canEnterBuildingTile?: (buildingId: string, tx: number, tz: number) => boolean,
   isTileBlocked?: (tx: number, tz: number) => boolean,
-  getBreachCost?: (buildingId: string, tx: number, tz: number) => number | null
+  getBreachCost?: (buildingId: string, tx: number, tz: number) => number | null,
+  roadOnly?: boolean,
+  isGateBuilding?: (buildingId: string) => boolean
 ): boolean {
   if (!isTileWalkableBase(t)) return false;
   if (isTileBlocked && isTileBlocked(t.x, t.z)) return false;
+  if (roadOnly) {
+    if (t.road === 'road' || t.road === 'bridge') {
+      if (t.buildingId === null) return true;
+    } else if (t.buildingId === null) {
+      return false;
+    }
+    // 建物タイルは許可された積荷元/荷下ろし先・城門のみ通行可
+    if (t.buildingId !== null) {
+      const allowed =
+        (allowBuildingIds && allowBuildingIds.has(t.buildingId)) ||
+        (isGateBuilding ? isGateBuilding(t.buildingId) : false);
+      if (!allowed) return false;
+      return canEnterBuildingTile ? canEnterBuildingTile(t.buildingId, t.x, t.z) : true;
+    }
+    return true;
+  }
   if (t.buildingId !== null) {
     if (allowBuildingIds && allowBuildingIds.has(t.buildingId)) {
       if (canEnterBuildingTile) {
@@ -141,8 +179,8 @@ export function canReturnFromDrop(
       if (tail < maxVisited) {
         queue[tail++] = nIdx;
       } else {
-        // 広大な平地・海岸に出られた場合は孤立穴ではないため帰還可能とみなす
-        return true;
+        // 上限探索しても元の高さへ歩いて戻れる経路が見つからない場合は片道落下を禁止する
+        return false;
       }
     }
   }
@@ -150,7 +188,7 @@ export function canReturnFromDrop(
 }
 
 /** 2つの隣接タイルが段差的に渡れるか（登りは0.5まで、下りは戻れる先なら段差制限なし） */
-function canStepBetween(
+export function canStepBetween(
   map: MapData,
   from: TileData,
   to: TileData,
@@ -183,12 +221,24 @@ export function findNearestPassableTile(
   maxRadius = 4,
   canEnterBuildingTile?: (buildingId: string, tx: number, tz: number) => boolean,
   isTileBlocked?: (tx: number, tz: number) => boolean,
-  getBreachCost?: (buildingId: string, tx: number, tz: number) => number | null
+  getBreachCost?: (buildingId: string, tx: number, tz: number) => number | null,
+  roadOnly?: boolean,
+  isGateBuilding?: (buildingId: string) => boolean
 ): { x: number; z: number } | null {
   const size = map.size;
   const cx = Math.max(0, Math.min(size - 1, tx));
   const cz = Math.max(0, Math.min(size - 1, tz));
-  if (isTilePassable(map.tiles[cz * size + cx], allowBuildingIds, canEnterBuildingTile, isTileBlocked, getBreachCost)) {
+  if (
+    isTilePassable(
+      map.tiles[cz * size + cx],
+      allowBuildingIds,
+      canEnterBuildingTile,
+      isTileBlocked,
+      getBreachCost,
+      roadOnly,
+      isGateBuilding
+    )
+  ) {
     return { x: cx, z: cz };
   }
   for (let r = 1; r <= maxRadius; r++) {
@@ -200,7 +250,19 @@ export function findNearestPassableTile(
         const nx = cx + dx;
         const nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
-        if (!isTilePassable(map.tiles[nz * size + nx], allowBuildingIds, canEnterBuildingTile, isTileBlocked, getBreachCost)) continue;
+        if (
+          !isTilePassable(
+            map.tiles[nz * size + nx],
+            allowBuildingIds,
+            canEnterBuildingTile,
+            isTileBlocked,
+            getBreachCost,
+            roadOnly,
+            isGateBuilding
+          )
+        ) {
+          continue;
+        }
         const d = dx * dx + dz * dz;
         if (d < bestD) {
           bestD = d;
@@ -363,7 +425,9 @@ function findPathWorldInternal(
     4,
     options.canEnterBuildingTile,
     options.isTileBlocked,
-    options.getBreachCost
+    options.getBreachCost,
+    options.roadOnly,
+    options.isGateBuilding
   );
   if (!startTile) {
     return { reachable: false, path: [], reason: '出発地点が通行不能です。' };
@@ -376,7 +440,9 @@ function findPathWorldInternal(
     4,
     options.canEnterBuildingTile,
     options.isTileBlocked,
-    options.getBreachCost
+    options.getBreachCost,
+    options.roadOnly,
+    options.isGateBuilding
   );
   if (!goalTile) {
     return { reachable: false, path: [], reason: '目的地が水域または建物に塞がれています。' };
@@ -385,9 +451,17 @@ function findPathWorldInternal(
   const startIdx = startTile.z * size + startTile.x;
   const goalIdx = goalTile.z * size + goalTile.x;
   if (startIdx === goalIdx) {
+    const useExact = goalTile.x === rawGx && goalTile.z === rawGz;
     return {
       reachable: true,
-      path: [{ tx: goalTile.x, tz: goalTile.z, wx: goalWx, wz: goalWz }],
+      path: [
+        {
+          tx: goalTile.x,
+          tz: goalTile.z,
+          wx: useExact ? goalWx : goalTile.x - half + 0.5,
+          wz: useExact ? goalWz : goalTile.z - half + 0.5,
+        },
+      ],
     };
   }
 
@@ -458,7 +532,9 @@ function findPathWorldInternal(
           options.allowBuildingIds,
           options.canEnterBuildingTile,
           options.isTileBlocked,
-          options.getBreachCost
+          options.getBreachCost,
+          options.roadOnly,
+          options.isGateBuilding
         )
       )
         continue;
@@ -469,26 +545,53 @@ function findPathWorldInternal(
         }
       }
 
-      // 斜め移動の角抜け防止（両隣とも通行可能かつ段差条件・辺通過条件を満たす時だけ斜め移動可）
+      // 斜め移動：両方とも道・橋なら途切れず斜め接続する（一般地は従来通り角抜け防止）
       if (dx !== 0 && dz !== 0) {
-        const s1 = map.tiles[cz * size + nx];
-        const s2 = map.tiles[nz * size + cx];
-        if (
-          !isTilePassable(s1, options.allowBuildingIds, options.canEnterBuildingTile, options.isTileBlocked, options.getBreachCost) ||
-          !isTilePassable(s2, options.allowBuildingIds, options.canEnterBuildingTile, options.isTileBlocked, options.getBreachCost) ||
-          !canStepBetween(map, curTile, s1, options, returnCache) ||
-          !canStepBetween(map, curTile, s2, options, returnCache)
-        ) {
-          continue;
-        }
-        if (
-          options.canCrossTileEdge &&
-          (!options.canCrossTileEdge(cx, cz, nx, cz) ||
-            !options.canCrossTileEdge(nx, cz, nx, nz) ||
-            !options.canCrossTileEdge(cx, cz, cx, nz) ||
-            !options.canCrossTileEdge(cx, nz, nx, nz))
-        ) {
-          continue;
+        const bothRoadOrBridge =
+          (curTile.road === 'road' || curTile.road === 'bridge') &&
+          (nt.road === 'road' || nt.road === 'bridge');
+        const roadStepToAllowed =
+          options.roadOnly &&
+          ((curTile.road !== 'none' && nt.buildingId !== null && Boolean(options.allowBuildingIds?.has(nt.buildingId))) ||
+            (nt.road !== 'none' && curTile.buildingId !== null && Boolean(options.allowBuildingIds?.has(curTile.buildingId))));
+        if (!bothRoadOrBridge && !roadStepToAllowed) {
+          const s1 = map.tiles[cz * size + nx];
+          const s2 = map.tiles[nz * size + cx];
+          if (
+            !isTilePassable(
+              s1,
+              options.allowBuildingIds,
+              options.canEnterBuildingTile,
+              options.isTileBlocked,
+              options.getBreachCost,
+              options.roadOnly,
+              options.isGateBuilding
+            ) ||
+            !isTilePassable(
+              s2,
+              options.allowBuildingIds,
+              options.canEnterBuildingTile,
+              options.isTileBlocked,
+              options.getBreachCost,
+              options.roadOnly,
+              options.isGateBuilding
+            ) ||
+            !canStepBetween(map, curTile, s1, options, returnCache) ||
+            !canStepBetween(map, curTile, s2, options, returnCache) ||
+            !canStepBetween(map, s1, nt, options, returnCache) ||
+            !canStepBetween(map, s2, nt, options, returnCache)
+          ) {
+            continue;
+          }
+          if (
+            options.canCrossTileEdge &&
+            (!options.canCrossTileEdge(cx, cz, nx, cz) ||
+              !options.canCrossTileEdge(nx, cz, nx, nz) ||
+              !options.canCrossTileEdge(cx, cz, cx, nz) ||
+              !options.canCrossTileEdge(cx, nz, nx, nz))
+          ) {
+            continue;
+          }
         }
       }
 
@@ -544,9 +647,9 @@ function findPathWorldInternal(
       }
       revFallback.reverse();
       return {
-        reachable: true,
+        reachable: false,
         path: revFallback,
-        reason: '最寄りの到達可能地点へ代替しました。',
+        reason: '最寄りの到達可能地点までしか進めません。',
       };
     }
     return {
@@ -580,4 +683,104 @@ function findPathWorldInternal(
     }
   }
   return { reachable: true, path: rev };
+}
+
+/**
+ * 積荷元から荷下ろし先まで道・橋・門のみで接続されているかBFSで判定する（ver.0.26運搬ルール）
+ */
+export function areBuildingsRoadConnected(
+  map: MapData,
+  srcId: string,
+  destId: string,
+  isWalkableSrcDestTile: (buildingId: string, tx: number, tz: number) => boolean,
+  isPassableGateTile: (buildingId: string, tx: number, tz: number) => boolean,
+  srcOrigin: { x: number; z: number; spanX: number; spanZ: number },
+  destOrigin: { x: number; z: number; spanX: number; spanZ: number }
+): boolean {
+  if (srcId === destId) return true;
+  const size = map.size;
+  const isNetworkTile = (t: TileData): boolean => {
+    if (t.road === 'road' || t.road === 'bridge') return t.buildingId === null;
+    if (t.buildingId !== null) return isPassableGateTile(t.buildingId, t.x, t.z);
+    return false;
+  };
+  const stepOk = (a: TileData, b: TileData): boolean => {
+    const maxUp = a.road === 'bridge' || b.road === 'bridge' ? 1.25 : GAME_CONFIG.map.maxStepForLandRoute + 0.05;
+    return Math.abs(b.height - a.height) <= maxUp;
+  };
+
+  // dest側の通行可能タイルから隣接する道・橋・門をゴール候補集合にする
+  const destAdj = new Set<number>();
+  for (let dz = 0; dz < destOrigin.spanZ; dz++) {
+    for (let dx = 0; dx < destOrigin.spanX; dx++) {
+      const bx = destOrigin.x + dx;
+      const bz = destOrigin.z + dz;
+      if (bx < 0 || bz < 0 || bx >= size || bz >= size) continue;
+      const bt = map.tiles[bz * size + bx];
+      if (bt.buildingId !== destId || !isWalkableSrcDestTile(destId, bx, bz)) continue;
+      for (let oz = -1; oz <= 1; oz++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          if (ox === 0 && oz === 0) continue;
+          const nx = bx + ox;
+          const nz = bz + oz;
+          if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+          const nIdx = nz * size + nx;
+          const nt = map.tiles[nIdx];
+          if (isNetworkTile(nt) && stepOk(bt, nt)) {
+            destAdj.add(nIdx);
+          }
+        }
+      }
+    }
+  }
+  if (destAdj.size === 0) return false;
+
+  // src側の通行可能タイルから隣接する道・橋・門を起点としてBFS
+  const visited = new Uint8Array(size * size);
+  const queue: number[] = [];
+  for (let dz = 0; dz < srcOrigin.spanZ; dz++) {
+    for (let dx = 0; dx < srcOrigin.spanX; dx++) {
+      const bx = srcOrigin.x + dx;
+      const bz = srcOrigin.z + dz;
+      if (bx < 0 || bz < 0 || bx >= size || bz >= size) continue;
+      const bt = map.tiles[bz * size + bx];
+      if (bt.buildingId !== srcId || !isWalkableSrcDestTile(srcId, bx, bz)) continue;
+      for (let oz = -1; oz <= 1; oz++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          if (ox === 0 && oz === 0) continue;
+          const nx = bx + ox;
+          const nz = bz + oz;
+          if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+          const nIdx = nz * size + nx;
+          if (visited[nIdx]) continue;
+          const nt = map.tiles[nIdx];
+          if (!isNetworkTile(nt) || !stepOk(bt, nt)) continue;
+          if (destAdj.has(nIdx)) return true;
+          visited[nIdx] = 1;
+          queue.push(nIdx);
+        }
+      }
+    }
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const cx = cur % size;
+    const cz = (cur / size) | 0;
+    const curT = map.tiles[cur];
+    for (let d = 0; d < 8; d++) {
+      const nx = cx + DIRS[d][0];
+      const nz = cz + DIRS[d][1];
+      if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+      const nIdx = nz * size + nx;
+      if (visited[nIdx]) continue;
+      const nt = map.tiles[nIdx];
+      if (!isNetworkTile(nt) || !stepOk(curT, nt)) continue;
+      if (destAdj.has(nIdx)) return true;
+      visited[nIdx] = 1;
+      queue.push(nIdx);
+    }
+  }
+  return false;
 }

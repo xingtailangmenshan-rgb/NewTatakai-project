@@ -26,6 +26,8 @@ interface TitleScreenProps {
   onToggleMute: () => void;
   onSetRealSecondsPerGameHour: (seconds: number) => void;
   onResetCamera: () => void;
+  swapQE?: boolean;
+  onSetSwapQE?: (val: boolean) => void;
 }
 
 const CHANGELOG_SEEN_KEY = 'tatakai_seen_changelog_version';
@@ -60,6 +62,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onToggleMute,
   onSetRealSecondsPerGameHour,
   onResetCamera,
+  swapQE = false,
+  onSetSwapQE,
 }) => {
   const [mode, setMode] = useState<'main' | 'seed'>('main');
   const [seedInput, setSeedInput] = useState('');
@@ -718,7 +722,47 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   )}
                 </button>
                 {expandedSec.camera && (
-                  <div className="border-t border-[#342f26] p-3">
+                  <div className="space-y-2.5 border-t border-[#342f26] p-3">
+                    {onSetSwapQE && (
+                      <div className="border border-[#353027] bg-[#1a1815] p-3">
+                        <div className="text-xs font-bold text-[#f7f1e3]">Q・Eキー回転の左右入れ替え</div>
+                        <div className="mt-0.5 text-[11px] text-[#a79e8d]">
+                          {swapQE ? '現在：Q＝右回転 / E＝左回転（反転）' : '現在：Q＝左回転 / E＝右回転（標準）'}
+                        </div>
+                        <div className="mt-2 flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-pressed={!swapQE}
+                            onClick={() => {
+                              gameAudio.play('ui_confirm', 'TitleScreen(QE回転:標準)');
+                              onSetSwapQE(false);
+                            }}
+                            className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f0c766] ${
+                              !swapQE
+                                ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                            }`}
+                          >
+                            標準
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={swapQE}
+                            onClick={() => {
+                              gameAudio.play('ui_confirm', 'TitleScreen(QE回転:反転)');
+                              onSetSwapQE(true);
+                            }}
+                            className={`flex h-9 flex-1 cursor-pointer items-center justify-center border text-xs font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f0c766] ${
+                              swapQE
+                                ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
+                                : 'border-[#3b352c] bg-[#1c1915] text-[#cec5b4] hover:border-[#8f7a53]'
+                            }`}
+                          >
+                            反転する
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

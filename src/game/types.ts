@@ -48,6 +48,8 @@ export interface TileData {
   hasDecor: boolean;
   road: RoadKind; // 仕様書5：道 / 橋
   roadNationId: number; // -1: なし, 0..4: 所有国
+  development: number; // ver.0.26：発展度（0以上、上限なし）
+  resourceAmount: number; // ver.0.26：マス資源量
 }
 
 export interface MapData {
@@ -108,6 +110,8 @@ export interface BuildingInstance {
   ballistaCooldownHours?: number; // 仕様書18：バリスタ発射クールタイム
   fishingBoats?: FishingBoatState[]; // 仕様書18：漁港の漁船一覧
   legacyHouse2x2?: boolean; // 旧セーブ互換の2×2民家保持用
+  suppliedResources?: Partial<ResourceAmount>; // ver.0.26：建設予定地に供給済みの資材
+  supplyExempt?: boolean; // ver.0.26：資材供給なしで着工できる例外（宮廷・初伐採所・初木置場・初石置場）
 }
 
 export interface NationState {
@@ -167,6 +171,15 @@ export interface NationState {
   wallPlanReadyStone?: number;
   wallNoRockExpansionFailed?: boolean;
   stoneTargetNationId?: number | null;
+  // ver.0.26：初回資材置き場例外・食糧詰まり監視・自動建設・転職/撤去間隔
+  freeWoodYardUsed?: boolean;
+  freeStoneYardUsed?: boolean;
+  foodFullSinceHour?: number | null;
+  foodBottleneckLastCheckHour?: number;
+  foodCarrierBoostHours?: number[];
+  autoBuildAccum?: number;
+  pendingRoadLinks?: Array<{ tx: number; tz: number }>;
+  demolishedSpots?: Array<{ tx: number; tz: number; untilHour: number }>;
 }
 
 export type TownDistrictKind =
@@ -322,9 +335,11 @@ export interface FloatingLabel {
     | 'carrierWork'
     | 'marketStockout'
     | 'hunger'
-    | 'marketSale';
+    | 'marketSale'
+    | 'constructionSupply';
   color?: string;
   fullResources?: ResourceKey[];
+  supplyItems?: Array<{ resource: ResourceKey; supplied: number; required: number }>;
 }
 
 export interface CitizenSnapshot {
@@ -354,9 +369,12 @@ export interface CitizenSnapshot {
   spotterActive?: boolean;
   manualOrder?: 'move' | 'attack_target' | 'hold' | null;
   manualTargetLabel?: string | null;
-  needScore?: number;
-  needSummary?: string;
   stationedTowerName?: string | null;
+  destinationCoords?: string | null;
+  nextTile?: string | null;
+  stopReason?: string | null;
+  blockedBy?: string | null;
+  isStopped?: boolean;
   jobDetails: Array<{ label: string; value: string }>;
 }
 
@@ -390,6 +408,9 @@ export interface SelectedBuildingSnapshot {
   storedResourceCaps?: Partial<ResourceAmount>;
   isFull?: boolean;
   isStockout?: boolean;
+  suppliedResources?: Partial<ResourceAmount>;
+  supplyExempt?: boolean;
+  isSupplyComplete?: boolean;
   statusLines: BuildingStatusLine[];
 }
 
@@ -470,7 +491,9 @@ export interface GameSnapshot {
   completedBuildingsCount: Record<BuildingType, number>;
   buildingUsageCount: Record<BuildingType, number>;
   buildingLimits: Record<BuildingType, number | null>;
-  avgNeedScore: number;
+  housingDemandPct: number;
+  housingDemandRatePerDay: number;
+  swapQE: boolean;
   constructing: Array<{
     id: string;
     type: BuildingType;
@@ -478,6 +501,9 @@ export interface GameSnapshot {
     remainingHours: number;
     totalHours: number;
     progress: number;
+    suppliedResources?: Partial<ResourceAmount>;
+    supplyExempt?: boolean;
+    isSupplyComplete?: boolean;
   }>;
   trainingQueue: TrainingItem[];
   immigrantQueue: ImmigrantQueueItem[];
@@ -492,6 +518,8 @@ export interface GameSnapshot {
   selectedGround: GroundTileInfoSnapshot | null;
   freeCapitalAvailable: boolean;
   freeLumberAvailable: boolean;
+  freeWoodYardAvailable: boolean;
+  freeStoneYardAvailable: boolean;
   invasion: InvasionSnapshot;
   soldierMoveCommandMode: boolean;
   battle: BattleSnapshot | null;
@@ -606,20 +634,13 @@ export type AiPlannedAction =
   | 'build_quarry'
   | 'build_fishery'
   | 'build_warehouse'
+  | 'build_wood_yard'
+  | 'build_stone_yard'
   | 'build_barracks'
   | 'build_watchtower'
   | 'build_ballista'
   | 'build_house'
   | 'build_bridge'
-  | 'build_palisade'
-  | 'build_guard_post'
-  | 'build_well'
-  | 'build_teahouse'
-  | 'build_shrine'
-  | 'build_plaza'
-  | 'build_merchant_house'
-  | 'build_inn'
-  | 'build_bonfire'
   | 'train_soldier'
   | 'rally'
   | 'launch_invasion'

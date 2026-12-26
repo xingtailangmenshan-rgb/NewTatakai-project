@@ -11,6 +11,8 @@ interface CachedLabelNode {
   sig: string;
   textEl: HTMLElement | null;
   fillEl: HTMLDivElement | null;
+  supplyValueEls?: Partial<Record<ResourceKey, HTMLSpanElement>>;
+  lastSupplyTexts?: Partial<Record<ResourceKey, string>>;
   lastTransform: string;
   lastText: string;
   lastWidth: string;
@@ -83,7 +85,8 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
 
           let node = nodes.get(lb.id);
           const fullKey = lb.fullResources ? lb.fullResources.join(',') : '';
-          const signature = `${lb.kind}|${lb.color ?? ''}|${fullKey}`;
+          const supplyKey = lb.supplyItems ? lb.supplyItems.map((s) => s.resource).join(',') : '';
+          const signature = `${lb.kind}|${lb.color ?? ''}|${fullKey}|${supplyKey}`;
 
           if (!node || node.sig !== signature) {
             if (node) node.el.remove();
@@ -96,8 +99,33 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
 
             let textEl: HTMLElement | null = null;
             let fillEl: HTMLDivElement | null = null;
+            let supplyValueEls: Partial<Record<ResourceKey, HTMLSpanElement>> | undefined;
 
-            if (lb.kind === 'building') {
+            if (lb.kind === 'constructionSupply') {
+              el.className =
+                'border border-[#d4af6a]/80 bg-[#1a1815]/94 px-1.5 py-1 text-[10px] font-bold text-[#f7f1e3] shadow-md';
+              const row = document.createElement('div');
+              row.className = 'flex items-center gap-2 whitespace-nowrap tabular-nums';
+              supplyValueEls = {};
+              const items = lb.supplyItems ?? [];
+              for (const item of items) {
+                const cell = document.createElement('span');
+                cell.className = 'inline-flex items-center gap-0.5';
+                cell.appendChild(createResourceMiniSvg(item.resource));
+                const valSpan = document.createElement('span');
+                valSpan.textContent = `${item.supplied}/${item.required}`;
+                cell.appendChild(valSpan);
+                row.appendChild(cell);
+                supplyValueEls[item.resource] = valSpan;
+              }
+              const barWrap = document.createElement('div');
+              barWrap.className = 'mt-0.5 h-1 w-full bg-[#38332c]';
+              fillEl = document.createElement('div');
+              fillEl.className = 'h-full bg-[#eab308]';
+              barWrap.appendChild(fillEl);
+              el.appendChild(row);
+              el.appendChild(barWrap);
+            } else if (lb.kind === 'building') {
               el.className =
                 'border border-[#d4af6a]/70 bg-[#1a1815]/92 px-2 py-0.5 text-[11px] font-bold text-[#f7f1e3] shadow-md';
               textEl = document.createElement('div');
@@ -189,6 +217,8 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
               sig: signature,
               textEl,
               fillEl,
+              supplyValueEls,
+              lastSupplyTexts: supplyValueEls ? {} : undefined,
               lastTransform: '',
               lastText: '',
               lastWidth: '',
@@ -203,7 +233,23 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
             node.lastTransform = nextTransform;
           }
 
-          if (lb.kind === 'building' || lb.kind === 'carrierWork') {
+          if (lb.kind === 'constructionSupply') {
+            if (node.supplyValueEls && node.lastSupplyTexts && lb.supplyItems) {
+              for (const item of lb.supplyItems) {
+                const txt = `${item.supplied}/${item.required}`;
+                const el = node.supplyValueEls[item.resource];
+                if (el && node.lastSupplyTexts[item.resource] !== txt) {
+                  el.textContent = txt;
+                  node.lastSupplyTexts[item.resource] = txt;
+                }
+              }
+            }
+            const nextWidth = `${Math.round(lb.progress * 100)}%`;
+            if (node.fillEl && node.lastWidth !== nextWidth) {
+              node.fillEl.style.width = nextWidth;
+              node.lastWidth = nextWidth;
+            }
+          } else if (lb.kind === 'building' || lb.kind === 'carrierWork') {
             if (node.textEl && node.lastText !== lb.text) {
               node.textEl.textContent = lb.text;
               node.lastText = lb.text;
