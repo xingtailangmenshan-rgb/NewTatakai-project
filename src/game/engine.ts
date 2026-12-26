@@ -3320,15 +3320,18 @@ export class GameEngine {
         : this.citizens.filter((c) => c.nationId === nationId).length;
     const cap = nationId === 0 ? this.getHousingCap() : this.getNationHousingCap(nationId);
     if (pop <= 0) {
-      return { demandPct: 0, ratePerDay: devCfg.demandBaseRatePerDay };
+      return { demandPct: 0, ratePerDay: 0 };
     }
     const ratioPct = (cap / pop) * 100;
     const zeroR = devCfg.demandZeroRatioPct;
     const fullR = devCfg.demandFullRatioPct;
-    const t = Math.max(0, Math.min(1, (zeroR - ratioPct) / Math.max(1, zeroR - fullR)));
+    // 滑らかな変動（スムースステップ：3t^2 - 2t^3）
+    const rawT = Math.max(0, Math.min(1, (zeroR - ratioPct) / Math.max(1, zeroR - fullR)));
+    const t = rawT * rawT * (3 - 2 * rawT);
     const demandPct = Math.round(t * 100);
-    const ratePerDay = devCfg.demandBaseRatePerDay + t * devCfg.demandMaxBonusRatePerDay;
-    return { demandPct, ratePerDay };
+    // 需要が0（t=0）のときは ratePerDay = 0
+    const ratePerDay = t <= 1e-4 ? 0 : devCfg.demandBaseRatePerDay * 0.5 + t * devCfg.demandMaxBonusRatePerDay;
+    return { demandPct, ratePerDay: Math.max(0, ratePerDay) };
   }
 
   private areBuildingsConnectedByRoad(src: BuildingInstance, dest: BuildingInstance): boolean {
@@ -3642,10 +3645,31 @@ export class GameEngine {
   }
 
   private addTileToRoadBatch(type: 'road' | 'bridge', tx: number, tz: number): void {
-    const key = `${tx},${tz}`;
-    if (this.roadBatch.has(key)) return;
-    const res = this.validateRoadTile(type, tx, tz);
-    this.roadBatch.set(key, { tx, tz, ...res });
+    const lastValid = Array.from(this.roadBatch.values()).slice(-1)[0] ?? null;
+    const addSingle = (x: number, z: number) => {
+      const key = `${x},${z}`;
+      if (this.roadBatch.has(key)) return;
+      const res = this.validateRoadTile(type, x, z);
+      this.roadBatch.set(key, { tx: x, tz: z, ...res });
+    };
+
+    if (lastValid && (lastValid.tx !== tx || lastValid.tz !== tz)) {
+      // カギ括弧状（L字型）に道を建設：まずX軸方向に進み、次にZ軸方向に進む
+      let cx = lastValid.tx;
+      let cz = lastValid.tz;
+      const stepX = tx > cx ? 1 : tx < cx ? -1 : 0;
+      const stepZ = tz > cz ? 1 : tz < cz ? -1 : 0;
+      while (cx !== tx) {
+        cx += stepX;
+        addSingle(cx, cz);
+      }
+      while (cz !== tz) {
+        cz += stepZ;
+        addSingle(cx, cz);
+      }
+    } else {
+      addSingle(tx, tz);
+    }
     this.rebuildRoadBatchPreview();
     this.snapshotDirty = true;
   }
