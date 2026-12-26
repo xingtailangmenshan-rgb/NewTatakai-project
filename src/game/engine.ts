@@ -3312,13 +3312,28 @@ export class GameEngine {
     }
   }
 
+  /** 需要計算専用の居住可能数（民家の建設予定地が設置された段階で需要に即座に反映） */
+  private getHousingCapForDemand(nationId: number): number {
+    let total = 0;
+    for (const b of this.buildings) {
+      if (b.nationId !== nationId) continue;
+      // 建設予定地（未完成）も需要計算上は居住可能数に即座に算入する（需要の場合のみ）
+      const bCfg = GAME_CONFIG.buildings[b.type];
+      if (bCfg && bCfg.housingBonus > 0) {
+        total += bCfg.housingBonus;
+      }
+    }
+    return total;
+  }
+
   private computeHousingDemandMetrics(nationId = 0): { demandPct: number; ratePerDay: number } {
     const devCfg = GAME_CONFIG.economy.development;
     const pop =
       nationId === 0
         ? this.getPlayerPopulationCount()
         : this.citizens.filter((c) => c.nationId === nationId).length;
-    const cap = nationId === 0 ? this.getHousingCap() : this.getNationHousingCap(nationId);
+    // 建設予定地が立った瞬間に需要は変化する（需要計算のみ未完成予定地を含む）
+    const cap = this.getHousingCapForDemand(nationId);
     if (pop <= 0) {
       return { demandPct: 0, ratePerDay: 0 };
     }
@@ -3332,6 +3347,48 @@ export class GameEngine {
     // 需要が0（t=0）のときは ratePerDay = 0
     const ratePerDay = t <= 1e-4 ? 0 : devCfg.demandBaseRatePerDay * 0.5 + t * devCfg.demandMaxBonusRatePerDay;
     return { demandPct, ratePerDay: Math.max(0, ratePerDay) };
+  }
+
+  private isNearSameNationHub(tx: number, tz: number, nationId: number | undefined): boolean {
+    if (nationId === undefined) return false;
+    for (const b of this.buildings) {
+      if (!b.completed || b.nationId !== nationId) continue;
+      if (b.type !== 'capital' && b.type !== 'warehouse') continue;
+      const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+      if (
+        tx >= b.originX - 2 &&
+        tx <= b.originX + span.spanX + 1 &&
+        tz >= b.originZ - 2 &&
+        tz <= b.originZ + span.spanZ + 1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isNearCarrierHubOrAllowed(
+    tx: number,
+    tz: number,
+    nationId: number | undefined,
+    allowBuildingIds?: Set<string>
+  ): boolean {
+    if (allowBuildingIds && allowBuildingIds.size > 0) {
+      for (const bId of allowBuildingIds) {
+        const b = this.buildingByIdMap.get(bId);
+        if (!b) continue;
+        const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+        if (
+          tx >= b.originX - 2 &&
+          tx <= b.originX + span.spanX + 1 &&
+          tz >= b.originZ - 2 &&
+          tz <= b.originZ + span.spanZ + 1
+        ) {
+          return true;
+        }
+      }
+    }
+    return this.isNearSameNationHub(tx, tz, nationId);
   }
 
   private areBuildingsConnectedByRoad(src: BuildingInstance, dest: BuildingInstance): boolean {
@@ -3354,7 +3411,8 @@ export class GameEngine {
         return this.canEnterBuildingTile(bid, tx, tz, src.nationId);
       },
       { x: src.originX, z: src.originZ, spanX: sSpan.spanX, spanZ: sSpan.spanZ },
-      { x: dest.originX, z: dest.originZ, spanX: dSpan.spanX, spanZ: dSpan.spanZ }
+      { x: dest.originX, z: dest.originZ, spanX: dSpan.spanX, spanZ: dSpan.spanZ },
+      (t) => t.buildingId === null && this.isNearSameNationHub(t.x, t.z, src.nationId)
     );
   }
 
@@ -4540,7 +4598,7 @@ export class GameEngine {
 
     const findSpotNear = (cx: number, cz: number, sz: number): { x: number; z: number } => {
       const map = this.map!;
-      for (let r = 4; r <= 14; r++) {
+      for (let r = 5; r <= 14; r++) {
         for (let dz = -r; dz <= r; dz++) {
           for (let dx = -r; dx <= r; dx++) {
             if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
@@ -4551,7 +4609,9 @@ export class GameEngine {
             for (let bz = 0; bz < sz && ok; bz++) {
               for (let bx = 0; bx < sz && ok; bx++) {
                 const t = map.tiles[getTileIndex(ox + bx, oz + bz, map.size)];
-                if (t.buildingId !== null || t.biome === 'water' || t.isRiver) ok = false;
+                if (t.buildingId !== null || t.biome === 'water' || t.isRiver || this.isMountainOrSnowTile(t)) {
+                  ok = false;
+                }
               }
             }
             if (ok) return { x: ox, z: oz };
@@ -4585,10 +4645,27 @@ export class GameEngine {
       const commanderTrait = rulePersonality as CommanderTrait;
       const commanderName = COMMANDER_NAMES[palette.id] ?? `指揮官${palette.id}`;
 
-      // 仕様書11：敵国は初期状態で宮廷のみを持つ（同じ資源・人口10で開始）
-      placeEnemyBuilding(palette.id, 'capital', origin.x, origin.z, `enemy_cap_${palette.id}`);
+      // 他国は必ずゲーム開始時に伐採場を建設し、カギ括弧状（L字型）の道で宮廷と繋ぐ
+      const capPlaced = placeEnemyBuilding(palette.id, 'capital', origin.x, origin.z, `enemy_cap_${palette.id}`);
       const cx = origin.x + Math.floor(szCap / 2);
       const cz = origin.z + Math.floor(szCap / 2);
+
+      const lumberSpot = findSpotNear(cx, cz, 3);
+      const lumberBld = placeEnemyBuilding(
+        palette.id,
+        'lumber',
+        lumberSpot.x,
+        lumberSpot.z,
+        `enemy_lumber_${palette.id}`
+      );
+      const lShapedOk = this.buildLShapedRoadBetween(
+        cx,
+        origin.z + szCap,
+        lumberSpot.x + 1,
+        lumberSpot.z + 3,
+        palette.id,
+        true
+      );
 
       const newNat: NationState = {
         id: palette.id,
@@ -4613,7 +4690,7 @@ export class GameEngine {
         personality,
         rulePersonality,
         freeCapitalUsed: true,
-        freeLumberUsed: false,
+        freeLumberUsed: true,
         lastDeployedDay: -1,
         retreatCooldownUntilDay: 0,
         lastBuildingDestroyedDay: -1,
@@ -4621,8 +4698,8 @@ export class GameEngine {
         seenEnemySoldiers: {},
         commanderName,
         commanderTrait,
-        aiStrategySummary: `${commanderName}（${rulePersonality}）が内政を開始。`,
-        aiThought: `${rulePersonality}として自国の基盤を整える。`,
+        aiStrategySummary: `${commanderName}（${rulePersonality}）が伐採所と道路を整備し内政を開始。`,
+        aiThought: `${rulePersonality}として自国の木材生産基盤を整える。`,
         aiPlannedAction: 'idle',
         aiActionQueue: [],
         aiCommanderActions: [],
@@ -4634,17 +4711,26 @@ export class GameEngine {
         aiReason: 'ルール方式による敵国行動開始。',
         lastRallyDay: -1,
       };
-        this.nations.push(newNat);
+      this.nations.push(newNat);
+      if (!lShapedOk || !this.areBuildingsConnectedByRoad(capPlaced, lumberBld)) {
+        this.tryAiConnectBuildingsByRoad(newNat, true);
+      }
 
-        const capBld = this.buildings.find((b) => b.nationId === palette.id && b.type === 'capital');
-        if (capBld && this.map) {
-          const extSpots = getCapitalGateExteriorSpots(capBld, this.map.size);
-          for (let ci = 0; ci < GAME_CONFIG.enemies.initialPopulation; ci++) {
-            const sp = extSpots[ci % extSpots.length];
-            this.spawnCivilianActor(sp.wx, capBld.baseHeight, sp.wz, palette.id);
+      const capBld = this.buildings.find((b) => b.nationId === palette.id && b.type === 'capital');
+      if (capBld && this.map) {
+        const extSpots = getCapitalGateExteriorSpots(capBld, this.map.size);
+        for (let ci = 0; ci < GAME_CONFIG.enemies.initialPopulation; ci++) {
+          const sp = extSpots[ci % extSpots.length];
+          const civ = this.spawnCivilianActor(sp.wx, capBld.baseHeight, sp.wz, palette.id);
+          if (ci < 2) {
+            civ.job = 'lumberjack';
+            civ.workBuildingId = lumberBld.id;
+          } else if (ci < 4) {
+            civ.job = 'carrier';
           }
         }
-      });
+      }
+    });
 
     // 仕様書13：全敵国の領土を確定させてから町づくり計画を生成（t.nationId 未設定でスロット0になる不具合を防止）
     if (this.map) {
@@ -5167,7 +5253,8 @@ export class GameEngine {
       (bid) => {
         const b = this.buildingByIdMap.get(bid);
         return Boolean(b && (b.type === 'gate_small' || b.type === 'gate_large'));
-      }
+      },
+      (ntx, ntz) => this.isNearCarrierHubOrAllowed(ntx, ntz, actorNationId, allowBuildingIds)
     );
   };
 
@@ -5750,6 +5837,8 @@ export class GameEngine {
             return this.canEnterBuildingTile(bid, tx, tz, c.nationId);
           },
           isTileBlocked: allowCarrierRoad ? undefined : this.isBlockedFromCapitalCarrierRoad,
+          isNearAllowedBuilding: (ntx, ntz) =>
+            this.isNearCarrierHubOrAllowed(ntx, ntz, c.nationId, effectiveAllowIds),
         }
       );
       c.routeGoalX = goalX;
@@ -8390,8 +8479,120 @@ export class GameEngine {
     return true;
   }
 
-  /** ver.0.26：AI国の建物を宮廷/既存道路網へ道・橋で自動接続（伐採所等が川向こうでも必ず接続） */
-  private tryAiConnectBuildingsByRoad(nation: NationState): boolean {
+  /** 他国のカギ括弧状（L字型）道路敷設ヘルパー（斜め接続時に直線ではなく直角L字で道を建設） */
+  private buildLShapedRoadBetween(
+    tx0: number,
+    tz0: number,
+    tx1: number,
+    tz1: number,
+    nationId: number,
+    freeCost = false
+  ): boolean {
+    if (!this.map) return false;
+    const size = this.map.size;
+    const roadCost = GAME_CONFIG.buildings.road.cost.wood ?? 2;
+    const bridgeCost = GAME_CONFIG.buildings.bridge.cost.wood ?? 10;
+    const nat = this.nations.find((n) => n.id === nationId);
+
+    // Option 1: X軸方向を先に進み、次にZ軸方向に進む（起点タイルも含めて隙間を防ぐ）
+    const path1: Array<{ tx: number; tz: number }> = [{ tx: tx0, tz: tz0 }];
+    let cx = tx0;
+    let cz = tz0;
+    const stepX = tx1 > cx ? 1 : tx1 < cx ? -1 : 0;
+    const stepZ = tz1 > cz ? 1 : tz1 < cz ? -1 : 0;
+    while (cx !== tx1) {
+      cx += stepX;
+      path1.push({ tx: cx, tz: cz });
+    }
+    while (cz !== tz1) {
+      cz += stepZ;
+      path1.push({ tx: cx, tz: cz });
+    }
+
+    // Option 2: Z軸方向を先に進み、次にX軸方向に進む（起点タイルも含めて隙間を防ぐ）
+    const path2: Array<{ tx: number; tz: number }> = [{ tx: tx0, tz: tz0 }];
+    cx = tx0;
+    cz = tz0;
+    while (cz !== tz1) {
+      cz += stepZ;
+      path2.push({ tx: cx, tz: cz });
+    }
+    while (cx !== tx1) {
+      cx += stepX;
+      path2.push({ tx: cx, tz: cz });
+    }
+
+    const endpointBuildings = new Set<string>();
+    if (inBounds(tx0, tz0, size)) {
+      const b0 = this.map.tiles[getTileIndex(tx0, tz0, size)].buildingId;
+      if (b0) endpointBuildings.add(b0);
+    }
+    if (inBounds(tx1, tz1, size)) {
+      const b1 = this.map.tiles[getTileIndex(tx1, tz1, size)].buildingId;
+      if (b1) endpointBuildings.add(b1);
+    }
+
+    const evalPath = (path: Array<{ tx: number; tz: number }>): { ok: boolean; score: number } => {
+      let score = 0;
+      let prevH = inBounds(tx0, tz0, size)
+        ? this.map!.tiles[getTileIndex(tx0, tz0, size)].height
+        : 0;
+      for (const p of path) {
+        if (!inBounds(p.tx, p.tz, size)) return { ok: false, score: Infinity };
+        const t = this.map!.tiles[getTileIndex(p.tx, p.tz, size)];
+        if (t.buildingId !== null && !endpointBuildings.has(t.buildingId)) {
+          const b = this.buildingByIdMap.get(t.buildingId);
+          if (b && b.type !== 'road' && b.type !== 'bridge' && b.type !== 'gate_small' && b.type !== 'gate_large') {
+            return { ok: false, score: Infinity };
+          }
+        }
+        if (this.isMountainOrSnowTile(t)) return { ok: false, score: Infinity };
+        const isWater = t.biome === 'water' || t.isRiver;
+        const maxUp = isWater ? 1.25 : 0.6;
+        if (Math.abs(t.height - prevH) > maxUp) return { ok: false, score: Infinity };
+        prevH = t.height;
+        score += isWater ? 3 : 1;
+      }
+      return { ok: true, score };
+    };
+
+    const e1 = evalPath(path1);
+    const e2 = evalPath(path2);
+    let chosen: Array<{ tx: number; tz: number }> | null = null;
+    if (e1.ok && (!e2.ok || e1.score <= e2.score)) {
+      chosen = path1;
+    } else if (e2.ok) {
+      chosen = path2;
+    }
+
+    if (!chosen || chosen.length === 0) return false;
+
+    let builtAny = false;
+    for (const p of chosen) {
+      const t = this.map.tiles[getTileIndex(p.tx, p.tz, size)];
+      if (t.buildingId !== null || t.road !== 'none') continue;
+      const isWater = t.biome === 'water' || t.isRiver;
+      const cost = isWater ? bridgeCost : roadCost;
+      if (!freeCost && nat?.resources && nat.resources.wood < cost) break;
+      if (!freeCost && nat?.resources) {
+        this.deductFromNationStorage(nationId, 'wood', cost);
+      }
+      t.road = isWater ? 'bridge' : 'road';
+      t.roadNationId = nationId;
+      this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
+      builtAny = true;
+    }
+
+    if (builtAny) {
+      this.terrainVisuals?.rebuildRoads();
+      this.recomputeTileDevelopment();
+      this.invalidateAllCitizenRoutes();
+    }
+    return builtAny;
+  }
+
+  /** ver.0.26：AI国の建物を宮廷/既存道路網へカギ括弧状（L字型）の道・橋で自動接続 */
+  private tryAiConnectBuildingsByRoad(nation: NationState, freeCost = false): boolean {
     if (!this.map || !nation.resources) return false;
     const size = this.map.size;
     const cap = this.buildings.find((b) => b.nationId === nation.id && b.type === 'capital' && b.completed);
@@ -8412,7 +8613,12 @@ export class GameEngine {
     const gx = unconnected.originX + Math.floor(tSpan.spanX / 2);
     const gz = unconnected.originZ + Math.floor(tSpan.spanZ / 2);
 
-    // 簡易BFSで道・橋を敷設可能な最短ルートを探す
+    // 1. まずカギ括弧状（L字型）の道路敷設を試みる
+    if (this.buildLShapedRoadBetween(sx, sz, gx, gz, nation.id, freeCost)) {
+      return true;
+    }
+
+    // 2. 障害物等がある場合は斜め移動なしの4方向直角BFSで道・橋を敷設
     const maxVisited = 2600;
     const visited = new Uint8Array(size * size);
     const parent = new Int32Array(size * size).fill(-1);
@@ -8437,7 +8643,8 @@ export class GameEngine {
         break;
       }
       const curT = this.map.tiles[cur];
-      for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]) {
+      // 斜め移動は行わず、直角（4方向）のみでカギ括弧状に接続する
+      for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
         const nx = cx + dx;
         const nz = cz + dz;
         if (!inBounds(nx, nz, size)) continue;
@@ -8471,8 +8678,10 @@ export class GameEngine {
       if (t.buildingId !== null || t.road !== 'none') continue;
       const isWater = t.biome === 'water' || t.isRiver;
       const cost = isWater ? bridgeCost : roadCost;
-      if (nation.resources.wood < cost) break;
-      this.deductFromNationStorage(nation.id, 'wood', cost);
+      if (!freeCost && nation.resources.wood < cost) break;
+      if (!freeCost) {
+        this.deductFromNationStorage(nation.id, 'wood', cost);
+      }
       t.road = isWater ? 'bridge' : 'road';
       t.roadNationId = nation.id;
       this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
@@ -14071,7 +14280,14 @@ export class GameEngine {
               c.rig.updateMotion(dtSim, 'idle', c.phase);
               if (c.carrierWorkTimerHours >= c.carrierWorkTotalHours) {
                 const res = src.storedResource;
-                const space = Math.max(0, ownerCaps[res] - ownerRes[res]);
+                const plannedDest = c.carryDestId ? buildingById.get(c.carryDestId) ?? null : null;
+                const isYardDest =
+                  plannedDest &&
+                  ((plannedDest.type === 'wood_yard' && res === 'wood') ||
+                    (plannedDest.type === 'stone_yard' && res === 'stone'));
+                const space = isYardDest
+                  ? Math.max(0, (GAME_CONFIG.buildings[plannedDest.type].localStorageCap ?? 300) - plannedDest.storedAmount)
+                  : Math.max(0, ownerCaps[res] - ownerRes[res]);
                 const take = Math.min(c.carrierPendingAmount, Math.floor(src.storedAmount), space);
                 if (take > 0) {
                   src.storedAmount -= take;
@@ -14191,6 +14407,14 @@ export class GameEngine {
             const isValidDest = (b: BuildingInstance | null): b is BuildingInstance => {
               if (!b || b.nationId !== c.nationId || !b.completed) return false;
               if (fromProd) {
+                if (res === 'wood' && b.type === 'wood_yard') {
+                  const yCap = GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300;
+                  return b.storedAmount < yCap;
+                }
+                if (res === 'stone' && b.type === 'stone_yard') {
+                  const yCap = GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300;
+                  return b.storedAmount < yCap;
+                }
                 return (b.type === 'capital' || b.type === 'warehouse') && this.getStorageBuildingFree(b, res) > 0;
               }
               if (b.type === 'market') {
@@ -14245,7 +14469,7 @@ export class GameEngine {
                 dtHours,
                 destAllow,
                 true,
-                true
+                isCarrierOnRoadNet()
               );
               if (!mv.reachable) {
                 c.destination = `道路未接続：${c.routeUnreachableReason ?? '道が必要'}`;
@@ -14267,7 +14491,7 @@ export class GameEngine {
             }
           } else {
             // D. 道路接続された集荷先と搬入先のペアを厳密選定
-            //    ①生産所(farm/lumber/quarry/fishery) → 宮廷/倉庫
+            //    ①生産所(farm/lumber/quarry/fishery) → 資材置き場/宮廷/倉庫
             //    ②宮廷/倉庫 → 市場(food)・木材置き場(wood)・石材置き場(stone)
             const prevSrcId = c.carrySourceId;
             let src = c.carrySourceId ? buildingById.get(c.carrySourceId) ?? null : null;
@@ -14301,6 +14525,15 @@ export class GameEngine {
               return null;
             };
             const pickStorageDestForProducer = (pBld: BuildingInstance, res: ResourceKey): BuildingInstance | null => {
+              if (res === 'wood') {
+                for (const d of needWoodYardBlds) {
+                  if (this.areBuildingsConnectedByRoad(pBld, d)) return d;
+                }
+              } else if (res === 'stone') {
+                for (const d of needStoneYardBlds) {
+                  if (this.areBuildingsConnectedByRoad(pBld, d)) return d;
+                }
+              }
               for (const d of storageBlds) {
                 if (this.getStorageBuildingFree(d, res) > 0 && this.areBuildingsConnectedByRoad(pBld, d)) {
                   return d;
@@ -14317,27 +14550,64 @@ export class GameEngine {
                 if (!b.storedResource || b.storedAmount < 1) return null;
                 const d = pickStorageDestForProducer(b, b.storedResource);
                 if (!d) return null;
-                const space = Math.max(0, ownerCaps[b.storedResource] - ownerRes[b.storedResource]);
+                const space =
+                  d.type === 'wood_yard' || d.type === 'stone_yard'
+                    ? Math.max(0, (GAME_CONFIG.buildings[d.type].localStorageCap ?? 300) - d.storedAmount)
+                    : Math.max(0, ownerCaps[b.storedResource] - ownerRes[b.storedResource]);
                 if (space <= 0) return null;
                 return { res: b.storedResource, fromProd: true, dest: d, avail: Math.floor(b.storedAmount), space };
               }
               if (b.type === 'capital' || b.type === 'warehouse') {
                 const st = this.ensureStorageBuildingInit(b);
-                const candidates: Array<{ res: ResourceKey; avail: number; cap: number; cur: number }> = [
-                  { res: 'food', avail: Math.floor(st.food), cap: GAME_CONFIG.economy.marketStorageCap, cur: 0 },
+                const assignedResCounts: Record<ResourceKey, number> = { gold: 0, food: 0, wood: 0, stone: 0 };
+                for (const other of this.citizens) {
+                  if (other === c || other.nationId !== c.nationId || other.job !== 'carrier') continue;
+                  if (other.carryingResource) assignedResCounts[other.carryingResource]++;
+                }
+                const constructingNeedingWood = this.buildings.some(
+                  (tb) =>
+                    tb.nationId === c.nationId &&
+                    !tb.completed &&
+                    !tb.supplyExempt &&
+                    (tb.suppliedResources?.wood ?? 0) < (GAME_CONFIG.buildings[tb.type].cost.wood ?? 0)
+                );
+                const candidates: Array<{ res: ResourceKey; avail: number; cap: number; cur: number; urgency: number }> = [
+                  {
+                    res: 'food',
+                    avail: Math.floor(st.food),
+                    cap: GAME_CONFIG.economy.marketStorageCap,
+                    cur: 0,
+                    urgency:
+                      (needMarketBlds[0]
+                        ? (GAME_CONFIG.economy.marketStorageCap - needMarketBlds[0].storedAmount) /
+                          GAME_CONFIG.economy.marketStorageCap
+                        : 0) - assignedResCounts.food * 0.5,
+                  },
                   {
                     res: 'wood',
                     avail: Math.floor(st.wood),
                     cap: GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300,
                     cur: 0,
+                    urgency:
+                      (needWoodYardBlds[0]
+                        ? (300 - needWoodYardBlds[0].storedAmount) / 300
+                        : 0) +
+                      (constructingNeedingWood ? 2.0 : 0) +
+                      (needWoodYardBlds[0] && needWoodYardBlds[0].storedAmount <= 0 ? 1.5 : 0) -
+                      assignedResCounts.wood * 0.5,
                   },
                   {
                     res: 'stone',
                     avail: Math.floor(st.stone),
                     cap: GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300,
                     cur: 0,
+                    urgency:
+                      (needStoneYardBlds[0]
+                        ? (300 - needStoneYardBlds[0].storedAmount) / 300
+                        : 0) - assignedResCounts.stone * 0.5,
                   },
                 ];
+                candidates.sort((c1, c2) => c2.urgency - c1.urgency);
                 for (const cand of candidates) {
                   if (cand.avail < 1) continue;
                   const d = pickRoadConnectedDestForStorage(b, cand.res);
