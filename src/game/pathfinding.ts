@@ -745,8 +745,8 @@ export function areBuildingsRoadConnected(
       if (bx < 0 || bz < 0 || bx >= size || bz >= size) continue;
       const bt = map.tiles[bz * size + bx];
       if (bt.buildingId !== srcId || !isWalkableSrcDestTile(srcId, bx, bz)) continue;
-      for (let oz = -1; oz <= 1; oz++) {
-        for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -2; oz <= 2; oz++) {
+        for (let ox = -2; ox <= 2; ox++) {
           if (ox === 0 && oz === 0) continue;
           const nx = bx + ox;
           const nz = bz + oz;

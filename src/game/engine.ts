@@ -8071,8 +8071,11 @@ export class GameEngine {
   private getNationHousingCap(nationId: number): number {
     let cap = 0;
     for (const b of this.buildings) {
-      if (b.nationId !== nationId || !b.completed) continue;
-      cap += GAME_CONFIG.buildings[b.type].housingBonus;
+      if (b.nationId !== nationId) continue;
+      const bCfg = GAME_CONFIG.buildings[b.type];
+      if (bCfg && bCfg.housingBonus > 0) {
+        cap += bCfg.housingBonus;
+      }
     }
     return cap;
   }
