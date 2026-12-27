@@ -793,6 +793,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           e.preventDefault();
           onConfirmPlacement();
         }
+      } else if (
+        showPerfOverlay &&
+        e.shiftKey &&
+        e.code === 'KeyP' &&
+        document.activeElement?.tagName !== 'INPUT'
+      ) {
+        e.preventDefault();
+        engineRef.current?.resetPerfPeaks();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1139,38 +1147,78 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* パフォーマンス指標オーバーレイ（仕様書16：右下端＋原因調査トグル） */}
       {showPerfOverlay && snap.perf && (
         <div
-          className="ui-panel pointer-events-auto fixed right-2 bottom-[68px] md:right-3 md:bottom-3 z-40 w-[232px] sm:w-[258px] rounded border border-[#594f40]/85 bg-[#1c1a17]/95 px-2.5 py-2 text-[10px] sm:text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.65)]"
+          className="ui-panel pointer-events-auto fixed right-2 bottom-[68px] md:right-3 md:bottom-3 z-40 w-[268px] sm:w-[308px] max-h-[75vh] overflow-y-auto rounded border border-[#594f40]/85 bg-[#1c1a17]/95 px-2.5 py-2 text-[10px] sm:text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.65)]"
           data-ui-block="true"
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
         >
-          <div className="mb-1 border-b border-[#3b352c] pb-1 text-[10px] font-bold tracking-wider text-[#d4af6a]">
-            負荷計測・原因調査
+          <div className="mb-1 flex items-center justify-between border-b border-[#3b352c] pb-1">
+            <span className="text-[10px] font-bold tracking-wider text-[#d4af6a]">
+              負荷計測・原因調査
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                engineRef.current?.resetPerfPeaks();
+              }}
+              className="cursor-pointer rounded border border-[#594f40] bg-[#2a251d] px-1.5 py-0.5 text-[9px] text-[#e5dccb] hover:bg-[#3a3226]"
+              title="最大値をリセット (Shift+P)"
+            >
+              最大リセット
+            </button>
           </div>
           <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 tabular-nums">
             <div>FPS: <span className="font-bold text-[#eab308]">{snap.perf.fps}</span></div>
+            <div>速度: <span className="font-bold text-[#eab308]">×{snap.perf.speedMultiplier ?? 0}</span></div>
             <div>描画回数: <span className="font-bold text-[#eab308]">{snap.perf.drawCalls}</span></div>
-            <div className="col-span-2">
-              三角形数: <span className="font-bold text-[#eab308]">{(snap.perf.triangles ?? 0).toLocaleString()}</span>
-            </div>
+            <div>三角形数: <span className="font-bold text-[#eab308]">{(snap.perf.triangles ?? 0).toLocaleString()}</span></div>
             <div>総人数: <span className="font-bold text-[#eab308]">{snap.perf.citizenCount}名</span></div>
             <div>兵士数: <span className="font-bold text-[#eab308]">{snap.perf.soldierCount ?? 0}名</span></div>
-            <div>計算: <span className="font-bold text-[#eab308]">{snap.perf.computeMs ?? 0}ms</span></div>
+            <div>計算: <span className="font-bold text-[#eab308]">{snap.perf.computeMs ?? 0}ms</span> <span className="text-[9px] text-[#a89f8e]">(最大{snap.perf.maxComputeMs ?? 0})</span></div>
             <div>描画: <span className="font-bold text-[#eab308]">{snap.perf.renderMs}ms</span></div>
             <div>UI更新: <span className="font-bold text-[#eab308]">{snap.perf.uiUpdateMs ?? 0}ms</span></div>
             <div>探索回数: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingCount ?? 0}</span></div>
+            <div className="col-span-2">
+              反復: <span className="font-bold text-[#eab308]">{snap.perf.substepsLastFrame ?? 0}回/コマ</span>
+              <span className="text-[9px] text-[#a89f8e]"> ({snap.perf.substepsPerSec ?? 0}回/秒・最大{snap.perf.maxSubstepsPerFrame ?? 0}回)</span>
+            </div>
             <div className="col-span-2">
               解像度: <span className="font-bold text-[#eab308]">{snap.perf.renderWidth ?? 0}×{snap.perf.renderHeight ?? 0}</span>
               {' '} / PR <span className="font-bold text-[#eab308]">{snap.perf.pixelRatio ?? 1}</span>
               <span className="text-[#a89f8e]"> (端末{snap.perf.devicePixelRatio ?? 1})</span>
             </div>
-            <div>経路探索: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingMs}ms</span></div>
-            <div>索敵: <span className="font-bold text-[#eab308]">{snap.perf.enemySearchMs ?? 0}ms</span></div>
-            <div>衝突回避: <span className="font-bold text-[#eab308]">{snap.perf.collisionMs ?? 0}ms</span></div>
-            <div>視界判定: <span className="font-bold text-[#eab308]">{snap.perf.visionMs}ms</span></div>
-            <div>演出FX: <span className="font-bold text-[#eab308]">{snap.perf.fxMs ?? 0}ms</span></div>
           </div>
+          {snap.perf.breakdown && snap.perf.breakdown.length > 0 && (
+            <div className="mt-1.5 border-t border-[#3b352c] pt-1">
+              <div className="mb-0.5 grid grid-cols-[1fr_44px_46px_46px] gap-1 text-[9px] text-[#a89f8e] tabular-nums">
+                <div>処理内訳</div>
+                <div className="text-right">現在ms</div>
+                <div className="text-right">回/秒</div>
+                <div className="text-right">最大ms</div>
+              </div>
+              <div className="space-y-0.5 tabular-nums">
+                {snap.perf.breakdown.map((row) => (
+                  <div
+                    key={row.key}
+                    className={`grid grid-cols-[1fr_44px_46px_46px] gap-1 text-[9px] ${
+                      row.ms >= 10 || row.maxMs >= 25
+                        ? 'text-red-300'
+                        : row.ms >= 2 || row.maxMs >= 8
+                          ? 'text-amber-200'
+                          : 'text-[#dfd7c8]'
+                    }`}
+                  >
+                    <div className="truncate">{row.label}</div>
+                    <div className="text-right font-bold">{row.ms.toFixed(2)}</div>
+                    <div className="text-right text-[#b8afa0]">{row.callsPerSec.toFixed(0)}</div>
+                    <div className="text-right">{row.maxMs.toFixed(2)}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {snap.perf.debugToggles && (
             <div className="mt-1.5 border-t border-[#3b352c] pt-1.5">
               <div className="mb-1 text-[9px] text-[#a89f8e]">個別切替（調査用）</div>

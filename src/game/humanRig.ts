@@ -11,6 +11,11 @@ import type { HumanJob, WeaponType } from './config';
 
 export const HEAD_MAX_YAW_RAD = THREE.MathUtils.degToRad(60);
 
+let skipRigMotionFlag = false;
+export function setSkipRigMotionUpdate(skip: boolean): void {
+  skipRigMotionFlag = skip;
+}
+
 export interface HumanJoints {
   body: THREE.Group;
   torso: THREE.Group;
@@ -807,6 +812,7 @@ export function createHumanRig(
   };
 
   const updateMotion = (_dt: number, motion: HumanMotion, timePhase: number) => {
+    if (skipRigMotionFlag) return;
     if (motion === 'sleep') {
       const breath = Math.sin(timePhase * 0.65);
       body.position.set(0, 0.11, 0);

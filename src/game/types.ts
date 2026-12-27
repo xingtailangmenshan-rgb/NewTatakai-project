@@ -604,6 +604,28 @@ export interface RenderDebugOptions {
   terrain: boolean;
 }
 
+export type PerfCategoryKey =
+  | 'jobSelect'
+  | 'treeReach'
+  | 'carrierAssign'
+  | 'marketHunger'
+  | 'aiNations'
+  | 'development'
+  | 'inspection'
+  | 'vision'
+  | 'pathfinding'
+  | 'enemySearch'
+  | 'collision'
+  | 'fx';
+
+export interface PerfCategoryStat {
+  key: PerfCategoryKey;
+  label: string;
+  ms: number;
+  callsPerSec: number;
+  maxMs: number;
+}
+
 export interface GamePerfSnapshot {
   fps: number;
   drawCalls: number;
@@ -612,17 +634,23 @@ export interface GamePerfSnapshot {
   soldierCount: number;
   pathfindingCount: number;
   computeMs: number;
+  maxComputeMs: number;
   renderMs: number;
   uiUpdateMs: number;
   renderWidth: number;
   renderHeight: number;
   pixelRatio: number;
   devicePixelRatio: number;
+  speedMultiplier: number;
+  substepsLastFrame: number;
+  substepsPerSec: number;
+  maxSubstepsPerFrame: number;
   pathfindingMs: number;
   enemySearchMs: number;
   collisionMs: number;
   visionMs: number;
   fxMs: number;
+  breakdown: PerfCategoryStat[];
   debugToggles: RenderDebugOptions;
 }
 

@@ -144,6 +144,8 @@ import type {
   InvasionTargetItem,
   MapData,
   NationState,
+  PerfCategoryKey,
+  PerfCategoryStat,
   PlacementValidation,
   RenderDebugOptions,
   RescueLogEntry,
@@ -168,6 +170,7 @@ import {
   createHumanRig,
   HEAD_MAX_YAW_RAD,
   setSharedHumanAtmosphereTint,
+  setSkipRigMotionUpdate,
   type HumanMotion,
   type HumanRig,
 } from './humanRig';
@@ -586,8 +589,60 @@ export class GameEngine {
   private lastPathMs = 0;
   private lastPathCount = 0;
   private lastComputeMs = 0;
+  private maxComputeMs = 0;
   private lastUiUpdateMs = 0;
   private currentFps = 60;
+  private lastSubstepsFrame = 0;
+  private maxSubstepsFrame = 0;
+  private substepsWindowCount = 0;
+  private substepsPerSec = 0;
+  private perfWindowStartMs = performance.now();
+  private readonly perfLabels: Record<PerfCategoryKey, string> = {
+    jobSelect: '仕事・行き先選択',
+    treeReach: '到達できる木・岩',
+    carrierAssign: '荷運び割当・搬入',
+    marketHunger: '市場と食事',
+    aiNations: '他国の判断',
+    development: '発展度・需要・供給',
+    inspection: '調査表示の更新',
+    vision: '視界判定',
+    pathfinding: '経路探索',
+    enemySearch: '索敵',
+    collision: '衝突回避',
+    fx: '演出FX',
+  };
+  private readonly perfOrder: PerfCategoryKey[] = [
+    'carrierAssign',
+    'treeReach',
+    'jobSelect',
+    'marketHunger',
+    'aiNations',
+    'development',
+    'inspection',
+    'pathfinding',
+    'vision',
+    'enemySearch',
+    'collision',
+    'fx',
+  ];
+  private perfFrameMs: Record<PerfCategoryKey, number> = {
+    jobSelect: 0,
+    treeReach: 0,
+    carrierAssign: 0,
+    marketHunger: 0,
+    aiNations: 0,
+    development: 0,
+    inspection: 0,
+    vision: 0,
+    pathfinding: 0,
+    enemySearch: 0,
+    collision: 0,
+    fx: 0,
+  };
+  private perfLastMs: Record<PerfCategoryKey, number> = { ...this.perfFrameMs };
+  private perfWindowCalls: Record<PerfCategoryKey, number> = { ...this.perfFrameMs };
+  private perfCallsPerSec: Record<PerfCategoryKey, number> = { ...this.perfFrameMs };
+  private perfMaxMs: Record<PerfCategoryKey, number> = { ...this.perfFrameMs };
   private renderDebugOptions: RenderDebugOptions = {
     shadows: true,
     lowRes: false,
@@ -599,6 +654,24 @@ export class GameEngine {
   private soldierGrid = new Map<number, CitizenActor[]>();
   private soldierGridPool: CitizenActor[][] = [];
   private squadPathCache = new Map<string, { goalKey: string; path: PathNode[]; createdAtHours: number }>();
+  private roadNetworkVersion = 1;
+  private roadConnCache = new Map<string, boolean>();
+  private cachedExtMask: Uint8Array | null = null;
+  private cachedExtMaskVer = -1;
+  private cachedGateSpots = new Map<string, Array<{ wx: number; wz: number }>>();
+  private cachedHubRectsVer = -1;
+  private cachedHubRectsByNation = new Map<number, Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>>();
+  private stepStaffedMerchantsByMarket = new Map<string, CitizenActor[]>();
+  private stepCarrierBldsByNation = new Map<
+    number,
+    {
+      myCompleted: BuildingInstance[];
+      storageBlds: BuildingInstance[];
+      needMarketBlds: BuildingInstance[];
+      needWoodYardBlds: BuildingInstance[];
+      needStoneYardBlds: BuildingInstance[];
+    }
+  >();
   private pathCallsThisFrame = 0;
   private readonly MAX_PATHS_PER_FRAME = 6;
   private readonly SOLDIER_GRID_CELL = 8;
@@ -621,10 +694,37 @@ export class GameEngine {
   private cheatSpawnNationId = 0;
   private cheatSpawnWeapon: WeaponType = 'spear';
 
+  private recordPerfSample(key: PerfCategoryKey, ms: number, calls = 1): void {
+    this.perfFrameMs[key] += ms;
+    this.perfWindowCalls[key] += calls;
+    if (ms > this.perfMaxMs[key]) {
+      this.perfMaxMs[key] = ms;
+    }
+  }
+
+  private measurePerf<T>(key: PerfCategoryKey, fn: () => T): T {
+    const t0 = performance.now();
+    const res = fn();
+    this.recordPerfSample(key, performance.now() - t0, 1);
+    return res;
+  }
+
+  public resetPerfPeaks(): void {
+    this.maxComputeMs = 0;
+    this.maxSubstepsFrame = 0;
+    for (const k of this.perfOrder) {
+      this.perfMaxMs[k] = 0;
+    }
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+  }
+
   private measureVision<T>(fn: () => T): T {
     const t0 = performance.now();
     const res = fn();
-    this.visionTimeMsAcc += performance.now() - t0;
+    const elapsed = performance.now() - t0;
+    this.visionTimeMsAcc += elapsed;
+    this.recordPerfSample('vision', elapsed, 1);
     return res;
   }
 
@@ -3246,6 +3346,7 @@ export class GameEngine {
 
   private recomputeTileDevelopment(): void {
     if (!this.map) return;
+    const tDev0 = performance.now();
     const size = this.map.size;
     const tiles = this.map.tiles;
     for (let i = 0; i < tiles.length; i++) {
@@ -3310,6 +3411,7 @@ export class GameEngine {
         }
       }
     }
+    this.recordPerfSample('development', performance.now() - tDev0, 1);
   }
 
   /** 需要計算専用の居住可能数（民家の建設予定地が設置された段階で需要に即座に反映） */
@@ -3349,18 +3451,36 @@ export class GameEngine {
     return { demandPct, ratePerDay: Math.max(0, ratePerDay) };
   }
 
-  private isNearSameNationHub(tx: number, tz: number, nationId: number | undefined): boolean {
-    if (nationId === undefined) return false;
+  private ensureHubRectsCache(): void {
+    if (this.cachedHubRectsVer === this.roadNetworkVersion) return;
+    this.cachedHubRectsVer = this.roadNetworkVersion;
+    this.cachedHubRectsByNation.clear();
     for (const b of this.buildings) {
-      if (!b.completed || b.nationId !== nationId) continue;
+      if (!b.completed) continue;
       if (b.type !== 'capital' && b.type !== 'warehouse') continue;
       const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
-      if (
-        tx >= b.originX - 2 &&
-        tx <= b.originX + span.spanX + 1 &&
-        tz >= b.originZ - 2 &&
-        tz <= b.originZ + span.spanZ + 1
-      ) {
+      let list = this.cachedHubRectsByNation.get(b.nationId);
+      if (!list) {
+        list = [];
+        this.cachedHubRectsByNation.set(b.nationId, list);
+      }
+      list.push({
+        minX: b.originX - 2,
+        maxX: b.originX + span.spanX + 1,
+        minZ: b.originZ - 2,
+        maxZ: b.originZ + span.spanZ + 1,
+      });
+    }
+  }
+
+  private isNearSameNationHub(tx: number, tz: number, nationId: number | undefined): boolean {
+    if (nationId === undefined) return false;
+    this.ensureHubRectsCache();
+    const list = this.cachedHubRectsByNation.get(nationId);
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      if (tx >= r.minX && tx <= r.maxX && tz >= r.minZ && tz <= r.maxZ) {
         return true;
       }
     }
@@ -3393,9 +3513,20 @@ export class GameEngine {
 
   private areBuildingsConnectedByRoad(src: BuildingInstance, dest: BuildingInstance): boolean {
     if (!this.map) return false;
+    if (src.id === dest.id) return true;
+    const canCache = src.completed && dest.completed && src.nationId === dest.nationId;
+    const cacheKey = canCache
+      ? src.id < dest.id
+        ? `${src.nationId}:${src.id}|${dest.id}`
+        : `${src.nationId}:${dest.id}|${src.id}`
+      : '';
+    if (canCache) {
+      const hit = this.roadConnCache.get(cacheKey);
+      if (hit !== undefined) return hit;
+    }
     const sSpan = getBuildingWorldSpan(src.type, src.size, src.rotation, src.sizeX, src.sizeZ);
     const dSpan = getBuildingWorldSpan(dest.type, dest.size, dest.rotation, dest.sizeX, dest.sizeZ);
-    return areBuildingsRoadConnected(
+    const connected = areBuildingsRoadConnected(
       this.map,
       src.id,
       dest.id,
@@ -3414,6 +3545,10 @@ export class GameEngine {
       { x: dest.originX, z: dest.originZ, spanX: dSpan.spanX, spanZ: dSpan.spanZ },
       (t) => t.buildingId === null && this.isNearSameNationHub(t.x, t.z, src.nationId)
     );
+    if (canCache) {
+      this.roadConnCache.set(cacheKey, connected);
+    }
+    return connected;
   }
 
   private stepStorageYards(): void {
@@ -5505,7 +5640,11 @@ export class GameEngine {
   /** 入れないはずの場所・閉じ込められた人を、外につながる最寄りの通行可能な場所へ自動転送し記録 */
   private rescueTrappedCitizens(): void {
     if (!this.map) return;
-    const extMask = computeExteriorReachableMask(this.map, this.buildingByIdMap);
+    if (!this.cachedExtMask || this.cachedExtMaskVer !== this.roadNetworkVersion) {
+      this.cachedExtMask = computeExteriorReachableMask(this.map, this.buildingByIdMap);
+      this.cachedExtMaskVer = this.roadNetworkVersion;
+    }
+    const extMask = this.cachedExtMask;
     const half = this.map.size / 2;
     const cal = this.getCalendar();
     const timeText = `${cal.year}年${cal.month}月${cal.day}日 ${String(cal.hour).padStart(2, '0')}:${String(cal.minute).padStart(2, '0')}`;
@@ -5647,6 +5786,9 @@ export class GameEngine {
 
   /** 建物・道・橋・城門・外交の変化時に全経路を作り直す */
   private invalidateAllCitizenRoutes(): void {
+    this.roadNetworkVersion++;
+    this.roadConnCache.clear();
+    this.cachedGateSpots.clear();
     this.squadPathCache.clear();
     this.fallReturnCache.clear();
     for (const c of this.citizens) {
@@ -8304,12 +8446,12 @@ export class GameEngine {
         }
       }
       if (type === 'lumber' && this.terrainVisuals) {
-        if (this.terrainVisuals.countTreesInRadius(ox, oz, Math.max(w, d), GAME_CONFIG.economy.lumberChopRadius) <= 0) {
+        if (!this.terrainVisuals.hasTreesInRadius(ox, oz, Math.max(w, d), GAME_CONFIG.economy.lumberChopRadius)) {
           return null;
         }
       }
       if (type === 'quarry' && this.terrainVisuals) {
-        if (this.terrainVisuals.countRocksInRadius(ox, oz, Math.max(w, d), GAME_CONFIG.economy.quarryRadius) <= 0) {
+        if (!this.terrainVisuals.hasRocksInRadius(ox, oz, Math.max(w, d), GAME_CONFIG.economy.quarryRadius)) {
           return null;
         }
       }
@@ -12867,13 +13009,17 @@ export class GameEngine {
     this.intelUpdateAccumHours += dtHours;
     if (this.intelUpdateAccumHours >= 0.15) {
       this.intelUpdateAccumHours = 0;
-      this.updateNationIntel();
+      this.measurePerf('aiNations', () => {
+        this.updateNationIntel();
+      });
     }
     this.fieldJudgmentAccumHours += dtHours;
     if (this.fieldJudgmentAccumHours >= GAME_CONFIG.ai.fieldJudgmentIntervalHours) {
       this.fieldJudgmentAccumHours = 0;
-      this.measureVision(() => {
-        this.stepFieldJudgment();
+      this.measurePerf('aiNations', () => {
+        this.measureVision(() => {
+          this.stepFieldJudgment();
+        });
       });
     }
     void this.maybeRequestWarUpdate();
@@ -12995,13 +13141,19 @@ export class GameEngine {
       );
     }
     if (!(this.cheatActive && this.cheatFlags.freezeEnemies)) {
-      this.stepAiNations(dtHours, dayIndex);
+      this.measurePerf('aiNations', () => {
+        this.stepAiNations(dtHours, dayIndex);
+      });
     }
     this.stepActiveBattle(dtHours);
     this.stepBallistas(dtSim, dtHours);
-    this.stepStorageYards();
-    this.stepHousingDemandAndAutoBuild(dtHours);
-    this.updateVisionAndSpotting(dtSim, dtHours);
+    this.measurePerf('development', () => {
+      this.stepStorageYards();
+      this.stepHousingDemandAndAutoBuild(dtHours);
+    });
+    this.measureVision(() => {
+      this.updateVisionAndSpotting(dtSim, dtHours);
+    });
     this.updateGateDoors(dtSim);
     this.terrainVisuals?.regrowExpiredDecor(this.totalGameHours);
 
@@ -13119,11 +13271,46 @@ export class GameEngine {
     const scratchCitizens = this.scratchCitizens;
     scratchCitizens.length = 0;
     this.activeCitizenSet.clear();
+    this.stepStaffedMerchantsByMarket.clear();
     for (let i = 0; i < this.citizens.length; i++) {
       const cit = this.citizens[i];
       scratchCitizens.push(cit);
       this.activeCitizenSet.add(cit);
       if (cit.job === 'soldier') soldiersList.push(cit);
+      else if (cit.job === 'merchant' && cit.workBuildingId && cit.merchantStallIndex >= 0) {
+        let mList = this.stepStaffedMerchantsByMarket.get(cit.workBuildingId);
+        if (!mList) {
+          mList = [];
+          this.stepStaffedMerchantsByMarket.set(cit.workBuildingId, mList);
+        }
+        mList.push(cit);
+      }
+    }
+    this.stepCarrierBldsByNation.clear();
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (!b.completed) continue;
+      let grp = this.stepCarrierBldsByNation.get(b.nationId);
+      if (!grp) {
+        grp = {
+          myCompleted: [],
+          storageBlds: [],
+          needMarketBlds: [],
+          needWoodYardBlds: [],
+          needStoneYardBlds: [],
+        };
+        this.stepCarrierBldsByNation.set(b.nationId, grp);
+      }
+      grp.myCompleted.push(b);
+      if (b.type === 'capital' || b.type === 'warehouse') {
+        grp.storageBlds.push(b);
+      } else if (b.type === 'market' && b.storedAmount < GAME_CONFIG.economy.marketStorageCap) {
+        grp.needMarketBlds.push(b);
+      } else if (b.type === 'wood_yard' && b.storedAmount < (GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300)) {
+        grp.needWoodYardBlds.push(b);
+      } else if (b.type === 'stone_yard' && b.storedAmount < (GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300)) {
+        grp.needStoneYardBlds.push(b);
+      }
     }
     this.rebuildSoldierGrid(soldiersList);
 
@@ -14049,6 +14236,7 @@ export class GameEngine {
       c.rig.root.visible = true;
 
       // === 仕様書12：満腹度の減少（就寝時間外は1時間につき6〜10%ランダム減少・生活施設効果で最大28%軽減）と携行食糧消費 ===
+      const tMkt0 = !isSleepHours ? performance.now() : 0;
       if (!isSleepHours && dtHours > 0) {
         const hCfg = GAME_CONFIG.economy.hunger;
         const drainRate =
@@ -14129,10 +14317,8 @@ export class GameEngine {
                 ) {
                   continue;
                 }
-                const staffed = this.citizens.filter(
-                  (m) => m.nationId === c.nationId && m.job === 'merchant' && m.workBuildingId === b.id && m.merchantStallIndex >= 0
-                );
-                if (staffed.length === 0) continue;
+                const staffed = this.stepStaffedMerchantsByMarket.get(b.id);
+                if (!staffed || staffed.length === 0) continue;
                 const mc = this.getBuildingWorldCenter(b);
                 const d = Math.hypot(mc.wx - c.rig.root.position.x, mc.wz - c.rig.root.position.z);
                 if (d < bestDist) {
@@ -14209,10 +14395,14 @@ export class GameEngine {
             } else {
               c.phase += dtSim * (mv.distToGoal < 0.35 ? 1.8 : 9.0);
               c.rig.updateMotion(dtSim, mv.distToGoal < 0.35 ? 'idle' : 'walk', c.phase);
+              this.recordPerfSample('marketHunger', performance.now() - tMkt0, 1);
               continue;
             }
           }
         }
+      }
+      if (!isSleepHours) {
+        this.recordPerfSample('marketHunger', performance.now() - tMkt0, 1);
       }
 
       // === 仕様書12：商人（市場の屋台位置の青点に立って商売する） ===
@@ -14254,6 +14444,7 @@ export class GameEngine {
 
       // === 荷運び（自国の建物間・荷物位置緑点で1人ずつ積荷/荷下・均等配分・最寄り空き倉庫） ===
       if (c.job === 'carrier' && (isWorkHours || carrierBusyLoading)) {
+        const tCarry0 = performance.now();
         const carrySpeed = GAME_CONFIG.citizens.carrierSpeed;
         const unitHours = GAME_CONFIG.economy.carrierLoadHoursPerUnit;
         const ownerNat = c.nationId === 0 ? null : this.nations.find((n) => n.id === c.nationId) ?? null;
@@ -14307,6 +14498,7 @@ export class GameEngine {
                 this.clearCitizenRoute(c);
                 this.snapshotDirty = true;
               }
+              this.recordPerfSample('carrierAssign', performance.now() - tCarry0, 1);
               continue;
             }
           }
@@ -14362,6 +14554,7 @@ export class GameEngine {
                 this.clearCitizenRoute(c);
                 this.snapshotDirty = true;
               }
+              this.recordPerfSample('carrierAssign', performance.now() - tCarry0, 1);
               continue;
             }
           }
@@ -14487,6 +14680,7 @@ export class GameEngine {
               }
               c.phase += dtSim * 9.2;
               c.rig.updateMotion(dtSim, mv.reachable ? 'carry' : 'idle', c.phase);
+              this.recordPerfSample('carrierAssign', performance.now() - tCarry0, 1);
               continue;
             }
           } else {
@@ -14495,17 +14689,12 @@ export class GameEngine {
             //    ②宮廷/倉庫 → 市場(food)・木材置き場(wood)・石材置き場(stone)
             const prevSrcId = c.carrySourceId;
             let src = c.carrySourceId ? buildingById.get(c.carrySourceId) ?? null : null;
-            const myCompleted = this.buildings.filter((b) => b.nationId === c.nationId && b.completed);
-            const storageBlds = myCompleted.filter((b) => b.type === 'capital' || b.type === 'warehouse');
-            const needMarketBlds = myCompleted.filter(
-              (b) => b.type === 'market' && b.storedAmount < GAME_CONFIG.economy.marketStorageCap
-            );
-            const needWoodYardBlds = myCompleted.filter(
-              (b) => b.type === 'wood_yard' && b.storedAmount < (GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300)
-            );
-            const needStoneYardBlds = myCompleted.filter(
-              (b) => b.type === 'stone_yard' && b.storedAmount < (GAME_CONFIG.buildings.stone_yard.localStorageCap ?? 300)
-            );
+            const grp = this.stepCarrierBldsByNation.get(c.nationId);
+            const myCompleted = grp?.myCompleted ?? [];
+            const storageBlds = grp?.storageBlds ?? [];
+            const needMarketBlds = grp?.needMarketBlds ?? [];
+            const needWoodYardBlds = grp?.needWoodYardBlds ?? [];
+            const needStoneYardBlds = grp?.needStoneYardBlds ?? [];
 
             const pickRoadConnectedDestForStorage = (
               sBld: BuildingInstance,
@@ -14720,6 +14909,7 @@ export class GameEngine {
               }
               c.phase += dtSim * 9.0;
               c.rig.updateMotion(dtSim, mv.reachable ? 'walk' : 'idle', c.phase);
+              this.recordPerfSample('carrierAssign', performance.now() - tCarry0, 1);
               continue;
             } else {
               c.carrierPhase = 'idle';
@@ -14727,6 +14917,7 @@ export class GameEngine {
             }
           }
         }
+        this.recordPerfSample('carrierAssign', performance.now() - tCarry0, 1);
       } else if (c.job === 'carrier') {
         this.releaseActorPoints(c.id);
         c.carrySourceId = null;
@@ -14735,6 +14926,8 @@ export class GameEngine {
       }
 
       // === 農夫・木こり・石工・漁師の現地作業（農夫は沼地固定速度、漁師は漁船乗船） ===
+      const tJob0 = performance.now();
+      try {
       if (workBld && (c.job === 'farmer' || c.job === 'lumberjack' || c.job === 'miner' || c.job === 'fisherman')) {
         if (c.job === 'fisherman' && workBld.type === 'fishery' && workBld.completed) {
           const activeBoat = workBld.fishingBoats?.find(
@@ -14885,6 +15078,7 @@ export class GameEngine {
         // 2. 作業対象の選定・予約（木こり＆石工は自分に近いマスを選び・他木回避）
         if (c.workPhase === 'idle') {
           if (c.job === 'lumberjack' && this.terrainVisuals) {
+            const tTree0 = performance.now();
             const reserved = this.getBlockedWorkTargetIds(c.id);
             const tree = this.terrainVisuals.findNearestTree(
               workBld.originX,
@@ -14894,6 +15088,7 @@ export class GameEngine {
               reserved
             );
             if (!tree) {
+              this.recordPerfSample('treeReach', performance.now() - tTree0, 1);
               c.destination = '周囲に木なし（待機）';
               c.phase += dtSim * 2.0;
               c.rig.updateMotion(dtSim, 'idle', c.phase);
@@ -14908,6 +15103,7 @@ export class GameEngine {
               c.rig.root.position.z,
               tree.id
             );
+            this.recordPerfSample('treeReach', performance.now() - tTree0, 1);
             if (!adj) {
               let blockedMap = this.unreachableWorkTargets.get(c.id);
               if (!blockedMap) {
@@ -14928,6 +15124,7 @@ export class GameEngine {
             c.workProgressHours = 0;
             this.clearCitizenRoute(c);
           } else if (c.job === 'miner' && this.terrainVisuals) {
+            const tRock0 = performance.now();
             const reserved = this.getBlockedWorkTargetIds(c.id);
             const rock = this.terrainVisuals.findNearestRock(
               workBld.originX,
@@ -14937,6 +15134,7 @@ export class GameEngine {
               reserved
             );
             if (!rock) {
+              this.recordPerfSample('treeReach', performance.now() - tRock0, 1);
               c.destination = '周囲に岩なし（待機）';
               c.phase += dtSim * 2.0;
               c.rig.updateMotion(dtSim, 'idle', c.phase);
@@ -14951,6 +15149,7 @@ export class GameEngine {
               c.rig.root.position.z,
               rock.id
             );
+            this.recordPerfSample('treeReach', performance.now() - tRock0, 1);
             if (!adj) {
               let blockedMap = this.unreachableWorkTargets.get(c.id);
               if (!blockedMap) {
@@ -15156,9 +15355,14 @@ export class GameEngine {
         anchorZ = hc.wz;
       } else if (ownCapBld && this.map) {
         c.destination = '宮廷の門外';
-        const gateSpots = getCapitalGateExteriorSpots(ownCapBld, this.map.size).filter((sp) =>
-          this.isOutsideBuildingWalkablePos(sp.wx, sp.wz, false, c.nationId)
-        );
+        const gKey = `${ownCapBld.id}:${c.nationId}`;
+        let gateSpots = this.cachedGateSpots.get(gKey);
+        if (!gateSpots) {
+          gateSpots = getCapitalGateExteriorSpots(ownCapBld, this.map.size).filter((sp) =>
+            this.isOutsideBuildingWalkablePos(sp.wx, sp.wz, false, c.nationId)
+          );
+          this.cachedGateSpots.set(gKey, gateSpots);
+        }
         if (gateSpots.length > 0) {
           const sp = gateSpots[c.slotIndex % gateSpots.length];
           anchorX = sp.wx;
@@ -15238,6 +15442,9 @@ export class GameEngine {
           c.rig.setHeadYaw(c.headYaw);
           c.rig.updateMotion(dtSim, 'walk', c.phase);
         }
+      }
+      } finally {
+        this.recordPerfSample('jobSelect', performance.now() - tJob0, 1);
       }
     }
 
@@ -15326,20 +15533,31 @@ export class GameEngine {
         ? GAME_CONFIG.time.speeds[this.speedIndex] * speedCheatMul
         : 0;
 
+    let steps = 0;
     if (speedMul > 0) {
       const fixedStep = GAME_CONFIG.simulation.fixedStepSec;
       this.simAccumulator += dtReal * speedMul;
-      let steps = 0;
       const maxSteps = GAME_CONFIG.simulation.maxSubstepsPerFrame;
-      while (this.simAccumulator >= fixedStep && steps < maxSteps) {
-        const dtHours = fixedStep / this.realSecondsPerGameHour;
-        this.stepSimulation(fixedStep, dtHours);
-        this.simAccumulator -= fixedStep;
-        steps++;
+      const plannedSteps = Math.min(maxSteps, Math.floor(this.simAccumulator / fixedStep));
+      try {
+        while (this.simAccumulator >= fixedStep && steps < maxSteps) {
+          setSkipRigMotionUpdate(steps < plannedSteps - 1);
+          const dtHours = fixedStep / this.realSecondsPerGameHour;
+          this.stepSimulation(fixedStep, dtHours);
+          this.simAccumulator -= fixedStep;
+          steps++;
+        }
+      } finally {
+        setSkipRigMotionUpdate(false);
       }
       if (steps >= maxSteps && this.simAccumulator > fixedStep * 4) {
         this.simAccumulator = fixedStep * 2;
       }
+    }
+    this.lastSubstepsFrame = steps;
+    this.substepsWindowCount += steps;
+    if (steps > this.maxSubstepsFrame) {
+      this.maxSubstepsFrame = steps;
     }
 
     // 選択リング位置同期
@@ -17057,17 +17275,32 @@ export class GameEngine {
         soldierCount: this.scratchSoldiers.length,
         pathfindingCount: this.lastPathCount,
         computeMs: Number(this.lastComputeMs.toFixed(2)),
+        maxComputeMs: Number(this.maxComputeMs.toFixed(2)),
         renderMs: Number(this.renderTimeMsAcc.toFixed(2)),
         uiUpdateMs: Number(this.lastUiUpdateMs.toFixed(2)),
         renderWidth: this.renderer?.domElement.width ?? 0,
         renderHeight: this.renderer?.domElement.height ?? 0,
         pixelRatio: Number((this.renderer?.getPixelRatio() ?? 1).toFixed(2)),
         devicePixelRatio: Number((typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1).toFixed(2)),
+        speedMultiplier:
+          this.screen === 'playing' && !this.victory && this.hasPlayerCapital()
+            ? GAME_CONFIG.time.speeds[this.speedIndex] * this.numCheat('gameSpeedMult', 1, 0)
+            : 0,
+        substepsLastFrame: this.lastSubstepsFrame,
+        substepsPerSec: Number(this.substepsPerSec.toFixed(1)),
+        maxSubstepsPerFrame: this.maxSubstepsFrame,
         pathfindingMs: Number(this.lastPathMs.toFixed(2)),
         enemySearchMs: Number(this.lastEnemySearchMs.toFixed(2)),
         collisionMs: Number(this.lastCollisionMs.toFixed(2)),
         visionMs: Number(this.lastVisionMs.toFixed(2)),
         fxMs: Number(this.lastFxMs.toFixed(2)),
+        breakdown: this.perfOrder.map((key): PerfCategoryStat => ({
+          key,
+          label: this.perfLabels[key],
+          ms: Number(this.perfLastMs[key].toFixed(2)),
+          callsPerSec: Number(this.perfCallsPerSec[key].toFixed(1)),
+          maxMs: Number(this.perfMaxMs[key].toFixed(2)),
+        })),
         debugToggles: { ...this.renderDebugOptions },
       },
     });
@@ -17258,7 +17491,9 @@ export class GameEngine {
       this.inspectionRebuildTimer += dtReal;
       if (this.inspectionRebuildTimer >= 0.25) {
         this.inspectionRebuildTimer = 0;
-        this.rebuildInspectionOverlay();
+        this.measurePerf('inspection', () => {
+          this.rebuildInspectionOverlay();
+        });
       }
     }
 
@@ -17273,6 +17508,28 @@ export class GameEngine {
     const pfStats = consumePathfindingStats();
     this.lastPathMs = pfStats.ms;
     this.lastPathCount = pfStats.count;
+    this.recordPerfSample('pathfinding', pfStats.ms, pfStats.count);
+    this.recordPerfSample('enemySearch', this.enemySearchMsAcc, this.enemySearchMsAcc > 0 ? 1 : 0);
+    this.recordPerfSample('collision', this.collisionMsAcc, this.collisionMsAcc > 0 ? 1 : 0);
+    this.recordPerfSample('fx', this.fxMsAcc, this.fxMsAcc > 0 ? 1 : 0);
+    if (this.lastComputeMs > this.maxComputeMs) {
+      this.maxComputeMs = this.lastComputeMs;
+    }
+    for (const k of this.perfOrder) {
+      this.perfLastMs[k] = this.perfFrameMs[k];
+      this.perfFrameMs[k] = 0;
+    }
+    const winElapsed = now - this.perfWindowStartMs;
+    if (winElapsed >= 1000) {
+      const sec = winElapsed / 1000;
+      this.substepsPerSec = this.substepsWindowCount / sec;
+      this.substepsWindowCount = 0;
+      for (const k of this.perfOrder) {
+        this.perfCallsPerSec[k] = this.perfWindowCalls[k] / sec;
+        this.perfWindowCalls[k] = 0;
+      }
+      this.perfWindowStartMs = now;
+    }
     this.lastVisionMs = this.visionTimeMsAcc;
     this.lastEnemySearchMs = this.enemySearchMsAcc;
     this.lastCollisionMs = this.collisionMsAcc;

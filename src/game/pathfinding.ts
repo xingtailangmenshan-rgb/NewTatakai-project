@@ -704,6 +704,24 @@ function findPathWorldInternal(
 /**
  * 積荷元から荷下ろし先まで道・橋・門のみで接続されているかBFSで判定する（ver.0.26運搬ルール）
  */
+let _connBufSize = 0;
+let _connVisited = new Uint32Array(0);
+let _connStamp = 1;
+let _connQueue = new Int32Array(0);
+
+function ensureConnBuffers(total: number): void {
+  if (_connBufSize < total) {
+    _connBufSize = total;
+    _connVisited = new Uint32Array(total);
+    _connQueue = new Int32Array(total);
+  }
+  _connStamp++;
+  if (_connStamp >= 0xfffffff0) {
+    _connVisited.fill(0);
+    _connStamp = 1;
+  }
+}
+
 export function areBuildingsRoadConnected(
   map: MapData,
   srcId: string,
@@ -767,9 +785,13 @@ export function areBuildingsRoadConnected(
   }
   if (destAdj.size === 0) return false;
 
-  // src敷地から2マス以内の道・橋・門を起点としてBFS
-  const visited = new Uint8Array(size * size);
-  const queue: number[] = [];
+  // src敷地から2マス以内の道・橋・門を起点としてスタンプ再利用BFS
+  ensureConnBuffers(size * size);
+  const stamp = _connStamp;
+  const visited = _connVisited;
+  const queue = _connQueue;
+  let head = 0;
+  let tail = 0;
   for (let dz = 0; dz < srcOrigin.spanZ; dz++) {
     for (let dx = 0; dx < srcOrigin.spanX; dx++) {
       const bx = srcOrigin.x + dx;
@@ -784,19 +806,18 @@ export function areBuildingsRoadConnected(
           const nz = bz + oz;
           if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
           const nIdx = nz * size + nx;
-          if (visited[nIdx]) continue;
+          if (visited[nIdx] === stamp) continue;
           const nt = map.tiles[nIdx];
           if (!isNetworkTile(nt) || !stepOk(bt, nt)) continue;
           if (destAdj.has(nIdx)) return true;
-          visited[nIdx] = 1;
-          queue.push(nIdx);
+          visited[nIdx] = stamp;
+          queue[tail++] = nIdx;
         }
       }
     }
   }
 
-  let head = 0;
-  while (head < queue.length) {
+  while (head < tail) {
     const cur = queue[head++];
     const cx = cur % size;
     const cz = (cur / size) | 0;
@@ -806,12 +827,12 @@ export function areBuildingsRoadConnected(
       const nz = cz + DIRS[d][1];
       if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
       const nIdx = nz * size + nx;
-      if (visited[nIdx]) continue;
+      if (visited[nIdx] === stamp) continue;
       const nt = map.tiles[nIdx];
       if (!isNetworkTile(nt) || !stepOk(curT, nt)) continue;
       if (destAdj.has(nIdx)) return true;
-      visited[nIdx] = 1;
-      queue.push(nIdx);
+      visited[nIdx] = stamp;
+      queue[tail++] = nIdx;
     }
   }
   return false;

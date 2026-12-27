@@ -296,6 +296,8 @@ export interface TerrainVisuals {
   ) => DecorInfo | null;
   countTreesInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
   countRocksInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => number;
+  hasTreesInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => boolean;
+  hasRocksInRadius: (originX: number, originZ: number, rectSize: number, maxRadius: number) => boolean;
   getDecorById: (id: number) => DecorInfo | null;
   getRockInfoById: (id: number) => RockInfo | null;
   findRockAtTile: (tx: number, tz: number) => RockInfo | null;
@@ -1805,11 +1807,46 @@ export function createTerrainVisuals(
     excludeIds?: Set<number>
   ) => findNearestInLookup(rockTileLookup, originX, originZ, rectSize, maxRadius, excludeIds);
 
+  const hasInLookup = (
+    lookup: Map<number, SavedDecorState[]>,
+    originX: number,
+    originZ: number,
+    rectSize: number,
+    maxRadius: number
+  ): boolean => {
+    const cx = originX + rectSize * 0.5;
+    const cz = originZ + rectSize * 0.5;
+    const minX = Math.max(0, Math.floor(cx - maxRadius));
+    const maxX = Math.min(size - 1, Math.ceil(cx + maxRadius));
+    const minZ = Math.max(0, Math.floor(cz - maxRadius));
+    const maxZ = Math.min(size - 1, Math.ceil(cz + maxRadius));
+    const maxDistSq = maxRadius * maxRadius;
+    for (let z = minZ; z <= maxZ; z++) {
+      for (let x = minX; x <= maxX; x++) {
+        const list = lookup.get(z * size + x);
+        if (!list) continue;
+        for (const d of list) {
+          if (d.removed) continue;
+          const dx = d.tx + 0.5 + d.ox - cx;
+          const dz = d.tz + 0.5 + d.oz - cz;
+          if (dx * dx + dz * dz <= maxDistSq) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const countTreesInRadius = (originX: number, originZ: number, rectSize: number, maxRadius: number) =>
     countInLookup(treeTileLookup, originX, originZ, rectSize, maxRadius);
 
   const countRocksInRadius = (originX: number, originZ: number, rectSize: number, maxRadius: number) =>
     countInLookup(rockTileLookup, originX, originZ, rectSize, maxRadius);
+
+  const hasTreesInRadius = (originX: number, originZ: number, rectSize: number, maxRadius: number) =>
+    hasInLookup(treeTileLookup, originX, originZ, rectSize, maxRadius);
+
+  const hasRocksInRadius = (originX: number, originZ: number, rectSize: number, maxRadius: number) =>
+    hasInLookup(rockTileLookup, originX, originZ, rectSize, maxRadius);
 
   const getDecorById = (id: number): DecorInfo | null => {
     const d = decorById.get(id);
@@ -1921,6 +1958,8 @@ export function createTerrainVisuals(
     return { taken, depleted: false };
   };
 
+  let nextRegrowAtHours = Infinity;
+
   const removeTreeById = (id: number, lumberId: string | null = null, removedAtHours = 0): boolean => {
     const d = decorById.get(id);
     if (!d || d.removed || (d.kind !== 'pine' && d.kind !== 'bamboo')) return false;
@@ -1929,6 +1968,9 @@ export function createTerrainVisuals(
     d.removedAtHours = removedAtHours;
     // 仕様書11：切った木は14日後に再生
     d.regrowAtHours = removedAtHours + GAME_CONFIG.economy.treeRegrowthHours;
+    if (d.regrowAtHours < nextRegrowAtHours) {
+      nextRegrowAtHours = d.regrowAtHours;
+    }
     rebuildDecor(lastSeason);
     return true;
   };
@@ -1954,19 +1996,29 @@ export function createTerrainVisuals(
   };
 
   const regrowExpiredDecor = (currentGameHours: number): boolean => {
+    if (currentGameHours < nextRegrowAtHours) return false;
     let changed = false;
+    let nextDue = Infinity;
     for (const d of decorItems) {
       if (d.kind === 'rock') continue; // 指示書17：岩の再生は廃止
       if (!d.removed || d.regrowAtHours === null || d.regrowAtHours === undefined) continue;
-      if (currentGameHours < d.regrowAtHours) continue;
+      if (currentGameHours < d.regrowAtHours) {
+        if (d.regrowAtHours < nextDue) nextDue = d.regrowAtHours;
+        continue;
+      }
       const t = map.tiles[d.tz * size + d.tx];
-      if (t.buildingId !== null) continue;
+      if (t.buildingId !== null) {
+        d.regrowAtHours = currentGameHours + 24;
+        if (d.regrowAtHours < nextDue) nextDue = d.regrowAtHours;
+        continue;
+      }
       d.removed = false;
       d.removedAtHours = null;
       d.removedByLumberId = null;
       d.regrowAtHours = null;
       changed = true;
     }
+    nextRegrowAtHours = nextDue;
     if (changed) {
       rebuildDecor(lastSeason);
     }
@@ -2015,6 +2067,13 @@ export function createTerrainVisuals(
       registerDecor({ ...d });
     }
     nextDecorId = maxId + 1;
+    let nextDue = Infinity;
+    for (const d of decorItems) {
+      if (d.removed && d.kind !== 'rock' && d.regrowAtHours !== null && d.regrowAtHours !== undefined) {
+        if (d.regrowAtHours < nextDue) nextDue = d.regrowAtHours;
+      }
+    }
+    nextRegrowAtHours = nextDue;
     rebuildDecor(lastSeason);
   };
 
@@ -2107,6 +2166,8 @@ export function createTerrainVisuals(
     findNearestRock,
     countTreesInRadius,
     countRocksInRadius,
+    hasTreesInRadius,
+    hasRocksInRadius,
     getDecorById,
     getRockInfoById,
     findRockAtTile,
