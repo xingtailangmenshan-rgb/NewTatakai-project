@@ -132,8 +132,6 @@ export interface BuildingConfig {
   allowOutsideTerritory?: boolean; // 統治可能範囲外でも設置可能（道・橋・役所）
   requiresSeaPier?: boolean; // 陸上3×3＋海3×2の桟橋が必要（漁港）
   supplyResource?: 'wood' | 'stone'; // 資材置き場が供給する資源種別
-  devBonus: number; // 周囲への発展度加算値
-  autoBuildRange: { min: number; max: number | null } | null; // 自動建設される発展度範囲（nullは対象外）
 }
 
 export interface WeaponConfig {
@@ -167,7 +165,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.27',
+  version: '0.28',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -248,9 +246,10 @@ export const GAME_CONFIG = {
     } as ResourceAmount,
     initialPopulation: 10,
     initialSoldiers: 0,
-    foodConsumedPerPopPerDay: 0, // 仕様書12：自然減少を廃止（市場購入でのみ減少）
-    goldProducedPerPopPerDay: 0, // 仕様書12：自然増加を廃止（市場取引でのみ増加）
-    foodConsumedPerSoldierPerDay: 0, // 仕様書12：自然減少を廃止
+    foodConsumedPerPopPerDay: 5, // ver.0.28（仮）：人口1人につき1日5消費
+    starvationWorkSpeedMult: 0.5, // ver.0.28（仮）：食糧保存量0の間は作業速度半分
+    goldProducedPerPopPerDay: 0, // 自然増加なし
+    foodConsumedPerSoldierPerDay: 0, // 兵士も人口に含まれるため重複減算しない
     immigrantFoodCost: 30, // 仕様書7：移住者を招く（食糧30・1時間で1人）
     immigrantHours: 1.0,
     aiImmigrantFoodMargin: 60, // 他国が移住者を招く最低食糧余裕
@@ -305,19 +304,10 @@ export const GAME_CONFIG = {
     farmSwampFoodPer2HoursPerFarmer: 6, // ver.0.26：沼地の農場は2時間で6
     farmFoodPer2HoursPerFarmer: 3, // 基準値（後方互換）
     supplyYard: {
-      radius: 20, // 資材置き場の有効半径（マス）
-      inRangeRatio: 0.9, // 範囲内の建設割合（9割）
-      noYardPlaceChance: 0.1, // 置き場がない場合に予定地が設置される確率（10%）
-    },
-    development: {
-      innerRadius: 3,
-      innerWeight: 1.0, // 半径3マス以内は加算値の100%
-      outerRadius: 10,
-      outerWeight: 0.2, // 半径4〜10マスは加算値の20%
-      demandBaseRatePerDay: 0.1, // 需要0%（r>=120%）時の1日建設件数
-      demandMaxBonusRatePerDay: 0.9, // 需要100%時の追加件数（従来の半分）
-      demandZeroRatioPct: 120, // 居住可能数÷人口×100 がこれ以上なら需要0%
-      demandFullRatioPct: 60, // 居住可能数÷人口×100 がこれ以下なら需要100%
+      radius: 20, // 資材置き場の有効半径（マス・互換保持）
+      woodCostPerConstructingPerDay: 10, // ver.0.28（仮）：建設中1件につき1日消費する木材
+      speedupDaysPerDay: 0.5, // ver.0.28（仮）：1日あたり短縮する日数
+      speedupHoursPerDay: 12, // ver.0.28（仮）：0.5日＝12時間分短縮
     },
     fisheryTripHours: 3.0, // 仕様書18：漁船は3時間海域をさまよって帰港
     fisheryCatchMin: 5, // 仕様書18：漁獲量ランダム5〜12
@@ -420,7 +410,7 @@ export const GAME_CONFIG = {
       merchant: {
         label: '商人',
         toolLabel: '算盤・帳面',
-        actionLabel: '屋台で食糧を売る',
+        actionLabel: '待機（市場機能保留中）',
         baseHp: 90,
         atk: 3,
         def: 3,
@@ -592,6 +582,19 @@ export const GAME_CONFIG = {
 
   ai: {
     apiEnabled: false, // 仕様書11：指揮官AIのAPIは設定でオフ（コードは保持）
+    // ver.0.28：他国で保留する建物フラグ（後でtrueにすれば再有効化可能）
+    aiBuildWoodYardEnabled: false,
+    aiBuildStoneYardEnabled: false,
+    aiBuildMarketEnabled: false,
+    // ver.0.28：よく通った場所から自然に道を整える設定（仮）
+    naturalRoad: {
+      evalIntervalDays: 3, // 3日ごとに判断
+      minPassCount: 20, // 直近3日間の通行回数しきい値
+      maxTilesPerEval: 30, // 1回の判断で敷く最大マス数
+      detourBridgeRatio: 2.2, // 水で遠回りしている場合の橋候補比率
+    },
+    // ver.0.28：人口が住居上限に近づいたら民家を建てる余裕枠
+    housingBuildMargin: 2,
     model: 'gemini-3.5-flash-lite',
     thinkingLevel: 'minimal' as const,
     planIntervalDays: 3, // ゲーム内3日に1回のみ全敵国まとめて定期計画更新
@@ -707,7 +710,7 @@ export const GAME_CONFIG = {
     foodBottleneckRecheckHours: 12, // 12時間後に再診断
     foodBottleneckMaxCarriersPer12h: 2, // 12時間に荷運び追加は最大2人
     foodStorageReserveDaysTarget: 3, // 食糧最大保存量が人口消費の3日分未満なら倉庫増設
-    foodConsumptionPerPopPerDayEstimate: 4.0, // 住民1人1日あたり目安消費量
+    foodConsumptionPerPopPerDayEstimate: 5.0, // ver.0.28：住民1人1日あたり消費量（foodConsumedPerPopPerDayと同値）
     jobSwitchCooldownHours: 24, // 転職クールダウン（1日）
     demolishSpotCooldownHours: 24, // 同じ場所の建て直し・再撤去クールダウン（1日）
     actionLabels: {
@@ -815,7 +818,7 @@ export const GAME_CONFIG = {
     { id: 'other', label: 'その他', types: ['road', 'bridge'] as BuildingType[] },
   ] as ReadonlyArray<{ id: BuildingCategory; label: string; types: BuildingType[] }>,
 
-  // === 建物一覧（ver.0.26：木材コスト5倍＋資材置き場＋発展度＋自動建設範囲） ===
+  // === 建物一覧（ver.0.28：木材置き場工期短縮・市場保留・発展度/自動建設廃止） ===
   buildings: {
     capital: {
       type: 'capital',
@@ -829,7 +832,7 @@ export const GAME_CONFIG = {
       cost: {},
       buildHours: 0,
       effectText: '全資源保管（金200/食200/木800/石100）・統治範囲30マス',
-      description: '国の中心となる本殿。半径30マスが統治範囲となり、住民10人が集まります。資材供給なしで即座に建ちます。Rキーで回転可能。',
+      description: '国の中心となる本殿。半径30マスが統治範囲となり、住民10人が集まります。Rキーで回転可能。',
       maxStorageBonus: { gold: 200, food: 200, wood: 800, stone: 100 },
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -837,8 +840,6 @@ export const GAME_CONFIG = {
       freeFirst: true,
       requiresCapital: false,
       rotatable: true,
-      devBonus: 30,
-      autoBuildRange: null,
     },
     office: {
       type: 'office',
@@ -859,8 +860,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       allowOutsideTerritory: true,
       rotatable: true,
-      devBonus: 20,
-      autoBuildRange: null,
     },
     road: {
       type: 'road',
@@ -874,7 +873,7 @@ export const GAME_CONFIG = {
       cost: { wood: 6 },
       buildHours: 0,
       effectText: '移動速度1.3倍・経路優先（沼地可・木6/マス）',
-      description: '陸上や沼地に敷ける1マスの石畳道。資材置き場の範囲に関係なく宮廷・倉庫の木材から即敷設でき、斜めにも途切れず接続します。',
+      description: '陸上や沼地に敷ける1マスの石畳道。道がなくても荷運びは可能ですが、道の上は移動速度1.3倍になります。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -882,8 +881,6 @@ export const GAME_CONFIG = {
       isRoadLike: true,
       allowOutsideTerritory: true,
       rotatable: false,
-      devBonus: 1,
-      autoBuildRange: null,
     },
     bridge: {
       type: 'bridge',
@@ -897,7 +894,7 @@ export const GAME_CONFIG = {
       cost: { wood: 30 },
       buildHours: 0,
       effectText: '水上を通行可能・移動1.3倍（木30/マス・範囲外可）',
-      description: '川や水域に架ける木橋。資材置き場の範囲に関係なく宮廷・倉庫の木材から敷設できます。',
+      description: '川や水域に架ける木橋。水上は橋がないと徒歩で渡れません。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -906,8 +903,6 @@ export const GAME_CONFIG = {
       isWaterOnly: true,
       allowOutsideTerritory: true,
       rotatable: false,
-      devBonus: 1,
-      autoBuildRange: null,
     },
     house: {
       type: 'house',
@@ -920,15 +915,13 @@ export const GAME_CONFIG = {
       maxHp: 180,
       cost: { wood: 90 },
       buildHours: 0.5,
-      effectText: '居住+3（3×3・需要により自動建設あり）',
-      description: '住民3人が暮らす3×3の住まい。周辺の発展度が5以上の土地に需要に応じて自動建設もされます。Rキーで回転可能。',
+      effectText: '居住+3（3×3）',
+      description: '住民3人が暮らす3×3の住まい。Rキーで回転可能。',
       maxStorageBonus: {},
       housingBonus: 3,
       maxSoldierBonus: 0,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 6,
-      autoBuildRange: { min: 5, max: null },
     },
     market: {
       type: 'market',
@@ -941,8 +934,8 @@ export const GAME_CONFIG = {
       maxHp: 240,
       cost: { wood: 300 },
       buildHours: 2.0,
-      effectText: '商人5人まで・パン販売（2個1銭）・貯蓄100・上限1',
-      description: '5つの屋台と荷積場を備えた市場。宮廷・倉庫から荷運びが道と橋を通じて食糧を搬入します。',
+      effectText: '機能保留中（食糧販売停止・上限1）',
+      description: '将来の機能再開に向けて保留中の市場。現在は食糧販売や金銭収入は行われません。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -951,8 +944,6 @@ export const GAME_CONFIG = {
       workerJob: 'merchant',
       requiresCapital: true,
       rotatable: true,
-      devBonus: 22,
-      autoBuildRange: null,
     },
     warehouse: {
       type: 'warehouse',
@@ -966,14 +957,12 @@ export const GAME_CONFIG = {
       cost: { wood: 240 },
       buildHours: 1,
       effectText: '全資源の最大保管量加算（木+400・他+200）',
-      description: '金・食糧・石を200、木を400まで個別に保管します。生産施設からの資源は必ず宮廷か倉庫へ運び込まれます。',
+      description: '金・食糧・石を200、木を400まで個別に保管します。生産施設からの資源は宮廷か倉庫へ運び込まれます。',
       maxStorageBonus: { gold: 200, food: 200, wood: 400, stone: 200 },
       housingBonus: 0,
       maxSoldierBonus: 0,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 10,
-      autoBuildRange: null,
     },
     wood_yard: {
       type: 'wood_yard',
@@ -986,8 +975,8 @@ export const GAME_CONFIG = {
       maxHp: 160,
       cost: { wood: 60 },
       buildHours: 0.5,
-      effectText: '半径20マスの建設地へ木材自動供給（貯蔵300・初軒供給不要）',
-      description: '宮廷・倉庫から荷運びが木材を運び込み、半径20マス以内の建設予定地へ自動で木材を供給します。最初の1軒は資材供給なしで建設できます。',
+      effectText: '木材在庫で建設期間短縮（1日10消費・0.5日短縮）',
+      description: '建設には必須ではありませんが、在庫に木材があると建設中の建物1件につき毎日木材10を消費し、残り期間を0.5日分短縮します。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -996,8 +985,6 @@ export const GAME_CONFIG = {
       freeFirst: true,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 4,
-      autoBuildRange: null,
     },
     stone_yard: {
       type: 'stone_yard',
@@ -1010,8 +997,8 @@ export const GAME_CONFIG = {
       maxHp: 180,
       cost: { wood: 60 },
       buildHours: 0.5,
-      effectText: '半径20マスの建設地へ石材自動供給（貯蔵300・初軒供給不要）',
-      description: '宮廷・倉庫から荷運びが石材を運び込み、半径20マス以内の建設予定地へ自動で石材を供給します。最初の1軒は資材供給なしで建設できます。',
+      effectText: '石材保管（貯蔵300・建設への必須条件なし）',
+      description: '石材を一時保管できる置き場です。建設に必要な石材は画面上部の保存量から直接消費されます。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -1020,8 +1007,6 @@ export const GAME_CONFIG = {
       freeFirst: true,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 4,
-      autoBuildRange: null,
     },
     farm: {
       type: 'farm',
@@ -1045,8 +1030,6 @@ export const GAME_CONFIG = {
       production: { resource: 'food', amount: 3, intervalHours: 2.0 },
       requiresCapital: true,
       rotatable: true,
-      devBonus: 4,
-      autoBuildRange: null,
     },
     lumber: {
       type: 'lumber',
@@ -1060,7 +1043,7 @@ export const GAME_CONFIG = {
       cost: { wood: 120 },
       buildHours: 1,
       effectText: '木+6 / 30分（半径10マス・最大2人・上限2）',
-      description: '木こりが半径10マス以内の木を30分かけて伐採。切った木は14日後に再生します。最初の1軒は資材供給なしで建てられます。',
+      description: '木こりが半径10マス以内の木を30分かけて伐採。切った木は14日後に再生します。最初の1軒は無料です。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -1071,8 +1054,6 @@ export const GAME_CONFIG = {
       freeFirst: true,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 3,
-      autoBuildRange: null,
     },
     quarry: {
       type: 'quarry',
@@ -1096,8 +1077,6 @@ export const GAME_CONFIG = {
       requiresNearbyRockRadius: 10,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 3,
-      autoBuildRange: null,
     },
     fishery: {
       type: 'fishery',
@@ -1121,8 +1100,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       requiresSeaPier: true,
       rotatable: true,
-      devBonus: 6,
-      autoBuildRange: null,
     },
     barracks: {
       type: 'barracks',
@@ -1143,8 +1120,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       canTrainSoldiers: true,
       rotatable: true,
-      devBonus: 8,
-      autoBuildRange: null,
     },
     watchtower: {
       type: 'watchtower',
@@ -1165,8 +1140,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       isWall: true,
       rotatable: true,
-      devBonus: 4,
-      autoBuildRange: null,
     },
     ballista: {
       type: 'ballista',
@@ -1186,8 +1159,6 @@ export const GAME_CONFIG = {
       maxSoldierBonus: 0,
       requiresCapital: true,
       rotatable: true,
-      devBonus: 4,
-      autoBuildRange: null,
     },
     wall: {
       type: 'wall',
@@ -1208,8 +1179,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       isWall: true,
       rotatable: false,
-      devBonus: 1,
-      autoBuildRange: null,
     },
     gate_small: {
       type: 'gate_small',
@@ -1230,8 +1199,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       isGate: true,
       rotatable: true,
-      devBonus: 2,
-      autoBuildRange: null,
     },
     gate_large: {
       type: 'gate_large',
@@ -1252,8 +1219,6 @@ export const GAME_CONFIG = {
       requiresCapital: true,
       isGate: true,
       rotatable: true,
-      devBonus: 3,
-      autoBuildRange: null,
     },
   } as Record<BuildingType, BuildingConfig>,
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -701,6 +701,131 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [guideHighlight, setGuideHighlight] = useState<GuideUiHighlight | null>(null);
   const [topModalPaused, setTopModalPaused] = useState(false);
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
+  const [perfCollapsed, setPerfCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('fs_perf_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [perfPos, setPerfPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = window.localStorage.getItem('fs_perf_pos');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+      if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+        return { x: parsed.x, y: parsed.y };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+  const perfPanelRef = useRef<HTMLDivElement | null>(null);
+  const perfDragRef = useRef<{ offsetX: number; offsetY: number; pointerId: number } | null>(null);
+
+  const clampPerfPos = useCallback((x: number, y: number) => {
+    const el = perfPanelRef.current;
+    const w = el?.offsetWidth ?? 280;
+    const h = el?.offsetHeight ?? 60;
+    const maxX = Math.max(8, window.innerWidth - Math.min(w, window.innerWidth - 16) - 8);
+    const maxY = Math.max(8, window.innerHeight - Math.min(h, window.innerHeight - 16) - 8);
+    return {
+      x: Math.round(Math.max(8, Math.min(maxX, x))),
+      y: Math.round(Math.max(8, Math.min(maxY, y))),
+    };
+  }, []);
+
+  const togglePerfCollapsed = useCallback(() => {
+    setPerfCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('fs_perf_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = perfDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      const next = clampPerfPos(e.clientX - drag.offsetX, e.clientY - drag.offsetY);
+      setPerfPos(next);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      const drag = perfDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      perfDragRef.current = null;
+      setPerfPos((curr) => {
+        if (curr) {
+          try {
+            window.localStorage.setItem('fs_perf_pos', JSON.stringify(curr));
+          } catch {
+            // ignore storage errors
+          }
+        }
+        return curr;
+      });
+    };
+    const onResize = () => {
+      setPerfPos((curr) => (curr ? clampPerfPos(curr.x, curr.y) : null));
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [clampPerfPos]);
+
+  const handlePerfDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.stopPropagation();
+    const el = perfPanelRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    perfDragRef.current = {
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      pointerId: e.pointerId,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unsupported
+    }
+  };
+
+  const handlePerfHeaderKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    const step = e.shiftKey ? 32 : 12;
+    let dx = 0;
+    let dy = 0;
+    if (e.key === 'ArrowLeft') dx = -step;
+    else if (e.key === 'ArrowRight') dx = step;
+    else if (e.key === 'ArrowUp') dy = -step;
+    else if (e.key === 'ArrowDown') dy = step;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = perfPanelRef.current;
+    const base = perfPos ?? (el ? { x: el.getBoundingClientRect().left, y: el.getBoundingClientRect().top } : { x: 16, y: 80 });
+    const next = clampPerfPos(base.x + dx, base.y + dy);
+    setPerfPos(next);
+    try {
+      window.localStorage.setItem('fs_perf_pos', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const [activeTopPopover, setActiveTopPopover] = useState<{
     kind: ResourceKey | 'pop' | 'soldiers';
     left: number;
@@ -801,6 +926,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       ) {
         e.preventDefault();
         engineRef.current?.resetPerfPeaks();
+      } else if (
+        showPerfOverlay &&
+        e.shiftKey &&
+        e.code === 'KeyO' &&
+        document.activeElement?.tagName !== 'INPUT'
+      ) {
+        e.preventDefault();
+        togglePerfCollapsed();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -817,6 +950,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     onCloseGround,
     onDemolishRoadAt,
     onConfirmPlacement,
+    showPerfOverlay,
+    togglePerfCollapsed,
   ]);
 
   const toggleTab = (tab: Exclude<DockTab, null>) => {
@@ -972,20 +1107,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <PopulationIcon className="h-5 w-5 shrink-0" />
             <span className="whitespace-nowrap text-xs font-bold text-[#f7f1e3] tabular-nums">
               {snap.population}/{snap.housingCap}
-            </span>
-            <span
-              className="ml-0.5 flex items-center gap-1"
-              title={`住宅需要 ${Math.round(snap.housingDemandPct)}%（目安 ${snap.housingDemandRatePerDay.toFixed(1)}件/日）`}
-            >
-              <span className="relative h-5 w-2 overflow-hidden rounded-[2px] border border-[#4a4134] bg-[#13110e]">
-                <span
-                  className="absolute right-0 bottom-0 left-0 bg-[#4ade80] transition-all"
-                  style={{ height: `${Math.max(0, Math.min(100, snap.housingDemandPct))}%` }}
-                />
-              </span>
-              <span className="text-[10px] font-bold text-[#7fd17c] tabular-nums">
-                {Math.round(snap.housingDemandPct)}%
-              </span>
             </span>
           </button>
 
@@ -1144,115 +1265,150 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* パフォーマンス指標オーバーレイ（仕様書16：右下端＋原因調査トグル） */}
+      {/* パフォーマンス指標オーバーレイ（ドラッグ移動・折りたたみ対応、タッチ＋キーボード） */}
       {showPerfOverlay && snap.perf && (
         <div
-          className="ui-panel pointer-events-auto fixed right-2 bottom-[68px] md:right-3 md:bottom-3 z-40 w-[268px] sm:w-[308px] max-h-[75vh] overflow-y-auto rounded border border-[#594f40]/85 bg-[#1c1a17]/95 px-2.5 py-2 text-[10px] sm:text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.65)]"
+          ref={perfPanelRef}
+          style={perfPos ? { left: `${perfPos.x}px`, top: `${perfPos.y}px`, right: 'auto', bottom: 'auto' } : undefined}
+          className={`ui-panel pointer-events-auto fixed ${
+            perfPos ? '' : 'right-2 bottom-[68px] md:right-3 md:bottom-3'
+          } z-40 ${perfCollapsed ? 'w-auto min-w-[164px]' : 'w-[268px] sm:w-[308px]'} max-h-[75vh] overflow-y-auto rounded border border-[#594f40]/85 bg-[#1c1a17]/95 px-2.5 py-2 text-[10px] sm:text-[11px] font-mono text-[#f3efe6] shadow-[0_8px_24px_rgba(0,0,0,0.65)]`}
           data-ui-block="true"
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
         >
-          <div className="mb-1 flex items-center justify-between border-b border-[#3b352c] pb-1">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="負荷表示をドラッグまたは矢印キーで移動"
+            onPointerDown={handlePerfDragStart}
+            onKeyDown={handlePerfHeaderKeyDown}
+            className={`flex cursor-grab select-none touch-none items-center justify-between gap-2 active:cursor-grabbing focus:outline-none focus-visible:ring-1 focus-visible:ring-[#f0c766] ${
+              perfCollapsed ? '' : 'mb-1 border-b border-[#3b352c] pb-1'
+            }`}
+            title="ドラッグ（タッチ可）または矢印キーで移動 / Shift+O で開閉"
+          >
             <span className="text-[10px] font-bold tracking-wider text-[#d4af6a]">
-              負荷計測・原因調査
+              {perfCollapsed ? `負荷 FPS:${snap.perf.fps} (${snap.perf.computeMs ?? 0}ms)` : '⋮⋮ 負荷計測・原因調査'}
             </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                engineRef.current?.resetPerfPeaks();
-              }}
-              className="cursor-pointer rounded border border-[#594f40] bg-[#2a251d] px-1.5 py-0.5 text-[9px] text-[#e5dccb] hover:bg-[#3a3226]"
-              title="最大値をリセット (Shift+P)"
-            >
-              最大リセット
-            </button>
-          </div>
-          <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 tabular-nums">
-            <div>FPS: <span className="font-bold text-[#eab308]">{snap.perf.fps}</span></div>
-            <div>速度: <span className="font-bold text-[#eab308]">×{snap.perf.speedMultiplier ?? 0}</span></div>
-            <div>描画回数: <span className="font-bold text-[#eab308]">{snap.perf.drawCalls}</span></div>
-            <div>三角形数: <span className="font-bold text-[#eab308]">{(snap.perf.triangles ?? 0).toLocaleString()}</span></div>
-            <div>総人数: <span className="font-bold text-[#eab308]">{snap.perf.citizenCount}名</span></div>
-            <div>兵士数: <span className="font-bold text-[#eab308]">{snap.perf.soldierCount ?? 0}名</span></div>
-            <div>計算: <span className="font-bold text-[#eab308]">{snap.perf.computeMs ?? 0}ms</span> <span className="text-[9px] text-[#a89f8e]">(最大{snap.perf.maxComputeMs ?? 0})</span></div>
-            <div>描画: <span className="font-bold text-[#eab308]">{snap.perf.renderMs}ms</span></div>
-            <div>UI更新: <span className="font-bold text-[#eab308]">{snap.perf.uiUpdateMs ?? 0}ms</span></div>
-            <div>探索回数: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingCount ?? 0}</span></div>
-            <div className="col-span-2">
-              反復: <span className="font-bold text-[#eab308]">{snap.perf.substepsLastFrame ?? 0}回/コマ</span>
-              <span className="text-[9px] text-[#a89f8e]"> ({snap.perf.substepsPerSec ?? 0}回/秒・最大{snap.perf.maxSubstepsPerFrame ?? 0}回)</span>
-            </div>
-            <div className="col-span-2">
-              解像度: <span className="font-bold text-[#eab308]">{snap.perf.renderWidth ?? 0}×{snap.perf.renderHeight ?? 0}</span>
-              {' '} / PR <span className="font-bold text-[#eab308]">{snap.perf.pixelRatio ?? 1}</span>
-              <span className="text-[#a89f8e]"> (端末{snap.perf.devicePixelRatio ?? 1})</span>
+            <div className="flex items-center gap-1">
+              {!perfCollapsed && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    engineRef.current?.resetPerfPeaks();
+                  }}
+                  className="cursor-pointer rounded border border-[#594f40] bg-[#2a251d] px-1.5 py-0.5 text-[9px] text-[#e5dccb] hover:bg-[#3a3226]"
+                  title="最大値をリセット (Shift+P)"
+                >
+                  最大リセット
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePerfCollapsed();
+                }}
+                aria-expanded={!perfCollapsed}
+                aria-label={perfCollapsed ? '負荷表示を開く (Shift+O)' : '負荷表示を折りたたむ (Shift+O)'}
+                title={perfCollapsed ? '開く (Shift+O)' : '閉じる (Shift+O)'}
+                className="cursor-pointer rounded border border-[#594f40] bg-[#2a251d] px-1.5 py-0.5 text-[9px] font-bold text-[#e5dccb] hover:bg-[#3a3226]"
+              >
+                {perfCollapsed ? '開く' : '畳む'}
+              </button>
             </div>
           </div>
-          {snap.perf.breakdown && snap.perf.breakdown.length > 0 && (
-            <div className="mt-1.5 border-t border-[#3b352c] pt-1">
-              <div className="mb-0.5 grid grid-cols-[1fr_44px_46px_46px] gap-1 text-[9px] text-[#a89f8e] tabular-nums">
-                <div>処理内訳</div>
-                <div className="text-right">現在ms</div>
-                <div className="text-right">回/秒</div>
-                <div className="text-right">最大ms</div>
+          {!perfCollapsed && (
+            <>
+              <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 tabular-nums">
+                <div>FPS: <span className="font-bold text-[#eab308]">{snap.perf.fps}</span></div>
+                <div>速度: <span className="font-bold text-[#eab308]">×{snap.perf.speedMultiplier ?? 0}</span></div>
+                <div>描画回数: <span className="font-bold text-[#eab308]">{snap.perf.drawCalls}</span></div>
+                <div>三角形数: <span className="font-bold text-[#eab308]">{(snap.perf.triangles ?? 0).toLocaleString()}</span></div>
+                <div>総人数: <span className="font-bold text-[#eab308]">{snap.perf.citizenCount}名</span></div>
+                <div>兵士数: <span className="font-bold text-[#eab308]">{snap.perf.soldierCount ?? 0}名</span></div>
+                <div>計算: <span className="font-bold text-[#eab308]">{snap.perf.computeMs ?? 0}ms</span> <span className="text-[9px] text-[#a89f8e]">(最大{snap.perf.maxComputeMs ?? 0})</span></div>
+                <div>描画: <span className="font-bold text-[#eab308]">{snap.perf.renderMs}ms</span></div>
+                <div>UI更新: <span className="font-bold text-[#eab308]">{snap.perf.uiUpdateMs ?? 0}ms</span></div>
+                <div>探索回数: <span className="font-bold text-[#eab308]">{snap.perf.pathfindingCount ?? 0}</span></div>
+                <div className="col-span-2">
+                  反復: <span className="font-bold text-[#eab308]">{snap.perf.substepsLastFrame ?? 0}回/コマ</span>
+                  <span className="text-[9px] text-[#a89f8e]"> ({snap.perf.substepsPerSec ?? 0}回/秒・最大{snap.perf.maxSubstepsPerFrame ?? 0}回)</span>
+                </div>
+                <div className="col-span-2">
+                  解像度: <span className="font-bold text-[#eab308]">{snap.perf.renderWidth ?? 0}×{snap.perf.renderHeight ?? 0}</span>
+                  {' '} / PR <span className="font-bold text-[#eab308]">{snap.perf.pixelRatio ?? 1}</span>
+                  <span className="text-[#a89f8e]"> (端末{snap.perf.devicePixelRatio ?? 1})</span>
+                </div>
               </div>
-              <div className="space-y-0.5 tabular-nums">
-                {snap.perf.breakdown.map((row) => (
-                  <div
-                    key={row.key}
-                    className={`grid grid-cols-[1fr_44px_46px_46px] gap-1 text-[9px] ${
-                      row.ms >= 10 || row.maxMs >= 25
-                        ? 'text-red-300'
-                        : row.ms >= 2 || row.maxMs >= 8
-                          ? 'text-amber-200'
-                          : 'text-[#dfd7c8]'
-                    }`}
-                  >
-                    <div className="truncate">{row.label}</div>
-                    <div className="text-right font-bold">{row.ms.toFixed(2)}</div>
-                    <div className="text-right text-[#b8afa0]">{row.callsPerSec.toFixed(0)}</div>
-                    <div className="text-right">{row.maxMs.toFixed(2)}</div>
+              {snap.perf.breakdown && snap.perf.breakdown.length > 0 && (
+                <div className="mt-1.5 border-t border-[#3b352c] pt-1">
+                  <div className="mb-0.5 grid grid-cols-[1fr_44px_46px_46px] gap-1 text-[9px] text-[#a89f8e] tabular-nums">
+                    <div>処理内訳</div>
+                    <div className="text-right">現在ms</div>
+                    <div className="text-right">回/秒</div>
+                    <div className="text-right">最大ms</div>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {snap.perf.debugToggles && (
-            <div className="mt-1.5 border-t border-[#3b352c] pt-1.5">
-              <div className="mb-1 text-[9px] text-[#a89f8e]">個別切替（調査用）</div>
-              <div className="grid grid-cols-2 gap-1">
-                {(
-                  [
-                    { key: 'shadows', label: '影' },
-                    { key: 'lowRes', label: '低解像度(PR1)' },
-                    { key: 'waterFx', label: '水演出' },
-                    { key: 'terrain', label: '地形表示' },
-                  ] as const
-                ).map((item) => {
-                  const isOn = snap.perf!.debugToggles![item.key];
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      aria-pressed={isOn}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.setRenderDebugOption(item.key, !isOn);
-                      }}
-                      className={`cursor-pointer rounded border px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
-                        isOn
-                          ? 'border-[#C9A227]/80 bg-[#3a3019] text-[#EFE6CF]'
-                          : 'border-[#4a4134] bg-[#24211c] text-[#9c9384] hover:text-[#dfd7c8]'
-                      }`}
-                    >
-                      {item.label}: {isOn ? 'ON' : 'OFF'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                  <div className="space-y-0.5 tabular-nums">
+                    {snap.perf.breakdown.map((row) => (
+                      <div
+                        key={row.key}
+                        className={`grid grid-cols-[1fr_44px_46px_46px] gap-1 text-[9px] ${
+                          row.ms >= 10 || row.maxMs >= 25
+                            ? 'text-red-300'
+                            : row.ms >= 2 || row.maxMs >= 8
+                              ? 'text-amber-200'
+                              : 'text-[#dfd7c8]'
+                        }`}
+                      >
+                        <div className="truncate">{row.label}</div>
+                        <div className="text-right font-bold">{row.ms.toFixed(2)}</div>
+                        <div className="text-right text-[#b8afa0]">{row.callsPerSec.toFixed(0)}</div>
+                        <div className="text-right">{row.maxMs.toFixed(2)}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {snap.perf.debugToggles && (
+                <div className="mt-1.5 border-t border-[#3b352c] pt-1.5">
+                  <div className="mb-1 text-[9px] text-[#a89f8e]">個別切替（調査用）</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { key: 'shadows', label: '影' },
+                        { key: 'lowRes', label: '低解像度(PR1)' },
+                        { key: 'waterFx', label: '水演出' },
+                        { key: 'terrain', label: '地形表示' },
+                      ] as const
+                    ).map((item) => {
+                      const isOn = snap.perf!.debugToggles![item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          aria-pressed={isOn}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            engineRef.current?.setRenderDebugOption(item.key, !isOn);
+                          }}
+                          className={`cursor-pointer rounded border px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                            isOn
+                              ? 'border-[#C9A227]/80 bg-[#3a3019] text-[#EFE6CF]'
+                              : 'border-[#4a4134] bg-[#24211c] text-[#9c9384] hover:text-[#dfd7c8]'
+                          }`}
+                        >
+                          {item.label}: {isOn ? 'ON' : 'OFF'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1311,20 +1467,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <div className="flex justify-between">
                       <span className="text-[#b4aa98]">雑兵（訓練前）</span>
                       <span className="font-bold text-[#d8d0c0]">{snap.recruitCount}人</span>
-                    </div>
-                  </div>
-                  <div className="mt-2 border border-[#332e25] bg-[#24211c] px-2.5 py-1.5 text-[11px] tabular-nums">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#b4aa98]">住宅需要</span>
-                      <span className="font-bold text-[#7fd17c]">
-                        {Math.round(snap.housingDemandPct)}%（{snap.housingDemandRatePerDay.toFixed(1)}件/日）
-                      </span>
-                    </div>
-                    <div className="mt-1 h-2 w-full overflow-hidden rounded-[2px] border border-[#3f372b] bg-[#13110e]">
-                      <div
-                        className="h-full bg-[#4ade80] transition-all"
-                        style={{ width: `${Math.max(0, Math.min(100, snap.housingDemandPct))}%` }}
-                      />
                     </div>
                   </div>
                   <div className="mt-2 border-t border-[#342f26] pt-2 text-[10px] leading-relaxed text-[#cfc7b8]">

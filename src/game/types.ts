@@ -48,8 +48,8 @@ export interface TileData {
   hasDecor: boolean;
   road: RoadKind; // 仕様書5：道 / 橋
   roadNationId: number; // -1: なし, 0..4: 所有国
-  development: number; // ver.0.26：発展度（0以上、上限なし）
-  resourceAmount: number; // ver.0.26：マス資源量
+  development?: number; // 旧セーブ互換（ver.0.28で廃止）
+  resourceAmount: number;
 }
 
 export interface MapData {
@@ -110,8 +110,10 @@ export interface BuildingInstance {
   ballistaCooldownHours?: number; // 仕様書18：バリスタ発射クールタイム
   fishingBoats?: FishingBoatState[]; // 仕様書18：漁港の漁船一覧
   legacyHouse2x2?: boolean; // 旧セーブ互換の2×2民家保持用
-  suppliedResources?: Partial<ResourceAmount>; // ver.0.26：建設予定地に供給済みの資材
-  supplyExempt?: boolean; // ver.0.26：資材供給なしで着工できる例外（宮廷・初伐採所・初木置場・初石置場）
+  suppliedResources?: Partial<ResourceAmount>; // 旧セーブ互換（ver.0.28で供給待ち廃止）
+  supplyExempt?: boolean; // 旧セーブ互換
+  lastWoodYardSpeedupDay?: number; // ver.0.28：直近で木材置き場による工期短縮が適用された日
+  woodYardSpeedupActive?: boolean; // ver.0.28：木材置き場が工期短縮に効いているか
 }
 
 export interface NationState {
@@ -177,9 +179,14 @@ export interface NationState {
   foodFullSinceHour?: number | null;
   foodBottleneckLastCheckHour?: number;
   foodCarrierBoostHours?: number[];
-  autoBuildAccum?: number;
+  autoBuildAccum?: number; // 旧セーブ互換（ver.0.28で廃止）
   pendingRoadLinks?: Array<{ tx: number; tz: number }>;
   demolishedSpots?: Array<{ tx: number; tz: number; untilHour: number }>;
+  // ver.0.28：荷運び通行履歴から自然に道を整える仕組み
+  lastRoadEvalDay?: number;
+  carrierPassHistory?: Array<{ day: number; counts: Record<string, number> }>;
+  plannedNaturalRoads?: Array<{ tx: number; tz: number; isBridge: boolean; buildAtHour: number }>;
+  lastFoodConsumeDay?: number;
 }
 
 export type TownDistrictKind =
@@ -411,6 +418,8 @@ export interface SelectedBuildingSnapshot {
   suppliedResources?: Partial<ResourceAmount>;
   supplyExempt?: boolean;
   isSupplyComplete?: boolean;
+  woodYardSpeedupActive?: boolean;
+  woodYardSpeedupCount?: number;
   statusLines: BuildingStatusLine[];
 }
 
@@ -491,8 +500,8 @@ export interface GameSnapshot {
   completedBuildingsCount: Record<BuildingType, number>;
   buildingUsageCount: Record<BuildingType, number>;
   buildingLimits: Record<BuildingType, number | null>;
-  housingDemandPct: number;
-  housingDemandRatePerDay: number;
+  housingDemandPct?: number; // 旧互換（ver.0.28で廃止）
+  housingDemandRatePerDay?: number; // 旧互換（ver.0.28で廃止）
   swapQE: boolean;
   constructing: Array<{
     id: string;

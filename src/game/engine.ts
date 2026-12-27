@@ -603,7 +603,7 @@ export class GameEngine {
     carrierAssign: '荷運び割当・搬入',
     marketHunger: '市場と食事',
     aiNations: '他国の判断',
-    development: '発展度・需要・供給',
+    development: '資材短縮・食糧消費',
     inspection: '調査表示の更新',
     vision: '視界判定',
     pathfinding: '経路探索',
@@ -2453,6 +2453,10 @@ export class GameEngine {
         : n.aiPlannedAction
           ? [n.aiPlannedAction]
           : undefined,
+      carrierPassHistory: Array.isArray(n.carrierPassHistory) ? n.carrierPassHistory : [],
+      plannedNaturalRoads: Array.isArray(n.plannedNaturalRoads) ? n.plannedNaturalRoads : [],
+      lastRoadEvalDay: n.lastRoadEvalDay ?? 0,
+      lastFoodConsumeDay: n.lastFoodConsumeDay ?? 0,
     }));
     this.buildings = [];
     this.trainingQueue = data.trainingQueue.map((t) => ({ ...t }));
@@ -3317,14 +3321,17 @@ export class GameEngine {
     return total > 0 && swamp >= total * 0.5;
   }
 
-  private isBuildingSupplyComplete(b: BuildingInstance): boolean {
-    if (b.completed || b.supplyExempt || b.wasFreeBuild) return true;
-    const cfg = GAME_CONFIG.buildings[b.type];
-    const reqWood = cfg.cost.wood ?? 0;
-    const reqStone = cfg.cost.stone ?? 0;
-    const supWood = b.suppliedResources?.wood ?? 0;
-    const supStone = b.suppliedResources?.stone ?? 0;
-    return supWood >= reqWood && supStone >= reqStone;
+  private isBuildingSupplyComplete(_b: BuildingInstance): boolean {
+    // ver.0.28：資材供給待ちは廃止。建設決定時に保存量から直接引き、即着工する（旧セーブもそのまま進行）
+    return true;
+  }
+
+  private getNationWorkSpeedMult(nationId: number): number {
+    const food =
+      nationId === 0
+        ? this.resources.food
+        : this.nations.find((n) => n.id === nationId)?.resources?.food ?? 0;
+    return food <= 0 ? GAME_CONFIG.economy.starvationWorkSpeedMult : 1.0;
   }
 
   private getSupplyYardsInRange(
@@ -3345,110 +3352,189 @@ export class GameEngine {
   }
 
   private recomputeTileDevelopment(): void {
-    if (!this.map) return;
-    const tDev0 = performance.now();
-    const size = this.map.size;
-    const tiles = this.map.tiles;
-    for (let i = 0; i < tiles.length; i++) {
-      tiles[i].development = 0;
-    }
-    const devCfg = GAME_CONFIG.economy.development;
-    const rIn = devCfg.innerRadius;
-    const rOut = devCfg.outerRadius;
-    const rInSq = rIn * rIn;
-    const rOutSq = rOut * rOut;
-
-    for (const b of this.buildings) {
-      if (!b.completed) continue;
-      const bonus = GAME_CONFIG.buildings[b.type].devBonus ?? 0;
-      if (bonus <= 0) continue;
-      const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
-      const cx = b.originX + span.spanX * 0.5;
-      const cz = b.originZ + span.spanZ * 0.5;
-      const minX = Math.max(0, Math.floor(cx - rOut));
-      const maxX = Math.min(size - 1, Math.ceil(cx + rOut));
-      const minZ = Math.max(0, Math.floor(cz - rOut));
-      const maxZ = Math.min(size - 1, Math.ceil(cz + rOut));
-      const innerVal = bonus * devCfg.innerWeight;
-      const outerVal = bonus * devCfg.outerWeight;
-      for (let tz = minZ; tz <= maxZ; tz++) {
-        for (let tx = minX; tx <= maxX; tx++) {
-          const dx = tx + 0.5 - cx;
-          const dz = tz + 0.5 - cz;
-          const dSq = dx * dx + dz * dz;
-          if (dSq <= rInSq) {
-            tiles[tz * size + tx].development += innerVal;
-          } else if (dSq <= rOutSq) {
-            tiles[tz * size + tx].development += outerVal;
-          }
-        }
-      }
-    }
-
-    // 道・橋タイルの発展度加算（各タイル r<=3 に 100%, r<=10 に 20%）
-    const roadBonus = GAME_CONFIG.buildings.road.devBonus ?? 1;
-    const bridgeBonus = GAME_CONFIG.buildings.bridge.devBonus ?? 1;
-    for (let tz = 0; tz < size; tz++) {
-      for (let tx = 0; tx < size; tx++) {
-        const t = tiles[tz * size + tx];
-        if (t.road === 'none') continue;
-        const bVal = t.road === 'bridge' ? bridgeBonus : roadBonus;
-        if (bVal <= 0) continue;
-        const innerV = bVal * devCfg.innerWeight;
-        const outerV = bVal * devCfg.outerWeight;
-        const minX = Math.max(0, tx - rOut);
-        const maxX = Math.min(size - 1, tx + rOut);
-        const minZ = Math.max(0, tz - rOut);
-        const maxZ = Math.min(size - 1, tz + rOut);
-        for (let oz = minZ; oz <= maxZ; oz++) {
-          for (let ox = minX; ox <= maxX; ox++) {
-            const dx = ox - tx;
-            const dz = oz - tz;
-            const dSq = dx * dx + dz * dz;
-            if (dSq <= rInSq) tiles[oz * size + ox].development += innerV;
-            else if (dSq <= rOutSq) tiles[oz * size + ox].development += outerV;
-          }
-        }
-      }
-    }
-    this.recordPerfSample('development', performance.now() - tDev0, 1);
+    // ver.0.28：発展度の仕組みは廃止（旧呼び出し互換のため即リターン）
   }
 
-  /** 需要計算専用の居住可能数（民家の建設予定地が設置された段階で需要に即座に反映） */
-  private getHousingCapForDemand(nationId: number): number {
-    let total = 0;
-    for (const b of this.buildings) {
-      if (b.nationId !== nationId) continue;
-      // 建設予定地（未完成）も需要計算上は居住可能数に即座に算入する（需要の場合のみ）
-      const bCfg = GAME_CONFIG.buildings[b.type];
-      if (bCfg && bCfg.housingBonus > 0) {
-        total += bCfg.housingBonus;
+  /** ver.0.28：毎日、各国の人口×5の食糧を保存量から消費（0未満にはしない） */
+  private applyDailyFoodConsumption(completedDays: number): void {
+    const perPop = GAME_CONFIG.economy.foodConsumedPerPopPerDay;
+    if (perPop <= 0 || completedDays <= 0) return;
+
+    // プレイヤー国
+    if (this.hasPlayerCapital()) {
+      const pop = this.getPlayerPopulationCount();
+      const consume = Math.max(0, Math.round(pop * perPop * completedDays));
+      if (consume > 0 && this.resources.food > 0) {
+        this.deductFromNationStorage(0, 'food', Math.min(this.resources.food, consume));
+      }
+      this.snapshotDirty = true;
+    }
+
+    // 他国
+    for (const nat of this.nations) {
+      if (nat.isPlayer || nat.defeated || !nat.resources) continue;
+      const pop = this.citizens.filter((c) => c.nationId === nat.id).length;
+      const consume = Math.max(0, Math.round(pop * perPop * completedDays));
+      if (consume > 0 && nat.resources.food > 0) {
+        const take = Math.min(nat.resources.food, consume);
+        this.deductFromNationStorage(nat.id, 'food', take);
+        nat.foodConsEvents = nat.foodConsEvents ?? [];
+        nat.foodConsEvents.push({ hour: this.totalGameHours, amount: take });
       }
     }
-    return total;
   }
 
-  private computeHousingDemandMetrics(nationId = 0): { demandPct: number; ratePerDay: number } {
-    const devCfg = GAME_CONFIG.economy.development;
-    const pop =
-      nationId === 0
-        ? this.getPlayerPopulationCount()
-        : this.citizens.filter((c) => c.nationId === nationId).length;
-    // 建設予定地が立った瞬間に需要は変化する（需要計算のみ未完成予定地を含む）
-    const cap = this.getHousingCapForDemand(nationId);
-    if (pop <= 0) {
-      return { demandPct: 0, ratePerDay: 0 };
+  /** ver.0.28：木材置き場に木材がある時、建設中の建物1件につき毎日木材10を消費して残り期間を0.5日分短縮 */
+  private applyDailyWoodYardSpeedup(dayIndex: number, completedDays: number): void {
+    const yCfg = GAME_CONFIG.economy.supplyYard;
+    const costPerBld = yCfg.woodCostPerConstructingPerDay;
+    const speedupHours = yCfg.speedupHoursPerDay;
+    if (costPerBld <= 0 || speedupHours <= 0 || completedDays <= 0) return;
+
+    // まず全置き場の短縮稼働フラグをリセット
+    for (const b of this.buildings) {
+      if (b.type === 'wood_yard') {
+        b.woodYardSpeedupActive = false;
+      }
     }
-    const ratioPct = (cap / pop) * 100;
-    const zeroR = devCfg.demandZeroRatioPct;
-    const fullR = devCfg.demandFullRatioPct;
-    // 滑らかな変動（スムースステップ：3t^2 - 2t^3）
-    const rawT = Math.max(0, Math.min(1, (zeroR - ratioPct) / Math.max(1, zeroR - fullR)));
-    const t = rawT * rawT * (3 - 2 * rawT);
-    const demandPct = Math.round(t * 100);
-    // 需要が0（t=0）のときは ratePerDay = 0
-    const ratePerDay = t <= 1e-4 ? 0 : devCfg.demandBaseRatePerDay * 0.5 + t * devCfg.demandMaxBonusRatePerDay;
-    return { demandPct, ratePerDay: Math.max(0, ratePerDay) };
+
+    const nationIds = new Set<number>();
+    if (this.hasPlayerCapital()) nationIds.add(0);
+    for (const n of this.nations) {
+      if (!n.isPlayer && !n.defeated) nationIds.add(n.id);
+    }
+
+    for (const nId of nationIds) {
+      const yards = this.buildings.filter(
+        (b) => b.nationId === nId && b.completed && b.type === 'wood_yard'
+      );
+      if (yards.length === 0) continue;
+      const constructing = this.buildings.filter(
+        (b) => b.nationId === nId && !b.completed && b.totalBuildHours > 0
+      );
+      if (constructing.length === 0) continue;
+
+      let spedUpAny = false;
+      for (const target of constructing) {
+        for (let d = 0; d < completedDays; d++) {
+          if (target.progressHours >= target.totalBuildHours) break;
+          const yardWithWood = yards.find((y) => y.storedAmount >= costPerBld);
+          if (!yardWithWood) break;
+          yardWithWood.storedAmount -= costPerBld;
+          yardWithWood.woodYardSpeedupActive = true;
+          yardWithWood.lastWoodYardSpeedupDay = dayIndex;
+          target.progressHours = Math.min(target.totalBuildHours, target.progressHours + speedupHours);
+          target.lastWoodYardSpeedupDay = dayIndex;
+          spedUpAny = true;
+        }
+      }
+      if (spedUpAny) this.snapshotDirty = true;
+    }
+  }
+
+  /** ver.0.28：荷運びが通ったマスの通行回数を国・日ごとに記録 */
+  private recordCarrierTilePass(nationId: number, tx: number, tz: number): void {
+    if (nationId === 0 || !this.map) return;
+    const nat = this.nations.find((n) => n.id === nationId && !n.defeated);
+    if (!nat) return;
+    const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
+    if (t.road !== 'none' || t.buildingId !== null) return;
+    const dayIdx = Math.floor(this.totalGameHours / 24);
+    nat.carrierPassHistory = nat.carrierPassHistory ?? [];
+    let bucket = nat.carrierPassHistory.find((b) => b.day === dayIdx);
+    if (!bucket) {
+      bucket = { day: dayIdx, counts: {} };
+      nat.carrierPassHistory.push(bucket);
+      const minDay = dayIdx - GAME_CONFIG.ai.naturalRoad.evalIntervalDays;
+      nat.carrierPassHistory = nat.carrierPassHistory.filter((b) => b.day >= minDay);
+    }
+    const key = `${tx},${tz}`;
+    bucket.counts[key] = (bucket.counts[key] ?? 0) + 1;
+  }
+
+  /** ver.0.28：3日ごとに通行回数20回以上のマスから最大30マスを道の候補としてスケジュール */
+  private evaluateNaturalRoadsForNation(nation: NationState, dayIndex: number): void {
+    if (!this.map || nation.isPlayer || nation.defeated || !nation.resources) return;
+    if (nation.defendingActive) return;
+    const nrCfg = GAME_CONFIG.ai.naturalRoad;
+    if (dayIndex - (nation.lastRoadEvalDay ?? 0) < nrCfg.evalIntervalDays) return;
+    nation.lastRoadEvalDay = dayIndex;
+
+    const roadCost = GAME_CONFIG.buildings.road.cost.wood ?? 6;
+    if (nation.resources.wood < roadCost * 5) return; // 資源不足時は後回し
+
+    const minDay = dayIndex - nrCfg.evalIntervalDays;
+    const totals = new Map<string, number>();
+    for (const bucket of nation.carrierPassHistory ?? []) {
+      if (bucket.day < minDay) continue;
+      for (const [k, cnt] of Object.entries(bucket.counts)) {
+        totals.set(k, (totals.get(k) ?? 0) + cnt);
+      }
+    }
+
+    const sz = this.map.size;
+    const candidates: Array<{ tx: number; tz: number; count: number; isBridge: boolean }> = [];
+    for (const [k, cnt] of totals.entries()) {
+      if (cnt < nrCfg.minPassCount) continue;
+      const [sx, szStr] = k.split(',');
+      const tx = Number(sx);
+      const tz = Number(szStr);
+      if (!inBounds(tx, tz, sz)) continue;
+      const t = this.map.tiles[getTileIndex(tx, tz, sz)];
+      if (t.road !== 'none' || t.buildingId !== null || this.isMountainOrSnowTile(t)) continue;
+      const isWater = t.biome === 'water' || t.isRiver;
+      candidates.push({ tx, tz, count: cnt, isBridge: isWater });
+    }
+
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => b.count - a.count);
+
+    // つながった区間として優先しつつ最大30マス選定
+    const selected: typeof candidates = [];
+    const selectedSet = new Set<string>();
+    const addCand = (c: (typeof candidates)[number]) => {
+      const key = `${c.tx},${c.tz}`;
+      if (selectedSet.has(key) || selected.length >= nrCfg.maxTilesPerEval) return;
+      selectedSet.add(key);
+      selected.push(c);
+    };
+    addCand(candidates[0]);
+    for (let pass = 0; pass < 3 && selected.length < nrCfg.maxTilesPerEval; pass++) {
+      for (const c of candidates) {
+        if (selected.length >= nrCfg.maxTilesPerEval) break;
+        const key = `${c.tx},${c.tz}`;
+        if (selectedSet.has(key)) continue;
+        if (pass === 2) {
+          addCand(c);
+          continue;
+        }
+        const adj =
+          selectedSet.has(`${c.tx + 1},${c.tz}`) ||
+          selectedSet.has(`${c.tx - 1},${c.tz}`) ||
+          selectedSet.has(`${c.tx},${c.tz + 1}`) ||
+          selectedSet.has(`${c.tx},${c.tz - 1}`) ||
+          (this.map.tiles[getTileIndex(Math.min(sz - 1, c.tx + 1), c.tz, sz)].road !== 'none') ||
+          (this.map.tiles[getTileIndex(Math.max(0, c.tx - 1), c.tz, sz)].road !== 'none') ||
+          (this.map.tiles[getTileIndex(c.tx, Math.min(sz - 1, c.tz + 1), sz)].road !== 'none') ||
+          (this.map.tiles[getTileIndex(c.tx, Math.max(0, c.tz - 1), sz)].road !== 'none');
+        if (adj || pass === 1) addCand(c);
+      }
+    }
+
+    // 3日間（72時間）で引き終わるように候補ごとの時刻を均等配置
+    const spanHours = nrCfg.evalIntervalDays * 24;
+    const stepHours = spanHours / Math.max(1, selected.length);
+    nation.plannedNaturalRoads = selected.map((c, idx) => ({
+      tx: c.tx,
+      tz: c.tz,
+      isBridge: c.isBridge,
+      buildAtHour: this.totalGameHours + idx * stepHours,
+    }));
+  }
+
+  private computeHousingDemandMetrics(_nationId = 0): { demandPct: number; ratePerDay: number } {
+    // ver.0.28：住宅需要・自動建設は廃止
+    return { demandPct: 0, ratePerDay: 0 };
   }
 
   private ensureHubRectsCache(): void {
@@ -3552,208 +3638,16 @@ export class GameEngine {
   }
 
   private stepStorageYards(): void {
-    if (!this.map) return;
-    const radius = GAME_CONFIG.economy.supplyYard.radius;
-    const constructing = this.buildings.filter(
-      (b) => !b.completed && !b.supplyExempt && !b.wasFreeBuild && !this.isBuildingSupplyComplete(b)
-    );
-    if (constructing.length === 0) return;
-
-    for (const target of constructing) {
-      const cfg = GAME_CONFIG.buildings[target.type];
-      const tc = this.getBuildingWorldCenter(target);
-      const sup = target.suppliedResources ?? {};
-      let changed = false;
-      for (const res of ['wood', 'stone'] as const) {
-        const req = cfg.cost[res] ?? 0;
-        let cur = sup[res] ?? 0;
-        if (cur >= req) continue;
-        const yardType: BuildingType = res === 'wood' ? 'wood_yard' : 'stone_yard';
-        const yards = this.buildings
-          .filter((y) => {
-            if (y.nationId !== target.nationId || !y.completed || y.type !== yardType || y.storedAmount <= 0) {
-              return false;
-            }
-            const yc = this.getBuildingWorldCenter(y);
-            return Math.hypot(yc.wx - tc.wx, yc.wz - tc.wz) <= radius;
-          })
-          .sort((a, b) => {
-            const ac = this.getBuildingWorldCenter(a);
-            const bc = this.getBuildingWorldCenter(b);
-            return Math.hypot(ac.wx - tc.wx, ac.wz - tc.wz) - Math.hypot(bc.wx - tc.wx, bc.wz - tc.wz);
-          });
-        for (const yard of yards) {
-          if (cur >= req) break;
-          const need = req - cur;
-          const take = Math.min(need, Math.floor(yard.storedAmount));
-          if (take > 0) {
-            yard.storedAmount -= take;
-            cur += take;
-            sup[res] = cur;
-            changed = true;
-          }
-        }
-      }
-      if (changed) {
-        target.suppliedResources = sup;
-        this.snapshotDirty = true;
-      }
-    }
+    // ver.0.28：置き場からの着工用自動供給は廃止（日次の工期短縮 applyDailyWoodYardSpeedup へ統合）
   }
 
-  private tryAutoBuildForNation(nationId: number, type: BuildingType): boolean {
-    if (!this.map) return false;
-    const cfg = GAME_CONFIG.buildings[type];
-    const range = cfg.autoBuildRange;
-    if (!range) return false;
-    if (!this.isWithinBuildingLimit(nationId, type)) return false;
-    const cap = this.buildings.find((b) => b.nationId === nationId && b.type === 'capital' && b.completed);
-    if (!cap) return false;
-
-    const sx = cfg.sizeX ?? cfg.size;
-    const szZ = cfg.sizeZ ?? cfg.size;
-    const size = this.map.size;
-    const capCenter = { x: cap.originX + Math.floor(cap.size / 2), z: cap.originZ + Math.floor(cap.size / 2) };
-    const existingGates = this.buildings.filter((b) => b.type === 'gate_small' || b.type === 'gate_large');
-
-    const capGateBlocked = new Set<number>();
-    for (const sp of getCapitalGateExteriorSpots(cap, size)) {
-      const gx = Math.floor(sp.wx + size / 2);
-      const gz = Math.floor(sp.wz + size / 2);
-      for (let oz = -1; oz <= 1; oz++) {
-        for (let ox = -1; ox <= 1; ox++) {
-          const rx = gx + ox;
-          const rz = gz + oz;
-          if (rx >= 0 && rz >= 0 && rx < size && rz < size) {
-            capGateBlocked.add(rz * size + rx);
-          }
-        }
-      }
-    }
-
-    let best: { ox: number; oz: number; h: number; score: number } | null = null;
-    for (let dz = -32; dz <= 32; dz += 2) {
-      for (let dx = -32; dx <= 32; dx += 2) {
-        const ox = capCenter.x + dx;
-        const oz = capCenter.z + dz;
-        if (ox < 2 || oz < 2 || ox + sx > size - 2 || oz + szZ > size - 2) continue;
-        let baseH = -1;
-        let devSum = 0;
-        let ok = true;
-        for (let bz = 0; bz < szZ && ok; bz++) {
-          for (let bx = 0; bx < sx && ok; bx++) {
-            const tx = ox + bx;
-            const tz = oz + bz;
-            if (capGateBlocked.has(tz * size + tx)) {
-              ok = false;
-              break;
-            }
-            const t = this.map.tiles[getTileIndex(tx, tz, size)];
-            if (
-              t.nationId !== nationId ||
-              t.buildingId !== null ||
-              t.road !== 'none' ||
-              t.isRiver ||
-              t.biome === 'water' ||
-              t.biome === 'swamp' ||
-              this.isMountainOrSnowTile(t)
-            ) {
-              ok = false;
-              break;
-            }
-            if (existingGates.some((g) => getGateDoorwayTiles(g, size).some((d) => d.tx === tx && d.tz === tz))) {
-              ok = false;
-              break;
-            }
-            if (baseH < 0) baseH = t.height;
-            else if (Math.abs(t.height - baseH) > 0.01) ok = false;
-            devSum += t.development;
-          }
-        }
-        if (!ok) continue;
-        const avgDev = devSum / (sx * szZ);
-        if (avgDev < range.min) continue;
-        if (range.max !== null && avgDev > range.max) continue;
-        const dist = Math.hypot(ox + sx * 0.5 - capCenter.x, oz + szZ * 0.5 - capCenter.z);
-        const score = avgDev - dist * 0.12 + Math.random() * 1.5;
-        if (!best || score > best.score) {
-          best = { ox, oz, h: Math.max(GAME_CONFIG.map.seaLevel, baseH), score };
-        }
-      }
-    }
-    if (!best) return false;
-
-    const id = `${nationId === 0 ? 'auto' : `ai_${nationId}`}_${type}_${this.buildingSeq++}`;
-    for (let bz = 0; bz < szZ; bz++) {
-      for (let bx = 0; bx < sx; bx++) {
-        this.map.tiles[getTileIndex(best.ox + bx, best.oz + bz, size)].buildingId = id;
-      }
-    }
-    this.terrainVisuals?.clearDecorInRect(best.ox, best.oz, sx, szZ);
-    const halfMap = size / 2;
-    const wx = best.ox + sx / 2 - halfMap;
-    const wz = best.oz + szZ / 2 - halfMap;
-    const inst: BuildingInstance = {
-      id,
-      type,
-      nationId,
-      originX: best.ox,
-      originZ: best.oz,
-      size: cfg.size,
-      sizeX: sx,
-      sizeZ: szZ,
-      rotation: 0,
-      baseHeight: best.h,
-      hp: cfg.maxHp,
-      maxHp: cfg.maxHp,
-      progressHours: 0,
-      totalBuildHours: cfg.buildHours,
-      completed: false,
-      productionTimerHours: 0,
-      storedResource: null,
-      storedAmount: 0,
-      activeTreeId: null,
-      activeTreeProgressHours: 0,
-      regrowthTimerHours: 0,
-      suppliedResources: { wood: 0, stone: 0 },
-      supplyExempt: false,
-      wallMask: 0,
-    };
-    const scaffold = buildScaffolding(sx, this.sharedMats, szZ);
-    scaffold.position.set(wx, best.h, wz);
-    this.tagBuildingMeshes(scaffold, id);
-    this.buildingGroup.add(scaffold);
-    this.buildingMeshes.set(id, scaffold);
-    this.buildings.push(inst);
-    this.buildingByIdMap.set(id, inst);
-    this.invalidateAllCitizenRoutes();
-    this.snapshotDirty = true;
-    return true;
+  private tryAutoBuildForNation(_nationId: number, _type: BuildingType): boolean {
+    // ver.0.28：住宅需要による自動建設は廃止
+    return false;
   }
 
-  private stepHousingDemandAndAutoBuild(dtHours: number): void {
-    if (!this.map || dtHours <= 0) return;
-    // 自国（プレイヤー）の住宅需要自動建設
-    if (this.hasPlayerCapital()) {
-      const m = this.computeHousingDemandMetrics(0);
-      this.playerAutoBuildAccum += (m.ratePerDay / 24) * dtHours;
-      while (this.playerAutoBuildAccum >= 1) {
-        this.playerAutoBuildAccum -= 1;
-        this.tryAutoBuildForNation(0, 'house');
-      }
-    }
-    // 他国の住宅需要自動建設
-    if (!(this.cheatActive && this.cheatFlags.freezeEnemies)) {
-      for (const nat of this.nations) {
-        if (nat.isPlayer || nat.defeated) continue;
-        const m = this.computeHousingDemandMetrics(nat.id);
-        nat.autoBuildAccum = (nat.autoBuildAccum ?? 0) + (m.ratePerDay / 24) * dtHours;
-        while ((nat.autoBuildAccum ?? 0) >= 1) {
-          nat.autoBuildAccum = (nat.autoBuildAccum ?? 0) - 1;
-          this.tryAutoBuildForNation(nat.id, 'house');
-        }
-      }
-    }
+  private stepHousingDemandAndAutoBuild(_dtHours: number): void {
+    // ver.0.28：発展度・住宅需要・自動建設は廃止
   }
 
   private getEffectiveCost(type: BuildingType): Partial<ResourceAmount> {
@@ -4198,19 +4092,17 @@ export class GameEngine {
     if (!check.valid) return;
 
     const wasFree = this.isPlayerFreeBuild(type);
-    const supplyExempt = wasFree || type === 'capital' || (this.cheatActive && this.cheatFlags.instantBuild);
-    // ver.0.26：配置時点では金・食糧のみ支払い、木・石は資材置き場から供給されて着工する
+    const supplyExempt = true;
+    // ver.0.28：建設決定時に保存量から全資源（金・食糧・木・石）を即座に差し引いて着工する
     const paidCost: Partial<ResourceAmount> = {};
     if (!wasFree && !(this.cheatActive && this.cheatFlags.infiniteBuild)) {
-      if (cfg.cost.gold) {
-        this.deductFromNationStorage(0, 'gold', cfg.cost.gold);
-        paidCost.gold = cfg.cost.gold;
-        this.dayConstructionSpent.gold += cfg.cost.gold;
-      }
-      if (cfg.cost.food) {
-        this.deductFromNationStorage(0, 'food', cfg.cost.food);
-        paidCost.food = cfg.cost.food;
-        this.dayConstructionSpent.food += cfg.cost.food;
+      for (const rk of ['gold', 'food', 'wood', 'stone'] as ResourceKey[]) {
+        const amt = cfg.cost[rk] ?? 0;
+        if (amt > 0) {
+          this.deductFromNationStorage(0, rk, amt);
+          paidCost[rk] = amt;
+          this.dayConstructionSpent[rk] += amt;
+        }
       }
     }
     if (wasFree && type === 'capital') this.freeCapitalUsedPlayer = true;
@@ -4414,13 +4306,12 @@ export class GameEngine {
       if (b.type === 'stone_yard') this.freeStoneYardUsedPlayer = false;
     }
     if (b.paidCost) {
-      if (b.paidCost.gold) {
-        this.depositToNationStorage(0, 'gold', b.paidCost.gold);
-        this.dayConstructionSpent.gold = Math.max(0, this.dayConstructionSpent.gold - b.paidCost.gold);
-      }
-      if (b.paidCost.food) {
-        this.depositToNationStorage(0, 'food', b.paidCost.food);
-        this.dayConstructionSpent.food = Math.max(0, this.dayConstructionSpent.food - b.paidCost.food);
+      for (const rk of ['gold', 'food', 'wood', 'stone'] as ResourceKey[]) {
+        const amt = b.paidCost[rk] ?? 0;
+        if (amt > 0) {
+          this.depositToNationStorage(0, rk, amt);
+          this.dayConstructionSpent[rk] = Math.max(0, this.dayConstructionSpent[rk] - amt);
+        }
       }
     }
     if (b.suppliedResources) {
@@ -4888,7 +4779,8 @@ export class GameEngine {
             countRocksInRadius: (ox, oz, sz, r) =>
               this.terrainVisuals?.countRocksInRadius(ox, oz, sz, r) ?? 0,
           },
-          this.totalGameHours
+          this.totalGameHours,
+          this.buildings
         );
       }
     }
@@ -6138,6 +6030,9 @@ export class GameEngine {
         const ntx = Math.floor(nx + half);
         const ntz = Math.floor(nz + half);
         if ((ptx !== ntx || ptz !== ntz) && inBounds(ptx, ptz, mapSize) && inBounds(ntx, ntz, mapSize)) {
+          if (c.job === 'carrier') {
+            this.recordCarrierTilePass(c.nationId, ntx, ntz);
+          }
           const pt = this.map.tiles[getTileIndex(ptx, ptz, mapSize)];
           const nt = this.map.tiles[getTileIndex(ntx, ntz, mapSize)];
           if (pt.road !== 'bridge' && nt.road !== 'bridge') {
@@ -7095,8 +6990,8 @@ export class GameEngine {
       summary,
     });
     const b: Record<ResourceKey, ResourceBreakdown> = {
-      gold: make('市場でのパン販売（2個＝1銭）の1日見込みです。食糧供給と人口需要の少ない方で計算します。'),
-      food: make('農場の勤務時間・移動・収穫・搬入・荷運び能力と、市民の食事需要を踏まえた1日見込みです。'),
+      gold: make('市場での食糧販売は現在保留中のため、金銭収入は停止しています。'),
+      food: make(`農場の収穫・漁港の漁獲と、毎日の人口消費（1人あたり${GAME_CONFIG.economy.foodConsumedPerPopPerDay}/日）の見込みです。`),
       wood: make('伐採所の勤務時間・木への往復時間・伐採・荷運びの積降ろし時間を踏まえた1日見込みです。'),
       stone: make('石切場の勤務時間・岩への往復時間・採掘・荷運びの積降ろし時間を踏まえた1日見込みです。'),
     };
@@ -7256,42 +7151,23 @@ export class GameEngine {
       });
     }
 
-    // 市民の食糧需要
-    const avgDrainPerHour =
-      (econ.hunger.drainMinPctPerHour + econ.hunger.drainMaxPctPerHour) * 0.5;
-    const awakeHours = 24 - (24 - GAME_CONFIG.citizens.sleepStartHour + GAME_CONFIG.citizens.sleepEndHour);
-    const estFoodDemand = Math.round(pop * ((awakeHours * avgDrainPerHour) / econ.hunger.foodRestorePct));
+    // ver.0.28：毎日の食糧消費（人口×5）
+    const estFoodDemand = Math.round(pop * econ.foodConsumedPerPopPerDay);
     if (estFoodDemand > 0) {
       b.food.expensePerDay += estFoodDemand;
       b.food.sources.push({
-        label: `市場での食糧需要（${pop}人）`,
+        label: `日々の食糧消費（${pop}人 × ${econ.foodConsumedPerPopPerDay}）`,
         amountPerDay: -estFoodDemand,
-        detail: `活動${awakeHours}hの満腹減少から算出`,
+        detail: '保存量から毎日差し引き（0のあいだ作業速度0.5倍）',
       });
     }
 
-    // 市場取引による金銭収入（パン2個＝1銭）
-    const bundleSize = this.numCheat('foodBundleSize', econ.hunger.foodBundleSize, 0);
-    const bundlePrice = this.numCheat('foodBundlePriceGold', econ.hunger.foodBundlePriceGold, 0);
-    const playerMarkets = this.buildings.filter((x) => x.nationId === 0 && x.completed && x.type === 'market');
-    const marketCount = playerMarkets.length;
-    const merchants = this.citizens.filter((c) => c.nationId === 0 && c.job === 'merchant').length;
-    if (marketCount > 0 && merchants > 0 && bundleSize > 0) {
-      const tradableFood = Math.min(Math.max(0, b.food.incomePerDay + this.resources.food * 0.2), estFoodDemand);
-      const estGold = Math.round((tradableFood / bundleSize) * bundlePrice);
-      b.gold.incomePerDay += estGold;
-      b.gold.sources.push({
-        label: `市場取引（${marketCount}軒・商人${merchants}名）`,
-        amountPerDay: estGold,
-        detail: `パン${bundleSize}個＝${bundlePrice}銭`,
-      });
-    } else {
-      b.gold.sources.push({
-        label: '市場取引（停止中）',
-        amountPerDay: 0,
-        detail: marketCount === 0 ? '市場が未建設です' : '商人が割り振られていません',
-      });
-    }
+    // ver.0.28：市場での食糧販売・金銭収入は保留
+    b.gold.sources.push({
+      label: '市場取引（保留中）',
+      amountPerDay: 0,
+      detail: '食糧販売・金銭収入は停止しています',
+    });
 
     (Object.keys(b) as ResourceKey[]).forEach((k) => {
       b[k].netPerDay = b[k].incomePerDay - b[k].expensePerDay;
@@ -7782,7 +7658,7 @@ export class GameEngine {
         }
 
         if (boat.phase === 'sailing') {
-          boat.tripTimerHours += dtHours;
+          boat.tripTimerHours += dtHours * this.getNationWorkSpeedMult(boat.nationId);
           const dx = boat.targetX - boat.x;
           const dz = boat.targetZ - boat.z;
           const dist = Math.hypot(dx, dz);
@@ -8350,11 +8226,19 @@ export class GameEngine {
     options?: { supplyExempt?: boolean; bypassYardRule?: boolean }
   ): boolean {
     if (!this.map || !nation.resources) return false;
+    // ver.0.28：保留フラグがfalseの建物はAIが建設しない
+    if (type === 'wood_yard' && !GAME_CONFIG.ai.aiBuildWoodYardEnabled) return false;
+    if (type === 'stone_yard' && !GAME_CONFIG.ai.aiBuildStoneYardEnabled) return false;
+    if (type === 'market' && !GAME_CONFIG.ai.aiBuildMarketEnabled) return false;
     if (!this.isWithinBuildingLimit(nation.id, type)) return false;
     const cfg = GAME_CONFIG.buildings[type];
-    const supplyExempt = Boolean(options?.supplyExempt || type === 'wood_yard' || type === 'stone_yard');
+    const supplyExempt = Boolean(options?.supplyExempt);
     const woodCost = cfg.cost.wood ?? 0;
     const stoneCost = cfg.cost.stone ?? 0;
+    if (!supplyExempt) {
+      if (nation.resources.wood < woodCost || nation.resources.stone < stoneCost) return false;
+      if (nation.resources.gold < (cfg.cost.gold ?? 0) || nation.resources.food < (cfg.cost.food ?? 0)) return false;
+    }
     const sz = cfg.size;
     const sx = cfg.sizeX ?? sz;
     const szZ = cfg.sizeZ ?? sz;
@@ -8459,21 +8343,11 @@ export class GameEngine {
     };
 
     const halfMap = this.map.size / 2;
-    const yardCfg = GAME_CONFIG.economy.supplyYard;
-    const checkYardRule = (ox: number, oz: number, w: number, d: number): boolean => {
-      if (supplyExempt || options?.bypassYardRule || (woodCost === 0 && stoneCost === 0)) return true;
-      const cx = ox + w / 2 - halfMap;
-      const cz = oz + d / 2 - halfMap;
-      const hasWoodYard = woodCost <= 0 || this.getSupplyYardsInRange(nation.id, cx, cz, 'wood').length > 0;
-      const hasStoneYard = stoneCost <= 0 || this.getSupplyYardsInRange(nation.id, cx, cz, 'stone').length > 0;
-      if (hasWoodYard && hasStoneYard) return true;
-      // 置き場範囲外は10%の確率でのみ予定地設置を許可（残りはまず置き場を建てる）
-      return Math.random() < yardCfg.noYardPlaceChance;
-    };
+    const checkYardRule = (_ox: number, _oz: number, _w: number, _d: number): boolean => true;
 
     let found: { x: number; z: number; h: number; rotation: number; slotRef?: typeof nation.townPlan extends undefined ? never : NonNullable<typeof nation.townPlan>['slots'][number] } | null = null;
 
-    // 仕様書13：町づくり計画のスロットを優先して使用（道路に正対する向きで配置）
+    // 城下町計画スロットを優先して使用（道路に正対する向きで配置）
     if (nation.townPlan) {
       for (const sl of nation.townPlan.slots) {
         if (sl.builtBuildingId || sl.buildingType !== type) continue;
@@ -8486,45 +8360,75 @@ export class GameEngine {
       }
     }
 
-    // 計画スロットが埋まっている／役所で岩場近く・漁港で海辺・農場で沼地優先探索
+    // 計画スロット外探索（軽量化：2マス間隔＋評価上限220件＋道路/中軸沿いを優先して丁寧に配置）
     if (!found) {
       const cx = cap.originX + Math.floor(cap.size / 2);
       const cz = cap.originZ + Math.floor(cap.size / 2);
-      const maxR = cfg.allowOutsideTerritory ? 38 : type === 'farm' || type === 'fishery' ? 34 : 26;
+      const maxR = cfg.allowOutsideTerritory ? 36 : type === 'farm' || type === 'fishery' ? 32 : 24;
       const allowPasses = type === 'farm' ? [true, false] : [false];
+      const mapSize = this.map.size;
+      const tiles = this.map.tiles;
+      let evalCount = 0;
+      const MAX_EVALS = 220;
+      let bestScore = -Infinity;
+
       for (const preferSwamp of allowPasses) {
         if (found) break;
-        for (let r = 4; r <= maxR && !found; r++) {
-          for (let dz = -r; dz <= r && !found; dz++) {
-            for (let dx = -r; dx <= r && !found; dx++) {
+        for (let r = 4; r <= maxR && evalCount < MAX_EVALS; r += 2) {
+          for (let dz = -r; dz <= r && evalCount < MAX_EVALS; dz += 2) {
+            for (let dx = -r; dx <= r && evalCount < MAX_EVALS; dx += 2) {
               if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+              evalCount++;
               const ox = cx + dx;
               const oz = cz + dz;
               if (type === 'fishery') {
-                for (let rot = 0; rot < 4 && !found; rot++) {
+                for (let rot = 0; rot < 4; rot++) {
                   const h = isFisheryClear(ox, oz, rot);
-                  if (h !== null && checkYardRule(ox, oz, 3, 5)) {
-                    found = { x: ox, z: oz, h, rotation: rot };
+                  if (h !== null) {
+                    const score = -r;
+                    if (score > bestScore) {
+                      bestScore = score;
+                      found = { x: ox, z: oz, h, rotation: rot };
+                    }
+                    break;
                   }
                 }
               } else {
                 const h = isSlotClear(ox, oz, sx, szZ, 0);
                 if (h !== null) {
                   if (preferSwamp) {
-                    const centerTile = this.map.tiles[getTileIndex(ox + Math.floor(sx / 2), oz + Math.floor(szZ / 2), this.map.size)];
+                    const centerTile = tiles[getTileIndex(ox + Math.floor(sx / 2), oz + Math.floor(szZ / 2), mapSize)];
                     if (centerTile.biome !== 'swamp') continue;
                   }
-                  if (!checkYardRule(ox, oz, sx, szZ)) continue;
-                  found = { x: ox, z: oz, h, rotation: 0 };
+                  // 中軸揃え・道路隣接を加点して乱雑な配置を避ける
+                  let score = -r * 1.1;
+                  if (ox === cx - Math.floor(sx / 2) || oz === cz - Math.floor(szZ / 2)) score += 3;
+                  const adjNorth = oz > 0 && tiles[getTileIndex(ox, oz - 1, mapSize)].road !== 'none';
+                  const adjSouth = oz + szZ < mapSize && tiles[getTileIndex(ox, oz + szZ, mapSize)].road !== 'none';
+                  const adjWest = ox > 0 && tiles[getTileIndex(ox - 1, oz, mapSize)].road !== 'none';
+                  const adjEast = ox + sx < mapSize && tiles[getTileIndex(ox + sx, oz, mapSize)].road !== 'none';
+                  if (adjNorth || adjSouth || adjWest || adjEast) score += 6;
+                  if (score > bestScore) {
+                    bestScore = score;
+                    found = { x: ox, z: oz, h, rotation: adjNorth ? 2 : adjWest ? 1 : adjEast ? 3 : 0 };
+                  }
                 }
               }
             }
           }
+          if (found && bestScore >= -8) break;
         }
       }
     }
 
     if (!found) return false;
+    // ver.0.28：AIも建設決定時に資源を即時消費して着工する
+    if (!supplyExempt) {
+      if (woodCost > 0) this.deductFromNationStorage(nation.id, 'wood', woodCost);
+      if (stoneCost > 0) this.deductFromNationStorage(nation.id, 'stone', stoneCost);
+      if (cfg.cost.gold) this.deductFromNationStorage(nation.id, 'gold', cfg.cost.gold);
+      if (cfg.cost.food) this.deductFromNationStorage(nation.id, 'food', cfg.cost.food);
+    }
     const id = `ai_${nation.id}_${type}_${this.buildingSeq++}`;
     const span = getBuildingWorldSpan(type, sz, found.rotation, sx, szZ);
     this.terrainVisuals?.clearDecorInRect(found.x, found.z, span.spanX, span.spanZ);
@@ -8566,7 +8470,7 @@ export class GameEngine {
       regrowthTimerHours: 0,
       wallMask,
       suppliedResources: { wood: 0, stone: 0 },
-      supplyExempt,
+      supplyExempt: true,
     };
     const wx = found.x + span.spanX / 2 - halfMap;
     const wz = found.z + span.spanZ / 2 - halfMap;
@@ -12156,35 +12060,44 @@ export class GameEngine {
         this.tryAiLaunchInvasion(nation, dayIndex);
       }
 
-      // 1時間ごとの内政ルール（仕様書11：防衛中は新規建設を見送り）
-      if (this.totalGameHours - (nation.lastAiHour ?? 0) < GAME_CONFIG.ai.actionIntervalHours) continue;
+      // 他国の判断を国ごとに分散（同一フレームで4か国が同時実行されてスパイクするのを防止）
+      if (nation.lastAiHour === undefined) {
+        nation.lastAiHour = this.totalGameHours - (nation.id * 0.23) % GAME_CONFIG.ai.actionIntervalHours;
+      }
+      if (this.totalGameHours - nation.lastAiHour < GAME_CONFIG.ai.actionIntervalHours) continue;
       nation.lastAiHour = this.totalGameHours;
       if (nation.defendingActive) continue;
 
-      // 町づくり計画の道路・建物接続道路を敷設（岩山・雪上は除外）
-      if (nation.townPlan && nation.resources.wood >= 24 && this.map) {
-        const unbuiltRoad = nation.townPlan.roads.find((r) => {
-          const t = this.map!.tiles[getTileIndex(r.tx, r.tz, this.map!.size)];
-          return t.road === 'none' && t.buildingId === null && !this.isMountainOrSnowTile(t);
-        });
-        if (unbuiltRoad) {
-          const t = this.map.tiles[getTileIndex(unbuiltRoad.tx, unbuiltRoad.tz, this.map.size)];
-          const isBridge = t.biome === 'water' || t.isRiver;
+      // ver.0.28：荷運び通行履歴から予定された自然な道路・橋を均等スケジュールで敷設
+      if (nation.plannedNaturalRoads && nation.plannedNaturalRoads.length > 0 && this.map) {
+        let laidRoad = false;
+        const remaining: typeof nation.plannedNaturalRoads = [];
+        for (const r of nation.plannedNaturalRoads) {
+          if (this.totalGameHours < r.buildAtHour) {
+            remaining.push(r);
+            continue;
+          }
+          const t = this.map.tiles[getTileIndex(r.tx, r.tz, this.map.size)];
+          if (t.road !== 'none' || t.buildingId !== null || this.isMountainOrSnowTile(t)) continue;
+          const isBridge = r.isBridge || t.biome === 'water' || t.isRiver;
           const rCost = isBridge
-            ? GAME_CONFIG.buildings.bridge.cost.wood ?? 10
-            : GAME_CONFIG.buildings.road.cost.wood ?? 2;
-          if (nation.resources.wood >= rCost + 20) {
+            ? GAME_CONFIG.buildings.bridge.cost.wood ?? 12
+            : GAME_CONFIG.buildings.road.cost.wood ?? 6;
+          if (nation.resources.wood >= rCost + 18) {
             this.deductFromNationStorage(nation.id, 'wood', rCost);
             t.road = isBridge ? 'bridge' : 'road';
             t.roadNationId = nation.id;
-            this.terrainVisuals?.rebuildRoads();
-            this.recomputeTileDevelopment();
-            this.invalidateAllCitizenRoutes();
+            laidRoad = true;
+          } else {
+            remaining.push({ ...r, buildAtHour: this.totalGameHours + 6 });
           }
         }
+        nation.plannedNaturalRoads = remaining;
+        if (laidRoad) {
+          this.terrainVisuals?.rebuildRoads();
+          this.invalidateAllCitizenRoutes();
+        }
       }
-      // 未接続の建物（伐採所・農場・倉庫・置き場など）を道・橋で宮廷へ接続
-      this.tryAiConnectBuildingsByRoad(nation);
 
       const myBlds = this.buildings.filter((b) => b.nationId === nation.id);
       const countOf = (t: BuildingType) => myBlds.filter((b) => b.type === t).length;
@@ -12197,18 +12110,17 @@ export class GameEngine {
       const myMiners = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'miner').length;
       const myMerchants = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'merchant').length;
 
-      // 過去1日（24時間）の食糧生産・消費量を集計
+      // 過去1日（24時間）の食糧生産・消費量を集計（ver.0.28：人口×5基準）
       const cutoff = this.totalGameHours - 24;
       nation.foodProdEvents = (nation.foodProdEvents ?? []).filter((e) => e.hour >= cutoff);
       nation.foodConsEvents = (nation.foodConsEvents ?? []).filter((e) => e.hour >= cutoff);
       const prod1d = nation.foodProdEvents.reduce((s, e) => s + e.amount, 0);
       const consRaw1d = nation.foodConsEvents.reduce((s, e) => s + e.amount, 0);
-      const cons1d = Math.max(pop * 2.0, consRaw1d); // 初期は最低見積もり
-      const marketFoodTotal = completedOf('market').reduce((s, m) => s + m.storedAmount, 0);
-      const totalFoodAvail = nation.resources.food + marketFoodTotal;
+      const cons1d = Math.max(pop * GAME_CONFIG.economy.foodConsumedPerPopPerDay, consRaw1d);
+      const totalFoodAvail = nation.resources.food;
       const hasFoodSurplus =
-        totalFoodAvail >= cons1d * 2.2 &&
-        (prod1d >= cons1d * 1.1 || (this.totalGameHours < 30 && nation.resources.food >= 40));
+        totalFoodAvail >= cons1d * 2.5 &&
+        (prod1d >= cons1d * 1.2 || (this.totalGameHours < 30 && nation.resources.food >= 80));
 
       // 職業切替ヘルパー（24時間クールダウン＆最後の荷運びは保護）
       const jobCooldown = GAME_CONFIG.ai.jobSwitchCooldownHours;
@@ -12257,24 +12169,22 @@ export class GameEngine {
         return ok;
       };
 
-      // (0) 基本インフラ：伐採所（無料）→ 初回資材置き場（無料）→ 木こり → 荷運び
+      // (0) 基本インフラ：伐採所（無料）→ 保留外の置き場 → 木こり → 荷運び
       if (countOf('lumber') === 0) {
         if (buildWithFreeLumber()) continue;
       }
-      if (!nation.freeWoodYardUsed && countOf('wood_yard') === 0) {
-        const ok = this.tryAiBuildStructure(nation, 'wood_yard');
+      if (GAME_CONFIG.ai.aiBuildWoodYardEnabled && !nation.freeWoodYardUsed && countOf('wood_yard') === 0) {
+        const ok = this.tryAiBuildStructure(nation, 'wood_yard', { supplyExempt: true });
         if (ok) {
           nation.freeWoodYardUsed = true;
-          this.tryAiConnectBuildingsByRoad(nation);
           this.pushEnemyActionLog(nation, '内政', '最初の無料枠で木材置き場を建設。');
           continue;
         }
       }
-      if (!nation.freeStoneYardUsed && countOf('stone_yard') === 0) {
-        const ok = this.tryAiBuildStructure(nation, 'stone_yard');
+      if (GAME_CONFIG.ai.aiBuildStoneYardEnabled && !nation.freeStoneYardUsed && countOf('stone_yard') === 0) {
+        const ok = this.tryAiBuildStructure(nation, 'stone_yard', { supplyExempt: true });
         if (ok) {
           nation.freeStoneYardUsed = true;
-          this.tryAiConnectBuildingsByRoad(nation);
           this.pushEnemyActionLog(nation, '内政', '最初の無料枠で石材置き場を建設。');
           continue;
         }
@@ -12304,9 +12214,13 @@ export class GameEngine {
         nation.immigrantInvitedCount = 0;
       }
       const hasAnyFoodForPop = totalFoodAvail >= cons1d * 1.4;
-      if (hasAnyFoodForPop && pop >= hCap - 1 && !myBlds.some((b) => b.type === 'house' && !b.completed)) {
+      if (
+        hasAnyFoodForPop &&
+        pop >= hCap - GAME_CONFIG.ai.housingBuildMargin &&
+        !myBlds.some((b) => b.type === 'house' && !b.completed)
+      ) {
         if (this.tryAiBuildStructure(nation, 'house')) {
-          this.pushEnemyActionLog(nation, '内政', '人口拡大を最優先し、民家を着工。');
+          this.pushEnemyActionLog(nation, '内政', '人口が上限に近づいたため、計画配置で民家を着工。');
           continue;
         }
       }
@@ -12455,51 +12369,26 @@ export class GameEngine {
         nation.foodFullSinceHour = null;
       }
 
-      const markets = myBlds.filter((b) => b.type === 'market');
-      const completedMarkets = markets.filter((b) => b.completed);
-      const marketLow = completedMarkets.some((m) => m.storedAmount < 20);
-      if (marketLow && nation.resources.food >= 10 && myCarriers < Math.max(2, Math.floor(pop / 12))) {
-        const w = findWorkerForAssign();
-        if (w) {
-          this.applyJobProfile(w, 'carrier');
-          this.syncCitizenHomesAndJobs();
-          this.pushEnemyActionLog(nation, '内政', '市場のパン補充のため荷運びを増員。');
-          continue;
+      // ver.0.28：市場・商人は保留フラグがtrueの時のみ運用
+      if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+        const markets = myBlds.filter((b) => b.type === 'market');
+        const completedMarkets = markets.filter((b) => b.completed);
+        if ((farms.length >= 1 || fisheries.length >= 1) && markets.length === 0) {
+          if (this.tryAiBuildStructure(nation, 'market')) {
+            this.pushEnemyActionLog(nation, '内政', '市場を建設。');
+            continue;
+          }
         }
-      }
-      if ((farms.length >= 1 || fisheries.length >= 1) && markets.length === 0) {
-        if (this.tryAiBuildStructure(nation, 'market')) {
-          this.pushEnemyActionLog(nation, '内政', 'パン販売のため市場を建設。');
-          continue;
-        }
-      }
-      if (completedMarkets.length > 0 && myMerchants === 0) {
-        const w = findWorkerForAssign();
-        if (w) {
-          this.applyJobProfile(w, 'merchant');
-          this.syncCitizenHomesAndJobs();
-          this.pushEnemyActionLog(nation, '内政', '市場でパンを売る商人を割り当て。');
-          continue;
-        }
-      }
-      const hungryCount = this.citizens.filter(
-        (c) => c.nationId === nation.id && c.fullness <= GAME_CONFIG.economy.hunger.hungrySpeedThresholdPct
-      ).length;
-      if (completedMarkets.length > 0 && marketFoodTotal > 0 && hungryCount >= Math.max(2, Math.ceil(pop * 0.25))) {
-        const maxMerch = completedMarkets.length * 5;
-        if (myMerchants < maxMerch) {
+        if (completedMarkets.length > 0 && myMerchants === 0) {
           const w = findWorkerForAssign();
           if (w) {
             this.applyJobProfile(w, 'merchant');
             this.syncCitizenHomesAndJobs();
-            this.pushEnemyActionLog(nation, '内政', '空腹者が多いため市場の商人を増員。');
             continue;
           }
-        } else if (markets.length < 2 && this.tryAiBuildStructure(nation, 'market')) {
-          this.pushEnemyActionLog(nation, '内政', '住宅地近くへ2軒目の市場を建設。');
-          continue;
         }
       }
+      void myMerchants;
 
       if (completedFisheries.length * 2 > myFishermen) {
         const w = findWorkerForAssign();
@@ -12510,7 +12399,8 @@ export class GameEngine {
           continue;
         }
       }
-      const foodLowByStats = prod1d < cons1d * 1.2 || (farms.length === 0 && fisheries.length === 0);
+      const foodLowByStats =
+        nation.resources.food < cons1d * 2.5 || prod1d < cons1d * 1.2 || (farms.length === 0 && fisheries.length === 0);
       if (foodLowByStats) {
         const maxF = farms.length * GAME_CONFIG.economy.maxWorkersPerBuilding;
         if (completedFarms.length * GAME_CONFIG.economy.maxWorkersPerBuilding > myFarmers) {
@@ -12628,7 +12518,7 @@ export class GameEngine {
                   return ec ? { id: n.id, cx: ec.originX + 2, cz: ec.originZ + 2 } : null;
                 })
                 .filter((x): x is { id: number; cx: number; cz: number } => x !== null);
-              const ring = computeWallRingForPlan(this.map, plan, enemies, false);
+              const ring = computeWallRingForPlan(this.map, plan, enemies, false, this.buildings, nation.id);
               plan.walls = ring.walls;
               plan.wallStoneRequired = ring.totalStone;
               this.pushEnemyActionLog(nation, '内政', '城壁・城門の防衛線構築を敵側から着工。');
@@ -13065,6 +12955,16 @@ export class GameEngine {
       };
       this.dayConstructionSpent = { gold: 0, food: 0, wood: 0, stone: 0 };
       this.lastCompletedDayIndex = dayIndex;
+      // ver.0.28：毎日の食糧消費（人口×5）・木材置き場による工期短縮・他国の自然な道路形成評価
+      this.applyDailyFoodConsumption(completedDays);
+      this.applyDailyWoodYardSpeedup(dayIndex, completedDays);
+      if (!(this.cheatActive && this.cheatFlags.freezeEnemies)) {
+        for (const nat of this.nations) {
+          if (!nat.isPlayer && !nat.defeated) {
+            this.evaluateNaturalRoadsForNation(nat, dayIndex);
+          }
+        }
+      }
       // 指示書17：1日ごとに水源性／山性の岩を上限まで新規生成（建物出入口・農場を避ける）
       if (this.terrainVisuals && this.map) {
         const waterSpawn = Math.max(0, Math.round(this.numCheat('rockWaterDailySpawn', GAME_CONFIG.economy.rockWaterDailySpawn)));
@@ -13304,7 +13204,7 @@ export class GameEngine {
       grp.myCompleted.push(b);
       if (b.type === 'capital' || b.type === 'warehouse') {
         grp.storageBlds.push(b);
-      } else if (b.type === 'market' && b.storedAmount < GAME_CONFIG.economy.marketStorageCap) {
+      } else if (b.type === 'market' && GAME_CONFIG.ai.aiBuildMarketEnabled && b.storedAmount < GAME_CONFIG.economy.marketStorageCap) {
         grp.needMarketBlds.push(b);
       } else if (b.type === 'wood_yard' && b.storedAmount < (GAME_CONFIG.buildings.wood_yard.localStorageCap ?? 300)) {
         grp.needWoodYardBlds.push(b);
@@ -14235,173 +14135,18 @@ export class GameEngine {
       c.isSleepingOutside = false;
       c.rig.root.visible = true;
 
-      // === 仕様書12：満腹度の減少（就寝時間外は1時間につき6〜10%ランダム減少・生活施設効果で最大28%軽減）と携行食糧消費 ===
+      // ver.0.28：市場でのパン販売・購入は廃止（食糧は保存量から毎日消費）。満腹度は食糧0時のみ空腹表示
       const tMkt0 = !isSleepHours ? performance.now() : 0;
-      if (!isSleepHours && dtHours > 0) {
-        const hCfg = GAME_CONFIG.economy.hunger;
-        const drainRate =
-          hCfg.drainMinPctPerHour + Math.random() * (hCfg.drainMaxPctPerHour - hCfg.drainMinPctPerHour);
-        c.fullness = Math.max(0, c.fullness - drainRate * dtHours);
-        if (c.fullness <= hCfg.eatTriggerPct && c.carriedFood > 0) {
-          while (c.fullness < hCfg.eatTargetPct && c.carriedFood > 0) {
-            c.carriedFood -= 1;
-            c.fullness = Math.min(100, c.fullness + hCfg.foodRestorePct);
-          }
-          this.snapshotDirty = true;
-        }
-      }
-
-      // === 仕様書12〜13：市場でのパン購入（携行3個以下で最寄りの商人付き市場へ。2個＝1銭のセットのみ購入。商人は自動購入） ===
-      if (!isSleepHours && !carrierBusyLoading && c.carriedFood <= GAME_CONFIG.economy.hunger.restockThreshold && this.map) {
-        const hCfg = GAME_CONFIG.economy.hunger;
-        const bundle = hCfg.foodBundleSize;
-        if (c.job === 'merchant') {
-          // 仕様書13：商人は列に並ばず自分の市場（または自国市場）から自動でパンを購入
-          const mBld =
-            (workBld && workBld.completed && workBld.type === 'market' && workBld.storedAmount >= bundle
-              ? workBld
-              : this.buildings.find(
-                  (b) => b.nationId === c.nationId && b.completed && b.type === 'market' && b.storedAmount >= bundle
-                )) ?? null;
-          if (mBld) {
-            const want = Math.max(0, hCfg.maxCarriedFood - c.carriedFood);
-            const rawQty = Math.min(want, Math.floor(mBld.storedAmount));
-            const qty = rawQty - (rawQty % bundle);
-            if (qty >= bundle) {
-              mBld.storedAmount -= qty;
-              c.carriedFood += qty;
-              const goldEarned = Math.max(1, Math.round((qty / bundle) * hCfg.foodBundlePriceGold));
-              this.depositToNationStorage(mBld.nationId, 'gold', goldEarned);
-              const ownerNat = this.nations.find((n) => n.id === mBld.nationId);
-              if (ownerNat) {
-                ownerNat.foodConsEvents = ownerNat.foodConsEvents ?? [];
-                ownerNat.foodConsEvents.push({ hour: this.totalGameHours, amount: qty });
-              }
-              this.marketSalePopups.push({
-                id: `ms_${this.marketSaleSeq++}`,
-                wx: c.rig.root.position.x,
-                wy: c.rig.root.position.y + 1.85,
-                wz: c.rig.root.position.z,
-                text: mBld.nationId === 0 ? `+${goldEarned}銭` : `パン×${qty}`,
-                ageSec: 0,
-                durationSec: 2.2,
-                isProfit: mBld.nationId === 0,
-              });
-              this.snapshotDirty = true;
-            }
-          }
-        } else {
-          const prevBuyMarketId = c.buyMarketId;
-          const prevBuyStallIndex = c.buyStallIndex;
-          let market = c.buyMarketId ? buildingById.get(c.buyMarketId) ?? null : null;
-          if (
-            !market ||
-            !market.completed ||
-            market.type !== 'market' ||
-            market.nationId !== c.nationId ||
-            market.storedAmount < bundle ||
-            c.carriedFood >= hCfg.maxCarriedFood
-          ) {
-            market = null;
-            c.buyMarketId = null;
-            c.buyStallIndex = -1;
-            if (c.carriedFood + bundle <= hCfg.maxCarriedFood) {
-              // 商人が配置されている自国の市場から最寄りを探す
-              let bestDist = Infinity;
-              for (const b of this.buildings) {
-                if (
-                  b.nationId !== c.nationId ||
-                  !b.completed ||
-                  b.type !== 'market' ||
-                  b.storedAmount < bundle
-                ) {
-                  continue;
-                }
-                const staffed = this.stepStaffedMerchantsByMarket.get(b.id);
-                if (!staffed || staffed.length === 0) continue;
-                const mc = this.getBuildingWorldCenter(b);
-                const d = Math.hypot(mc.wx - c.rig.root.position.x, mc.wz - c.rig.root.position.z);
-                if (d < bestDist) {
-                  bestDist = d;
-                  market = b;
-                  const chosenMerchant = staffed[Math.floor(Math.random() * staffed.length)];
-                  c.buyStallIndex = chosenMerchant.merchantStallIndex;
-                }
-              }
-              c.buyMarketId = market?.id ?? null;
-            }
-          }
-          if (c.buyMarketId !== prevBuyMarketId || c.buyStallIndex !== prevBuyStallIndex) {
-            this.releaseActorPoints(c.id);
-          }
-
-          if (market && c.buyStallIndex >= 0 && c.carriedFood + bundle <= hCfg.maxCarriedFood) {
-            const buyerLocalPts = getMarketBuyerPointsLocal();
-            const bp = buyerLocalPts[Math.min(c.buyStallIndex, buyerLocalPts.length - 1)];
-            const bw = buildingLocalToWorld(market, bp.mx, bp.mz, this.map.size);
-            const buyerAllow = new Set([market.id]);
-            const mv = this.moveActorAlongRoute(
-              c,
-              bw.wx,
-              bw.wz,
-              GAME_CONFIG.citizens.walkSpeed,
-              dtSim,
-              dtHours,
-              buyerAllow,
-              false
-            );
-            const q = { granted: true, targetWx: bw.wx, targetWz: bw.wz };
-            c.status = '自由時間';
-            c.destination = '市場でパン購入';
-            if (!mv.reachable) {
-              c.buyMarketId = null;
-              c.buyStallIndex = -1;
-              this.releaseActorPoints(c.id);
-              this.clearCitizenRoute(c);
-            } else if (q.granted && mv.distToGoal < 0.68) {
-              const want = Math.max(0, hCfg.maxCarriedFood - c.carriedFood);
-              const rawQty = Math.min(want, Math.floor(market.storedAmount));
-              // 仕様書13：パンは2個で1銭（1個だけでは買えない）
-              const qty = rawQty - (rawQty % bundle);
-              if (qty >= bundle) {
-                market.storedAmount -= qty;
-                c.carriedFood += qty;
-                const goldEarned = Math.max(1, Math.round((qty / bundle) * hCfg.foodBundlePriceGold));
-                this.depositToNationStorage(market.nationId, 'gold', goldEarned);
-                const ownerNat = this.nations.find((n) => n.id === market.nationId);
-                if (ownerNat) {
-                  ownerNat.foodConsEvents = ownerNat.foodConsEvents ?? [];
-                  ownerNat.foodConsEvents.push({ hour: this.totalGameHours, amount: qty });
-                }
-                if (market.nationId === 0) {
-                  gameAudio.play('econ_deposit', 'GameEngine.stepSimulation(市場売上)');
-                }
-                this.marketSalePopups.push({
-                  id: `ms_${this.marketSaleSeq++}`,
-                  wx: c.rig.root.position.x,
-                  wy: c.rig.root.position.y + 1.85,
-                  wz: c.rig.root.position.z,
-                  text: market.nationId === 0 ? `+${goldEarned}銭` : `パン×${qty}`,
-                  ageSec: 0,
-                  durationSec: 2.2,
-                  isProfit: market.nationId === 0,
-                });
-                this.snapshotDirty = true;
-              }
-              c.buyMarketId = null;
-              c.buyStallIndex = -1;
-              this.releaseActorPoints(c.id);
-              this.clearCitizenRoute(c);
-            } else {
-              c.phase += dtSim * (mv.distToGoal < 0.35 ? 1.8 : 9.0);
-              c.rig.updateMotion(dtSim, mv.distToGoal < 0.35 ? 'idle' : 'walk', c.phase);
-              this.recordPerfSample('marketHunger', performance.now() - tMkt0, 1);
-              continue;
-            }
-          }
-        }
-      }
       if (!isSleepHours) {
+        const natFoodNow =
+          c.nationId === 0
+            ? this.resources.food
+            : this.nations.find((n) => n.id === c.nationId)?.resources?.food ?? 0;
+        c.fullness = natFoodNow > 0 ? 100 : 25;
+        if (c.buyMarketId) {
+          c.buyMarketId = null;
+          c.buyStallIndex = -1;
+        }
         this.recordPerfSample('marketHunger', performance.now() - tMkt0, 1);
       }
 
@@ -14414,7 +14159,7 @@ export class GameEngine {
         const staffAllow = new Set([workBld.id]);
         const q = { granted: true, targetWx: sw.wx, targetWz: sw.wz };
         c.status = '勤務中';
-        c.destination = workBld.storedAmount <= 0 ? '市場（品薄待機）' : `市場屋台${si + 1}（販売中）`;
+        c.destination = '市場（機能保留中）';
         const mv = this.moveActorAlongRoute(
           c,
           sw.wx,
@@ -14662,10 +14407,10 @@ export class GameEngine {
                 dtHours,
                 destAllow,
                 true,
-                isCarrierOnRoadNet()
+                false
               );
               if (!mv.reachable) {
-                c.destination = `道路未接続：${c.routeUnreachableReason ?? '道が必要'}`;
+                c.destination = `搬入不可：${c.routeUnreachableReason ?? '橋が必要'}`;
                 c.carryDestId = null;
                 this.releaseActorPoints(c.id);
               } else {
@@ -14700,6 +14445,7 @@ export class GameEngine {
               sBld: BuildingInstance,
               res: ResourceKey
             ): BuildingInstance | null => {
+              // ver.0.28：道路接続の必須条件を廃止（最寄りの搬入先を選定）
               const list =
                 res === 'food'
                   ? needMarketBlds
@@ -14708,28 +14454,47 @@ export class GameEngine {
                     : res === 'stone'
                       ? needStoneYardBlds
                       : [];
+              if (list.length === 0) return null;
+              const sc = this.getBuildingWorldCenter(sBld);
+              let best: BuildingInstance | null = null;
+              let bestD = Infinity;
               for (const d of list) {
-                if (this.areBuildingsConnectedByRoad(sBld, d)) return d;
+                const dc = this.getBuildingWorldCenter(d);
+                const dist = Math.hypot(dc.wx - sc.wx, dc.wz - sc.wz);
+                if (dist < bestD) {
+                  bestD = dist;
+                  best = d;
+                }
               }
-              return null;
+              return best;
             };
             const pickStorageDestForProducer = (pBld: BuildingInstance, res: ResourceKey): BuildingInstance | null => {
-              if (res === 'wood') {
-                for (const d of needWoodYardBlds) {
-                  if (this.areBuildingsConnectedByRoad(pBld, d)) return d;
+              // ver.0.28：道路接続がなくても集荷・搬入可能（道・橋は1.3倍の移動速度ボーナス）
+              const pc = this.getBuildingWorldCenter(pBld);
+              const pickNearest = (candidates: BuildingInstance[]): BuildingInstance | null => {
+                let best: BuildingInstance | null = null;
+                let bestD = Infinity;
+                for (const d of candidates) {
+                  const dc = this.getBuildingWorldCenter(d);
+                  const dist = Math.hypot(dc.wx - pc.wx, dc.wz - pc.wz);
+                  if (dist < bestD) {
+                    bestD = dist;
+                    best = d;
+                  }
                 }
-              } else if (res === 'stone') {
-                for (const d of needStoneYardBlds) {
-                  if (this.areBuildingsConnectedByRoad(pBld, d)) return d;
-                }
+                return best;
+              };
+              if (res === 'wood' && needWoodYardBlds.length > 0) {
+                const y = pickNearest(needWoodYardBlds);
+                if (y) return y;
+              } else if (res === 'stone' && needStoneYardBlds.length > 0) {
+                const y = pickNearest(needStoneYardBlds);
+                if (y) return y;
               }
-              for (const d of storageBlds) {
-                if (this.getStorageBuildingFree(d, res) > 0 && this.areBuildingsConnectedByRoad(pBld, d)) {
-                  return d;
-                }
-              }
-              return null;
+              const freeStores = storageBlds.filter((d) => this.getStorageBuildingFree(d, res) > 0);
+              return pickNearest(freeStores);
             };
+            void isCarrierOnRoadNet;
 
             const resolveSrcWork = (
               b: BuildingInstance | null
@@ -14858,10 +14623,10 @@ export class GameEngine {
                 dtHours,
                 srcAllow,
                 true,
-                isCarrierOnRoadNet()
+                false
               );
               if (!mv.reachable) {
-                c.destination = `道路未接続：${c.routeUnreachableReason ?? '道が必要'}`;
+                c.destination = `集荷不可：${c.routeUnreachableReason ?? '橋が必要'}`;
                 c.carrySourceId = null;
                 this.releaseActorPoints(c.id);
               } else {
@@ -15251,13 +15016,14 @@ export class GameEngine {
               : c.job === 'miner'
               ? `採石中（携行${c.workCarryAmount}/${maxCarry}）`
               : `農作業中（2時間${farmPer2h}食糧）`;
-          c.workProgressHours += dtHours * halfPenalty;
+          const workSpeedMult = this.getNationWorkSpeedMult(c.nationId);
+          c.workProgressHours += dtHours * halfPenalty * workSpeedMult;
           c.phase += dtSim * 3.0;
           c.rig.updateMotion(dtSim, motion, c.phase);
 
           if (c.job === 'farmer') {
             const prodMult = this.numCheat('productionMult', 1, c.nationId);
-            const ratePerHour = (farmPer2h / 2) * prodMult * halfPenalty;
+            const ratePerHour = (farmPer2h / 2) * prodMult * halfPenalty * workSpeedMult;
             const space = Math.max(0, GAME_CONFIG.economy.buildingStorageCap - workBld.storedAmount);
             if (space <= 0) {
               c.destination = '貯蔵満杯（待機）';
@@ -16635,14 +16401,14 @@ export class GameEngine {
         break;
       case 'merchant':
         jobDetails = [
-          { label: '勤務先', value: '市場の屋台' },
-          { label: '販売品', value: `パン（${GAME_CONFIG.economy.hunger.foodBundleSize}個＝${GAME_CONFIG.economy.hunger.foodBundlePriceGold}銭）` },
+          { label: '勤務先', value: '市場の屋台（保留中）' },
+          { label: '状態', value: '販売機能は現在停止中' },
         ];
         break;
       default:
         jobDetails = [
           { label: '就業状況', value: '未配属（職業から割当可）' },
-          { label: '生活', value: '市場で食糧を購入して携行' },
+          { label: '食糧', value: `保存量から毎日消費（${GAME_CONFIG.economy.foodConsumedPerPopPerDay}/日）` },
         ];
         break;
     }
@@ -16720,17 +16486,9 @@ export class GameEngine {
 
     const statusLines: BuildingStatusLine[] = [];
 
-    const supplyComplete = b.completed || this.isBuildingSupplyComplete(b);
+    const supplyComplete = true;
     if (!b.completed) {
-      if (!supplyComplete) {
-        const sup = b.suppliedResources ?? {};
-        const parts: string[] = [];
-        if ((cfg.cost.wood ?? 0) > 0) parts.push(`木 ${Math.floor(sup.wood ?? 0)}/${cfg.cost.wood}`);
-        if ((cfg.cost.stone ?? 0) > 0) parts.push(`石 ${Math.floor(sup.stone ?? 0)}/${cfg.cost.stone}`);
-        statusLines.push({ text: `資材供給待ち（${parts.join('・')}）`, tone: 'negative' });
-      } else {
-        statusLines.push({ text: '建設中', tone: 'neutral' });
-      }
+      statusLines.push({ text: '建設中', tone: 'neutral' });
     } else if (b.nationId === 0) {
       const halfHp = b.hp <= b.maxHp * 0.5;
       if (halfHp) statusLines.push({ text: '耐久力が半分以下で生産半減', tone: 'negative' });
@@ -16750,12 +16508,27 @@ export class GameEngine {
           tone: isSwamp ? 'positive' : 'neutral',
         });
       }
-      if (b.type === 'wood_yard' || b.type === 'stone_yard') {
+      if (b.type === 'wood_yard') {
         const yCap = cfg.localStorageCap ?? 300;
-        const label = b.type === 'wood_yard' ? '木材' : '石材';
+        const costPer = GAME_CONFIG.economy.supplyYard.woodCostPerConstructingPerDay;
+        const constructingCount = this.buildings.filter((x) => x.nationId === b.nationId && !x.completed && x.totalBuildHours > 0).length;
+        const speedupActive = Boolean(b.woodYardSpeedupActive || (b.storedAmount >= costPer && constructingCount > 0));
         statusLines.push({
-          text: `${label}在庫 ${Math.floor(b.storedAmount)}/${yCap}・半径${GAME_CONFIG.economy.supplyYard.radius}マスへ自動供給`,
+          text: `木材在庫 ${Math.floor(b.storedAmount)}/${yCap}`,
           tone: b.storedAmount > 0 ? 'positive' : 'neutral',
+        });
+        statusLines.push({
+          text: speedupActive
+            ? `建設期間短縮：稼働中（1件/日 木${costPer}消費で0.5日短縮）`
+            : `建設期間短縮：待機中（在庫${costPer}未満または建設中なし）`,
+          tone: speedupActive ? 'positive' : 'neutral',
+        });
+      }
+      if (b.type === 'stone_yard') {
+        const yCap = cfg.localStorageCap ?? 300;
+        statusLines.push({
+          text: `石材在庫 ${Math.floor(b.storedAmount)}/${yCap}（機能保留中）`,
+          tone: 'neutral',
         });
       }
       if (b.type === 'farm' || b.type === 'lumber' || b.type === 'quarry' || b.type === 'fishery') {
@@ -16806,15 +16579,10 @@ export class GameEngine {
         });
       }
       if (b.type === 'market') {
-        const maxW = cfg.maxWorkers ?? 5;
-        if (b.storedAmount <= 0) {
-          statusLines.push({ text: '品薄（食糧の搬入待ち）', tone: 'negative' });
-        } else {
-          statusLines.push({
-            text: `パン販売中（商人${workers}/${maxW}名）`,
-            tone: workers > 0 ? 'positive' : 'negative',
-          });
-        }
+        statusLines.push({
+          text: '機能保留中（食糧販売・金銭収入停止）',
+          tone: 'neutral',
+        });
       }
       if (b.type === 'capital' || b.type === 'warehouse') {
         if (this.isStorageBuildingFull(b)) {
@@ -16870,6 +16638,18 @@ export class GameEngine {
       canInviteImmigrant: Boolean(b.type === 'capital' && b.nationId === 0 && b.completed),
       isRallying,
       statusLines,
+      woodYardSpeedupActive:
+        b.type === 'wood_yard' &&
+        b.completed &&
+        Boolean(
+          b.woodYardSpeedupActive ||
+            (b.storedAmount >= GAME_CONFIG.economy.supplyYard.woodCostPerConstructingPerDay &&
+              this.buildings.some((x) => x.nationId === b.nationId && !x.completed && x.totalBuildHours > 0))
+        ),
+      woodYardSpeedupCount:
+        b.type === 'wood_yard'
+          ? this.buildings.filter((x) => x.nationId === b.nationId && !x.completed && x.totalBuildHours > 0).length
+          : 0,
     };
   }
 
@@ -16926,7 +16706,7 @@ export class GameEngine {
       }
     }
 
-    const housingDemand = this.computeHousingDemandMetrics(0);
+    // ver.0.28：住宅需要は廃止
 
     const selActor = this.selectedCitizenId
       ? this.citizens.find((c) => c.id === this.selectedCitizenId) ?? null
@@ -17021,8 +16801,6 @@ export class GameEngine {
       completedBuildingsCount,
       buildingUsageCount,
       buildingLimits: GAME_CONFIG.buildingLimits,
-      housingDemandPct: housingDemand.demandPct,
-      housingDemandRatePerDay: housingDemand.ratePerDay,
       swapQE: this.swapQE,
       constructing,
       trainingQueue: this.trainingQueue.map((item) => ({ ...item })),
