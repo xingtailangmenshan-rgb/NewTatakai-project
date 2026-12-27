@@ -80,6 +80,7 @@ interface GameHUDProps {
   onNudgePlacement: (dir: 'up' | 'down' | 'left' | 'right') => void;
   onAdjustJob: (job: AssignableJob, delta: number) => void;
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
+  onStartWeaponResearch: (weapon: WeaponType) => void;
   onRallyBarracks: (buildingId: string) => void;
   onInviteImmigrant: () => void;
   onSetAttackFormation: (formation: FormationType) => void;
@@ -294,11 +295,8 @@ const CitizenStatusPanel: React.FC<{
                 style={{ width: `${Math.max(0, Math.min(100, citizen.fullness))}%` }}
               />
             </div>
-            <div className="mt-1 flex items-center justify-between text-[10px]">
-              <span className="text-[#a89f8e]">携行パン</span>
-              <span className="font-bold text-[#f5cb5c] tabular-nums">
-                {citizen.carriedFood ?? 0} / {GAME_CONFIG.economy.hunger.maxCarriedFood}
-              </span>
+            <div className="mt-1 text-[10px] text-[#a89f8e]">
+              毎日 8時・12時・21時 に保存量から1個消費
             </div>
           </div>
         )}
@@ -645,6 +643,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onNudgePlacement,
   onAdjustJob,
   onTrainSoldier,
+  onStartWeaponResearch,
   onRallyBarracks,
   onInviteImmigrant,
   onSetAttackFormation,
@@ -1650,9 +1649,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           recruitCount={snap.recruitCount}
           maxSoldiers={snap.maxSoldiers}
           food={snap.resources.food}
+          resources={snap.resources}
           trainingQueue={snap.trainingQueue}
+          weaponResearch={snap.weaponResearch}
           immigrantQueue={snap.immigrantQueue}
           onTrainSoldier={onTrainSoldier}
+          onStartWeaponResearch={onStartWeaponResearch}
           onRallyBarracks={onRallyBarracks}
           onInviteImmigrant={onInviteImmigrant}
           onDemolish={onDemolishBuilding}
@@ -3048,9 +3050,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                             <td className="whitespace-nowrap px-2.5 py-1.5 text-[10px]">
                               <div className="flex flex-wrap items-center gap-1">
                                 {(nr.commanderName || nr.commanderTrait) && (
-                                  <span className="text-[#d4af6a]">
+                                  <span
+                                    className="text-[#d4af6a]"
+                                    title={nr.personalitySummary ?? ''}
+                                  >
                                     {nr.commanderName ?? '指揮官'}
                                     {nr.commanderTrait ? `・${nr.commanderTrait}` : ''}
+                                  </span>
+                                )}
+                                {!nr.isPlayer && nr.personalityWarStyle && (
+                                  <span className="border border-[#524634] bg-[#2a241b] px-1 py-0.5 text-[9px] text-[#f5e7c4]">
+                                    {nr.personalityWarStyle === 'aggressive' ? '好戦' : '防衛'}/
+                                    {nr.personalityFocus === 'military' ? '軍備' : '経済'}/
+                                    {nr.personalityEmphasis === 'quantity' ? '兵数' : '質'}
+                                  </span>
+                                )}
+                                {!nr.isPlayer && nr.weaponLevels && (
+                                  <span className="text-[9px] text-[#b8b0a0] tabular-nums">
+                                    槍{nr.weaponLevels.spear}/刀{nr.weaponLevels.sword}/弓{nr.weaponLevels.bow}
                                   </span>
                                 )}
                                 {nr.aiAtWarWithIds && nr.aiAtWarWithIds.length > 0 && (

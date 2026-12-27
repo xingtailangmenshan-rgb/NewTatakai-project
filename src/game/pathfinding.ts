@@ -34,6 +34,9 @@ export interface FindPathOptions {
   isGateBuilding?: (buildingId: string) => boolean;
   /** roadOnly時でも許可された建物から2マス以内の移行用タイルは通行可能とする */
   isNearAllowedBuilding?: (tx: number, tz: number) => boolean;
+  /** ver.0.29：1時間停滞時の2番目に短い別ルート探索用に高コスト化するタイルindex集合 */
+  penalizedIndices?: Set<number>;
+  penalizedMultiplier?: number;
 }
 
 export interface PathResult {
@@ -631,7 +634,12 @@ function findPathWorldInternal(
       ) {
         breachPenalty = options.getBreachCost(nt.buildingId, nt.x, nt.z) ?? 0;
       }
-      const tentativeG = curG + baseStep * costMul + slopePenalty + breachPenalty;
+      let routePenalty = 0;
+      if (options.penalizedIndices && options.penalizedIndices.has(nIdx)) {
+        const mul = options.penalizedMultiplier ?? 8;
+        routePenalty = baseStep * mul;
+      }
+      const tentativeG = curG + baseStep * costMul + slopePenalty + breachPenalty + routePenalty;
 
       if (_stamp[nIdx] !== stamp || tentativeG < _gScore[nIdx]) {
         _stamp[nIdx] = stamp;
@@ -699,6 +707,151 @@ function findPathWorldInternal(
     }
   }
   return { reachable: true, path: rev };
+}
+
+/**
+ * ver.0.29：固定長TypedArrayによる軽量通行・標高キャッシュ
+ */
+export interface CompactPassabilityGrid {
+  size: number;
+  flags: Uint8Array; // 0=通行不可, 1=陸地通行可, 2=道・橋
+  heightHalf: Int16Array; // height * 2
+}
+
+export function buildCompactPassabilityGrid(
+  map: MapData,
+  options: FindPathOptions = {}
+): CompactPassabilityGrid {
+  const size = map.size;
+  const total = size * size;
+  const flags = new Uint8Array(total);
+  const heightHalf = new Int16Array(total);
+  for (let i = 0; i < total; i++) {
+    const t = map.tiles[i];
+    heightHalf[i] = Math.round(t.height * 2);
+    if (
+      !isTilePassable(
+        t,
+        options.allowBuildingIds,
+        options.canEnterBuildingTile,
+        options.isTileBlocked,
+        options.getBreachCost,
+        options.roadOnly,
+        options.isGateBuilding,
+        options.isNearAllowedBuilding
+      )
+    ) {
+      flags[i] = 0;
+    } else if (t.road === 'road' || t.road === 'bridge') {
+      flags[i] = 2;
+    } else {
+      flags[i] = 1;
+    }
+  }
+  return { size, flags, heightHalf };
+}
+
+/**
+ * ver.0.29：出発時に1回だけ計算した時間最短経路をスプライン曲線化し、
+ * 通行不可タイルに入り込む区間は直線にフォールバックする
+ */
+export function smoothPathWithSpline(
+  map: MapData,
+  path: PathNode[],
+  options: FindPathOptions = {},
+  subdivisionsPerSegment = 2
+): PathNode[] {
+  if (path.length <= 2) return path;
+  const size = map.size;
+  const half = size / 2;
+  const out: PathNode[] = [path[0]];
+
+  const isWorldPointPassable = (wx: number, wz: number, refTile: TileData): boolean => {
+    const tx = Math.floor(wx + half);
+    const tz = Math.floor(wz + half);
+    if (tx < 0 || tz < 0 || tx >= size || tz >= size) return false;
+    const t = map.tiles[tz * size + tx];
+    if (
+      !isTilePassable(
+        t,
+        options.allowBuildingIds,
+        options.canEnterBuildingTile,
+        options.isTileBlocked,
+        options.getBreachCost,
+        options.roadOnly,
+        options.isGateBuilding,
+        options.isNearAllowedBuilding
+      )
+    ) {
+      return false;
+    }
+    // 同じタイルまたは段差許容範囲なら安全
+    if (tx === refTile.x && tz === refTile.z) return true;
+    return canStepBetween(map, refTile, t, options);
+  };
+
+  for (let i = 0; i < path.length - 1; i++) {
+    const p0 = path[Math.max(0, i - 1)];
+    const p1 = path[i];
+    const p2 = path[i + 1];
+    const p3 = path[Math.min(path.length - 1, i + 2)];
+
+    const dx = p2.wx - p1.wx;
+    const dz = p2.wz - p1.wz;
+    const segDistSq = dx * dx + dz * dz;
+    // 極端に長い飛び区間は直線のまま保持
+    if (segDistSq > 4.5 || subdivisionsPerSegment <= 1) {
+      out.push(p2);
+      continue;
+    }
+
+    const refTile = map.tiles[p1.tz * size + p1.tx];
+    const candidates: PathNode[] = [];
+    let curveSafe = true;
+
+    for (let s = 1; s < subdivisionsPerSegment; s++) {
+      const t = s / subdivisionsPerSegment;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      // Catmull-Rom スプライン補間
+      const wx =
+        0.5 *
+        (2 * p1.wx +
+          (-p0.wx + p2.wx) * t +
+          (2 * p0.wx - 5 * p1.wx + 4 * p2.wx - p3.wx) * t2 +
+          (-p0.wx + 3 * p1.wx - 3 * p2.wx + p3.wx) * t3);
+      const wz =
+        0.5 *
+        (2 * p1.wz +
+          (-p0.wz + p2.wz) * t +
+          (2 * p0.wz - 5 * p1.wz + 4 * p2.wz - p3.wz) * t2 +
+          (-p0.wz + 3 * p1.wz - 3 * p2.wz + p3.wz) * t3);
+
+      // 元の直線から大きく外れないよう軽くガードし、通行不可マスは即フォールバック
+      const midX = p1.wx + dx * t;
+      const midZ = p1.wz + dz * t;
+      if ((wx - midX) * (wx - midX) + (wz - midZ) * (wz - midZ) > 0.36) {
+        curveSafe = false;
+        break;
+      }
+      if (!isWorldPointPassable(wx, wz, refTile)) {
+        curveSafe = false;
+        break;
+      }
+      const tx = Math.max(0, Math.min(size - 1, Math.floor(wx + half)));
+      const tz = Math.max(0, Math.min(size - 1, Math.floor(wz + half)));
+      candidates.push({ tx, tz, wx, wz });
+    }
+
+    if (curveSafe) {
+      for (let k = 0; k < candidates.length; k++) {
+        out.push(candidates[k]);
+      }
+    }
+    out.push(p2);
+  }
+
+  return out;
 }
 
 /**

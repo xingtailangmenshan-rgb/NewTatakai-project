@@ -74,6 +74,7 @@ export type BuildingType =
   | 'quarry'
   | 'fishery'
   | 'barracks'
+  | 'blacksmith'
   | 'watchtower'
   | 'ballista'
   | 'wall'
@@ -123,6 +124,7 @@ export interface BuildingConfig {
   unique?: boolean;
   requiresCapital?: boolean;
   canTrainSoldiers?: boolean;
+  canResearchWeapons?: boolean;
   isRoadLike?: boolean; // 道・橋フラグ
   isWaterOnly?: boolean; // 橋フラグ
   isWall?: boolean; // 城壁フラグ
@@ -165,7 +167,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.28',
+  version: '0.29',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -246,8 +248,10 @@ export const GAME_CONFIG = {
     } as ResourceAmount,
     initialPopulation: 10,
     initialSoldiers: 0,
-    foodConsumedPerPopPerDay: 5, // ver.0.28（仮）：人口1人につき1日5消費
-    starvationWorkSpeedMult: 0.5, // ver.0.28（仮）：食糧保存量0の間は作業速度半分
+    foodConsumedPerPopPerDay: 3, // ver.0.29：1日3食（8時・12時・21時）×1人1個
+    mealHours: [8, 12, 21] as readonly number[], // ver.0.29：食事時刻
+    foodPerMealPerPop: 1, // ver.0.29：1食につき1人1個消費
+    starvationWorkSpeedMult: 0.5, // 食糧保存量0の間は作業速度半分
     goldProducedPerPopPerDay: 0, // 自然増加なし
     foodConsumedPerSoldierPerDay: 0, // 兵士も人口に含まれるため重複減算しない
     immigrantFoodCost: 30, // 仕様書7：移住者を招く（食糧30・1時間で1人）
@@ -472,7 +476,39 @@ export const GAME_CONFIG = {
 
   weaponOrder: ['sword', 'spear', 'bow'] as WeaponType[],
 
-  // === 兵の訓練・召集・決戦（仕様書7） ===
+  // === 鍛冶屋：武器研究・レベルアップ（ver.0.29 / DomiNations風） ===
+  weaponResearch: {
+    maxLevel: 3,
+    // 基準：槍Lv1研究 = 食糧100・12時間。他武器・上位Lvは性能・時代に応じた費用と時間
+    tiers: {
+      spear: [
+        { level: 1, cost: { food: 100 }, hours: 12, atkBonus: 0, label: '槍術解放' },
+        { level: 2, cost: { food: 140, wood: 40 }, hours: 16, atkBonus: 4, label: '鍛造槍 I' },
+        { level: 3, cost: { food: 200, stone: 40 }, hours: 22, atkBonus: 9, label: '精鋭長槍 II' },
+      ],
+      sword: [
+        { level: 1, cost: { food: 120, stone: 20 }, hours: 14, atkBonus: 0, label: '刀鍛冶解放' },
+        { level: 2, cost: { food: 160, stone: 40 }, hours: 18, atkBonus: 4, label: '業物打刀 I' },
+        { level: 3, cost: { food: 220, stone: 70 }, hours: 24, atkBonus: 8, label: '名刀鍛錬 II' },
+      ],
+      bow: [
+        { level: 1, cost: { food: 140, wood: 60 }, hours: 16, atkBonus: 0, label: '弓術解放' },
+        { level: 2, cost: { food: 180, wood: 90 }, hours: 20, atkBonus: 3, label: '強弓改良 I' },
+        { level: 3, cost: { food: 240, wood: 130, stone: 30 }, hours: 26, atkBonus: 7, label: '重藤弓術 II' },
+      ],
+    } as Record<
+      WeaponType,
+      Array<{
+        level: number;
+        cost: Partial<ResourceAmount>;
+        hours: number;
+        atkBonus: number;
+        label: string;
+      }>
+    >,
+  },
+
+  // === 兵の訓練・召集・決戦（仕様書7・ver.0.29更新） ===
   military: {
     soldierHp: 100,
     foodCost: 10,
@@ -643,44 +679,64 @@ export const GAME_CONFIG = {
     rulePersonalities: ['猛将', '知将', '謀将', '守将'] as const,
     rulePersonalityTable: {
       猛将: {
-        minSoldiers: 5,
-        ratio: 0.9,
-        ratioWhenTargetDeployed: 0.8,
+        minSoldiers: 4,
+        ratio: 0.85,
+        ratioWhenTargetDeployed: 0.72,
         garrisonKeep: 2,
-        retreatRatio: 0.3,
-        buildupTargetRatio: 0.45,
-        foodReserveDays: 1.6,
-        barracksPerPop: 12,
-      },
-      知将: {
-        minSoldiers: 6,
-        ratio: 1.15,
-        ratioWhenTargetDeployed: 1.0,
-        garrisonKeep: 2,
-        retreatRatio: 0.45,
-        buildupTargetRatio: 0.38,
-        foodReserveDays: 2.0,
-        barracksPerPop: 15,
-      },
-      謀将: {
-        minSoldiers: 6,
-        ratio: 1.05,
-        ratioWhenTargetDeployed: 0.75,
-        garrisonKeep: 2,
-        retreatRatio: 0.45,
-        buildupTargetRatio: 0.36,
-        foodReserveDays: 1.8,
-        barracksPerPop: 15,
+        retreatRatio: 0.25,
+        buildupTargetRatio: 0.52,
+        foodReserveDays: 1.4,
+        barracksPerPop: 10,
+        warStyle: 'aggressive',
+        focus: 'military',
+        soldierEmphasis: 'quantity',
+        summary: '戦争に積極的・軍備拡大と兵数を重視',
+        targetWeaponLevel: 1,
       },
       守将: {
         minSoldiers: 7,
-        ratio: 1.45,
-        ratioWhenTargetDeployed: 1.35,
-        garrisonKeep: 3,
+        ratio: 1.5,
+        ratioWhenTargetDeployed: 1.38,
+        garrisonKeep: 4,
         retreatRatio: 0.55,
-        buildupTargetRatio: 0.40,
-        foodReserveDays: 2.2,
-        barracksPerPop: 14,
+        buildupTargetRatio: 0.46,
+        foodReserveDays: 2.0,
+        barracksPerPop: 11,
+        warStyle: 'defensive',
+        focus: 'military',
+        soldierEmphasis: 'quantity',
+        summary: '防衛重視・軍備拡大と兵数を重視',
+        targetWeaponLevel: 1,
+      },
+      謀将: {
+        minSoldiers: 5,
+        ratio: 0.98,
+        ratioWhenTargetDeployed: 0.72,
+        garrisonKeep: 2,
+        retreatRatio: 0.42,
+        buildupTargetRatio: 0.34,
+        foodReserveDays: 2.0,
+        barracksPerPop: 16,
+        warStyle: 'aggressive',
+        focus: 'economy',
+        soldierEmphasis: 'quality',
+        summary: '戦争に積極的・国力/経済と兵の質(研究)を重視',
+        targetWeaponLevel: 3,
+      },
+      知将: {
+        minSoldiers: 6,
+        ratio: 1.25,
+        ratioWhenTargetDeployed: 1.05,
+        garrisonKeep: 3,
+        retreatRatio: 0.48,
+        buildupTargetRatio: 0.35,
+        foodReserveDays: 2.4,
+        barracksPerPop: 16,
+        warStyle: 'defensive',
+        focus: 'economy',
+        soldierEmphasis: 'quality',
+        summary: '防衛重視・国力/経済と兵の質(研究)を重視',
+        targetWeaponLevel: 3,
       },
     } as Record<
       RulePersonality,
@@ -693,6 +749,11 @@ export const GAME_CONFIG = {
         buildupTargetRatio: number;
         foodReserveDays: number;
         barracksPerPop: number;
+        warStyle: 'aggressive' | 'defensive';
+        focus: 'military' | 'economy';
+        soldierEmphasis: 'quantity' | 'quality';
+        summary: string;
+        targetWeaponLevel: number;
       }
     >,
     personalities: ['内政重視', '好戦的', '防備寄り', '機会主義'] as const,
@@ -795,6 +856,7 @@ export const GAME_CONFIG = {
     quarry: 1,
     fishery: 2,
     barracks: 1,
+    blacksmith: 1,
     watchtower: 3,
     ballista: 2,
     house: null,
@@ -805,7 +867,7 @@ export const GAME_CONFIG = {
     bridge: null,
   } as Record<BuildingType, number | null>,
 
-  // === 建物カテゴリ（ver.0.26整理版） ===
+  // === 建物カテゴリ（ver.0.29更新） ===
   buildingCategories: [
     { id: 'civil', label: '民事', types: ['capital', 'office', 'house'] as BuildingType[] },
     { id: 'economy', label: '経済', types: ['market', 'warehouse', 'wood_yard', 'stone_yard'] as BuildingType[] },
@@ -813,7 +875,7 @@ export const GAME_CONFIG = {
     {
       id: 'military',
       label: '軍事',
-      types: ['barracks', 'watchtower', 'ballista', 'wall', 'gate_small', 'gate_large'] as BuildingType[],
+      types: ['barracks', 'blacksmith', 'watchtower', 'ballista', 'wall', 'gate_small', 'gate_large'] as BuildingType[],
     },
     { id: 'other', label: 'その他', types: ['road', 'bridge'] as BuildingType[] },
   ] as ReadonlyArray<{ id: BuildingCategory; label: string; types: BuildingType[] }>,
@@ -1112,13 +1174,33 @@ export const GAME_CONFIG = {
       maxHp: 300,
       cost: { wood: 300 },
       buildHours: 2,
-      effectText: '最大兵力+10・剣/槍/弓を訓練・召集可能（上限1）',
-      description: '住民を訓練して兵士へ育てます。「召集」で出陣中以外の全兵士を30分間整列させられます。',
+      effectText: '最大兵力+10・鍛冶屋で研究した武器を訓練・召集可能（上限1）',
+      description: '雑兵を訓練して兵士へ育てます。開始時は武器が未研究のため、鍛冶屋で研究した武器のみ訓練可能です。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 10,
       requiresCapital: true,
       canTrainSoldiers: true,
+      rotatable: true,
+    },
+    blacksmith: {
+      type: 'blacksmith',
+      name: '鍛冶屋',
+      shortName: '鍛冶屋',
+      size: 4,
+      sizeX: 4,
+      sizeZ: 4,
+      category: 'military',
+      maxHp: 320,
+      cost: { stone: 100 },
+      buildHours: 2.0,
+      effectText: '4×4・武器（槍/刀/弓）の研究・レベル強化（上限1）',
+      description: '兵舎での訓練に必要な武器（槍・刀・弓）を研究し、さらにレベルを上げて全兵士の攻撃力を強化します。',
+      maxStorageBonus: {},
+      housingBonus: 0,
+      maxSoldierBonus: 0,
+      requiresCapital: true,
+      canResearchWeapons: true,
       rotatable: true,
     },
     watchtower: {
@@ -1235,6 +1317,7 @@ export const GAME_CONFIG = {
     'quarry',
     'fishery',
     'barracks',
+    'blacksmith',
     'watchtower',
     'ballista',
     'wall',

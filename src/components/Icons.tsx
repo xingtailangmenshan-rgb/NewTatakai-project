@@ -268,5 +268,15 @@ export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }>
           <polygon points="9,15 13,8 21,9 19,15" fill="#c2c5ca" stroke="#34363a" strokeWidth="1.3" />
         </svg>
       );
+    case 'blacksmith':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none">
+          <rect x="3" y="22" width="26" height="5" fill="#524d45" stroke="#221f1c" strokeWidth="1.3" />
+          <path d="M7 22v-5h5l3-3h10v3l-4 2v3H7z" fill="#7c8794" stroke="#22262b" strokeWidth="1.3" />
+          <path d="M12 10l8-5 2.5 3.5-8 5z" fill="#c8d0da" stroke="#2a3038" strokeWidth="1.2" />
+          <path d="M16 12l-5 6" stroke="#8b5a2b" strokeWidth="2.2" strokeLinecap="round" />
+          <circle cx="9" cy="11" r="2.2" fill="#f97316" />
+        </svg>
+      );
   }
 };

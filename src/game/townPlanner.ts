@@ -623,6 +623,16 @@ export function generateTownPlan(
     1,
     true
   );
+  // 鍛冶屋（兵舎の脇・二の丸内）
+  placeBestAligned(
+    'military',
+    'blacksmith',
+    cx + mainDx * 8 + crossDx * 8,
+    cz + mainDz * 8 + crossDz * 8,
+    14,
+    1,
+    true
+  );
   // 大手門左右の対称物見櫓・バリスタ
   placeBestAligned('military', 'watchtower', cx + mainDx * 10 + crossDx * 4, cz + mainDz * 10 + crossDz * 4, 12, 1, true);
   placeBestAligned('military', 'watchtower', cx + mainDx * 10 - crossDx * 4, cz + mainDz * 10 - crossDz * 4, 12, 1, true);
@@ -810,6 +820,7 @@ export function extendTownPlanFromOffice(
   addNear('residential', 'house', 3);
   if (GAME_CONFIG.ai.aiBuildWoodYardEnabled) addNear('central', 'wood_yard', 1);
   addNear('military', 'watchtower', 1);
+  addNear('military', 'blacksmith', 1);
   addNear('agriculture', 'farm', 2);
   addNear('central', 'warehouse', 1);
   plan.expansionLevel += 1;

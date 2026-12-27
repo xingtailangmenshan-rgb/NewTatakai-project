@@ -231,6 +231,21 @@ const SUBCELL_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
     '.........',
     '.........',
   ],
+  // 4×4 鍛冶屋 (12×12)：奥の炉・作業小屋は '#'、手前の金床作業庭は '.'
+  blacksmith: [
+    '############',
+    '############',
+    '############',
+    '############',
+    '############',
+    '############',
+    '############',
+    '##........##',
+    '............',
+    '............',
+    '............',
+    '............',
+  ],
   // 1×1 道・橋 (3×3)：全面通行可
   road: ['...', '...', '...'],
   bridge: ['...', '...', '...'],
@@ -270,6 +285,7 @@ const TILE_FOOTPRINT_STRINGS: Record<BuildingType, string[]> = {
   office: ['####', '####', '#..#', '#..#'],
   market: ['.......', '.......', '.......', '.......', '.......', '.......', '.......'],
   barracks: ['#####', '#####', '#####', '#...#', '#...#'],
+  blacksmith: ['####', '####', '####', '....'],
   farm: ['..#', '..#', '...'],
   lumber: ['##.', '##.', '...'],
   quarry: ['###', '#..', '...'],
@@ -773,6 +789,7 @@ export function getBuildingGateLocal(type: BuildingType, size: number, sizeZ?: n
   if (type === 'warehouse') return { mx: 0, mz: lz / 2 - 0.48 };
   if (type === 'wood_yard' || type === 'stone_yard') return { mx: 0.45, mz: lz / 2 - 0.35 };
   if (type === 'watchtower' || type === 'ballista') return { mx: 0, mz: lz / 2 - 0.32 };
+  if (type === 'blacksmith') return { mx: 0, mz: lz / 2 - 0.38 };
   if (type === 'gate_small' || type === 'gate_large') return { mx: 0, mz: 0 };
   return { mx: 0, mz: lz / 2 - 0.45 };
 }
@@ -943,6 +960,8 @@ export function getBuildingPointFloorHeight(type: BuildingType, mx: number, mz: 
     case 'wood_yard':
     case 'stone_yard':
       return 0.14;
+    case 'blacksmith':
+      return 0.18;
     default:
       return 0.16;
   }

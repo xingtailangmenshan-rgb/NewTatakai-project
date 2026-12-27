@@ -51,11 +51,14 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ onClose }) => {
                 }`}
               >
                 <div className="flex items-baseline justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="bg-[#362f1f] px-1.5 py-0.5 text-[11px] font-bold text-[#f5cb5c] tabular-nums">
                       Ver. {entry.version}
                     </span>
                     <span className="text-[10px] font-medium text-[#a9a08f]">{entry.date}</span>
+                    <span className="text-[10px] text-[#8f8778] tabular-nums">
+                      {entry.timestamp ?? '日時記録なし'}
+                    </span>
                   </div>
                   {idx === 0 && (
                     <span className="text-[10px] font-bold text-[#88df84]">最新</span>

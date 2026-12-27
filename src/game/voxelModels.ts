@@ -751,6 +751,37 @@ export function buildVoxelBuilding(
     c.addBox(0.14, 1.48, 0.14, 1.08, 0.14, 0.72, m.darkWood);
     c.addBox(0.85, 0.12, 0.12, 0.72, 1.54, 0.72, m.timber);
     addNationBanner(c, 1.18, 0.14, -1.16, bannerHex, m);
+  } else if (type === 'blacksmith') {
+    // 4×4 鍛冶屋（石敷き土台＋切妻工房＋煙突付き炉＋赤熱の火床＋金床＋水桶）
+    c.addBox(3.88, 0.18, 3.88, 0, 0, 0, m.stoneDark, false, true);
+    c.addBox(3.64, 0.08, 3.64, 0, 0.18, 0, m.gravel, false, true);
+    // 奥の鍛冶工房本屋
+    c.addBox(3.16, 1.42, 1.92, 0, 0.26, -0.78, m.plaster, true, true);
+    c.addBox(3.26, 0.22, 2.0, 0, 0.26, -0.78, m.stoneDark, true, true);
+    // 木柱フレーム
+    for (const px of [-1.52, -0.52, 0.52, 1.52]) {
+      c.addBox(0.14, 1.44, 0.14, px, 0.26, 0.16, m.darkWood);
+    }
+    // 入口・開口部
+    c.addBox(0.92, 0.88, 0.14, 0, 0.26, 0.18, m.darkWood);
+    c.addBox(0.68, 0.56, 0.18, 0, 0.36, 0.2, m.vermilion); // 赤熱した炉の照り返し
+    // 煙突（右奥）
+    c.addBox(0.66, 2.65, 0.66, 1.05, 0.26, -1.2, m.stone);
+    c.addBox(0.76, 0.18, 0.76, 1.05, 2.91, -1.2, m.stoneDark);
+    c.addBox(0.42, 0.16, 0.42, 1.05, 3.09, -1.2, m.roofTrim);
+    // 反り瓦屋根
+    addCurvedRoof(c, 3.72, 2.48, 1.66, 3, m.roofTile, m.roofTrim, accentMat, 0, 0, -0.78);
+    // 前庭の金床（左）・冷却水桶（右）・武器掛け
+    c.addBox(0.48, 0.34, 0.48, -0.92, 0.26, 0.96, m.darkWood);
+    c.addBox(0.56, 0.24, 0.34, -0.92, 0.6, 0.96, m.roofTrim);
+    c.addBox(0.32, 0.12, 0.28, -1.16, 0.68, 0.96, m.stone);
+    // 水桶
+    c.addBox(0.46, 0.36, 0.46, 0.96, 0.26, 1.02, m.timber);
+    c.addBox(0.36, 0.08, 0.36, 0.96, 0.58, 1.02, m.paddyWater);
+    // 炭・鉱石の積み山
+    c.addBox(0.68, 0.26, 0.52, -1.15, 0.26, 1.48, m.stoneDark);
+    // 国旗（手前右隅）
+    addNationBanner(c, 1.62, 0.26, 1.45, bannerHex, m);
   } else if (type === 'road') {
     c.addBox(0.96, 0.08, 0.96, 0, 0, 0, m.gravel, false, true);
   } else if (type === 'bridge') {

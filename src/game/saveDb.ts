@@ -175,6 +175,11 @@ export interface SavedGameData {
   popGrowthTimer?: number;
   immigrantQueue?: ImmigrantQueueItem[];
   trainingQueue: TrainingItem[];
+  weaponResearch?: {
+    levels: Record<WeaponType, number>;
+    queue: Array<{ id: string; weapon: WeaponType; targetLevel: number; remainingHours: number; totalHours: number }>;
+  };
+  lastMealSlotKey?: string;
   attackFormation?: FormationType;
   defenseFormation?: FormationType;
   attackMarchStyle?: MarchStyle;

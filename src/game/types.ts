@@ -187,6 +187,22 @@ export interface NationState {
   carrierPassHistory?: Array<{ day: number; counts: Record<string, number> }>;
   plannedNaturalRoads?: Array<{ tx: number; tz: number; isBridge: boolean; buildAtHour: number }>;
   lastFoodConsumeDay?: number;
+  // ver.0.29：鍛冶屋の武器研究状態＆1日3食消費キー
+  weaponResearch?: WeaponResearchState;
+  lastMealSlotKey?: string;
+}
+
+export interface WeaponResearchQueueItem {
+  id: string;
+  weapon: WeaponType;
+  targetLevel: number;
+  remainingHours: number;
+  totalHours: number;
+}
+
+export interface WeaponResearchState {
+  levels: Record<WeaponType, number>; // 0 = 未研究, 1..3 = 解放済＆強化Lv
+  queue: WeaponResearchQueueItem[];
 }
 
 export type TownDistrictKind =
@@ -408,6 +424,8 @@ export interface SelectedBuildingSnapshot {
   nearbyTreesCount: number;
   nearbyRocksCount: number;
   canTrainSoldiers: boolean;
+  canResearchWeapons?: boolean;
+  weaponResearch?: WeaponResearchState;
   canInviteImmigrant: boolean;
   isRallying: boolean;
   totalBuildHours: number;
@@ -515,6 +533,7 @@ export interface GameSnapshot {
     isSupplyComplete?: boolean;
   }>;
   trainingQueue: TrainingItem[];
+  weaponResearch: WeaponResearchState;
   immigrantQueue: ImmigrantQueueItem[];
   activeBuildType: BuildingType | null;
   buildRotation: number;
@@ -566,6 +585,11 @@ export interface GameSnapshot {
     aiTruceWithIds?: number[];
     aiSquadCount?: number;
     aiReason?: string;
+    personalityWarStyle?: 'aggressive' | 'defensive';
+    personalityFocus?: 'military' | 'economy';
+    personalityEmphasis?: 'quantity' | 'quality';
+    personalitySummary?: string;
+    weaponLevels?: Record<WeaponType, number>;
   }>;
   nations: NationState[];
   wars: WarState[];
@@ -674,6 +698,7 @@ export type AiPlannedAction =
   | 'build_wood_yard'
   | 'build_stone_yard'
   | 'build_barracks'
+  | 'build_blacksmith'
   | 'build_watchtower'
   | 'build_ballista'
   | 'build_house'

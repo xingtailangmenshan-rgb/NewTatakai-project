@@ -139,6 +139,7 @@ export default function App() {
           onNudgePlacement={(dir) => engineRef.current?.nudgeLockedPlacement(dir)}
           onAdjustJob={(job, delta) => engineRef.current?.adjustJobCount(job, delta)}
           onTrainSoldier={(weapon, bId) => engineRef.current?.queueSoldierTraining(weapon, bId)}
+          onStartWeaponResearch={(weapon) => engineRef.current?.startWeaponResearch(weapon)}
           onRallyBarracks={(bId) => engineRef.current?.rallySoldiersAtBarracks(bId)}
           onInviteImmigrant={() => engineRef.current?.inviteImmigrant()}
           onSetAttackFormation={(f) => engineRef.current?.setAttackFormation(f)}
