@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   FolderOpen,
+  GitFork,
   HelpCircle,
   Home,
   Menu,
@@ -20,6 +21,7 @@ import {
 import { gameAudio } from '../game/audio';
 import type { SavedGameData } from '../game/saveDb';
 import type { AiCallHistoryEntry, EnemyActionLogEntry, LastAiCallStatus } from '../game/types';
+import { AiBehaviorDiagramModal } from './AiBehaviorDiagramModal';
 import { AiHistoryModal } from './AiHistoryModal';
 import { HelpModal } from './HelpModal';
 import { SaveLoadModal } from './SaveLoadModal';
@@ -32,6 +34,7 @@ export type UtilityModalKind =
   | 'load'
   | 'help'
   | 'aiHistory'
+  | 'aiDiagram'
   | 'soundStudio'
   | null;
 
@@ -138,6 +141,7 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
       openModal === 'load' ||
       openModal === 'help' ||
       openModal === 'aiHistory' ||
+      openModal === 'aiDiagram' ||
       openModal === 'soundStudio'
     ) {
       return;
@@ -276,6 +280,10 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
           nationColorMap={nationColorMap}
           onClose={() => setOpenModal(null)}
         />
+      )}
+
+      {openModal === 'aiDiagram' && (
+        <AiBehaviorDiagramModal onClose={() => setOpenModal(null)} />
       )}
 
       {openModal === 'soundStudio' && (
@@ -706,6 +714,21 @@ export const TopUtilityControls: React.FC<TopUtilityControlsProps> = ({
                     </span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    gameAudio.play('ui_confirm', 'TopUtilityModals(他国の行動基準図)');
+                    setOpenModal('aiDiagram');
+                  }}
+                  className="mc-btn flex h-10 w-full cursor-pointer items-center justify-between gap-2 px-3 text-xs font-bold text-[#f3efe6]"
+                >
+                  <span className="flex items-center gap-2">
+                    <GitFork className="h-4 w-4 text-[#f5cb5c]" />
+                    <span>他国の行動基準（仕組み図）</span>
+                  </span>
+                  <span className="text-[10px] text-[#d4af6a]">図解</span>
+                </button>
 
                 <button
                   type="button"

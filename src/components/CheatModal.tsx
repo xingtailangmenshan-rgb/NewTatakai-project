@@ -98,7 +98,8 @@ export const CheatModal: React.FC<CheatModalProps> = ({
   const [resKey, setResKey] = useState<ResourceKey>('wood');
   const [resAmount, setResAmount] = useState<number>(500);
   const [spawnNation, setSpawnNation] = useState<number>(0);
-  const [spawnWeapon, setSpawnWeapon] = useState<WeaponType>('spear');
+  const [spawnWeapon, setSpawnWeapon] = useState<WeaponType>('sword');
+  const [unitPreviewLevel, setUnitPreviewLevel] = useState<1 | 2 | 3>(1);
   const [jsonText, setJsonText] = useState('');
   const [jsonMsg, setJsonMsg] = useState<string | null>(null);
 
@@ -270,6 +271,96 @@ export const CheatModal: React.FC<CheatModalProps> = ({
           onTouchMove={stopMapEvent}
           onWheel={stopMapEvent}
         >
+          {/* ver.0.31：各兵科の性能一覧（レベル切替ボタン対応） */}
+          <section className="overflow-hidden rounded-xl border border-amber-500/40 bg-stone-900/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 bg-amber-950/35 px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-amber-400" />
+                <span className="text-xs font-bold text-amber-200">兵科別 性能一覧</span>
+              </div>
+              <div className="flex items-center gap-1" role="group" aria-label="表示レベル切替">
+                {([1, 2, 3] as const).map((lv) => (
+                  <button
+                    key={lv}
+                    type="button"
+                    onClick={() => setUnitPreviewLevel(lv)}
+                    className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                      unitPreviewLevel === lv
+                        ? 'bg-amber-500 text-stone-950'
+                        : 'border border-stone-600 bg-stone-800 text-stone-200 hover:bg-stone-700'
+                    }`}
+                  >
+                    Lv.{lv}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
+              {(['sword', 'bow'] as const).map((wt) => {
+                const base = GAME_CONFIG.weapons[wt];
+                const tier = GAME_CONFIG.weaponResearch.tiers[wt].find(
+                  (t) => t.level === unitPreviewLevel
+                );
+                if (!tier) return null;
+                const hp = tier.hp;
+                const dmg = base.damage + tier.atkBonus;
+                const range = base.range * tier.rangeMult;
+                const vision = GAME_CONFIG.vision.range * tier.visionMult;
+                const cd = base.cooldownSecAt1x * tier.cooldownMult;
+                const costText = (Object.entries(tier.cost) as Array<[ResourceKey, number]>)
+                  .map(([rk, v]) => `${RESOURCE_LABELS[rk]}${v}`)
+                  .join(' / ');
+                return (
+                  <div
+                    key={wt}
+                    className="rounded-lg border border-stone-700/80 bg-stone-950/70 p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-stone-800 pb-1.5">
+                      <div>
+                        <span className="font-bold text-amber-100">{tier.unitName}</span>
+                        <span className="ml-2 rounded bg-amber-900/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                          {wt === 'bow' ? '遠距離兵科' : '近接兵科'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-semibold text-stone-400">
+                        {tier.era}・Lv.{tier.level}
+                      </span>
+                    </div>
+                    <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] tabular-nums">
+                      <div className="flex justify-between">
+                        <dt className="text-stone-400">体力</dt>
+                        <dd className="font-bold text-emerald-300">{hp}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-stone-400">攻撃力</dt>
+                        <dd className="font-bold text-amber-300">{dmg}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-stone-400">射程</dt>
+                        <dd className="font-bold text-sky-300">{range.toFixed(1)}マス</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-stone-400">視界</dt>
+                        <dd className="font-bold text-indigo-300">{vision.toFixed(1)}マス</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-stone-400">攻撃間隔</dt>
+                        <dd className="font-bold text-stone-200">{cd.toFixed(2)}秒</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-stone-400">攻撃角度</dt>
+                        <dd className="font-bold text-stone-200">{base.arcDeg}°</dd>
+                      </div>
+                    </dl>
+                    <div className="mt-2 border-t border-stone-800 pt-1.5 text-[10px] text-stone-400 tabular-nums">
+                      研究費用：{costText} ／ 研究時間：{tier.hours}時間
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           {CHEAT_CATEGORIES.map((cat) => {
             const isOpen = expanded[cat.id];
             if (cat.id === 'special') {
@@ -400,8 +491,10 @@ export const CheatModal: React.FC<CheatModalProps> = ({
                               onChange={(e) => setSpawnWeapon(e.target.value as WeaponType)}
                               className="rounded border border-stone-600 bg-stone-800 px-2 py-1 text-xs"
                             >
-                              {(['spear', 'sword', 'bow'] as WeaponType[]).map((w) => (
-                                <option key={w} value={w}>{GAME_CONFIG.weapons[w].name}</option>
+                              {GAME_CONFIG.weaponOrder.map((w) => (
+                                <option key={w} value={w}>
+                                  {w === 'bow' ? '遠距離兵科' : '近接兵科'}
+                                </option>
                               ))}
                             </select>
                           </label>

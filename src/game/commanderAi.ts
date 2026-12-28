@@ -484,7 +484,7 @@ export type UnemployedExpansionAction =
   | 'defense'
   | 'missingResource'
   | 'militaryInfra'
-  | 'roads';
+  | 'research';
 
 /**
  * ver.0.30：他国の思考タイミングを国ごとに均等分散させ、同一フレームでの同時実行を防止
@@ -500,8 +500,10 @@ export function getStaggeredAiOffsetHours(
 }
 
 /**
- * ver.0.30：無職が人口の20%を超えたときの4行動優先順を
- * 指揮官性格（猛将・守将・謀将・知将）と現在状況から動的に決定（先頭が最優先）
+ * ver.0.31：無職が人口の20%を超えたときの4行動優先順を
+ * 指揮官性格（猛将・守将・謀将・知将）と現在状況・依存関係から動的に決定
+ * - 選択肢：防衛 / 不足資源の生産 / 兵舎・鍛冶屋 / 兵科の研究（道路整備は削除）
+ * - 依存基準：防衛には兵舎・鍛冶屋が必要で、兵舎・鍛冶屋の建設には資源が必要
  */
 export function computeUnemployedExpansionOrder(
   personality: '猛将' | '知将' | '謀将' | '守将',
@@ -510,60 +512,77 @@ export function computeUnemployedExpansionOrder(
     lowFood: boolean;
     lowWood: boolean;
     lowStone: boolean;
+    hasBarracks?: boolean;
+    hasBlacksmith?: boolean;
+    canResearchNext?: boolean;
     needsBarracksOrSmith: boolean;
-    roadCount: number;
-    buildingCount: number;
   }
 ): UnemployedExpansionAction[] {
+  const hasBarracks = ctx.hasBarracks ?? !ctx.needsBarracksOrSmith;
+  const hasBlacksmith = ctx.hasBlacksmith ?? !ctx.needsBarracksOrSmith;
+  const lowAnyResource = ctx.lowFood || ctx.lowWood || ctx.lowStone;
+
   const scores: Record<UnemployedExpansionAction, number> = {
     defense: 50,
     missingResource: 50,
     militaryInfra: 50,
-    roads: 40,
+    research: 44,
   };
 
   // 性格ごとの基本傾向
   if (personality === '猛将') {
     scores.militaryInfra += 32;
-    scores.defense += 14;
+    scores.defense += 22;
+    scores.research += 12;
     scores.missingResource += 10;
-    scores.roads += 2;
   } else if (personality === '守将') {
     scores.defense += 36;
     scores.missingResource += 18;
-    scores.militaryInfra += 12;
-    scores.roads += 8;
+    scores.militaryInfra += 16;
+    scores.research += 10;
   } else if (personality === '謀将') {
-    scores.missingResource += 28;
-    scores.militaryInfra += 22;
-    scores.roads += 12;
-    scores.defense += 6;
+    scores.research += 30;
+    scores.missingResource += 26;
+    scores.militaryInfra += 20;
+    scores.defense += 8;
   } else {
     // 知将
+    scores.research += 28;
     scores.missingResource += 24;
-    scores.roads += 24;
-    scores.defense += 18;
-    scores.militaryInfra += 16;
+    scores.militaryInfra += 18;
+    scores.defense += 14;
   }
 
   // 状況による動的補正
   if (ctx.underThreat) {
     scores.defense += 45;
-    scores.militaryInfra += 20;
+    scores.militaryInfra += 22;
   }
-  if (ctx.lowFood) scores.missingResource += 38;
-  if (ctx.lowWood) scores.missingResource += 30;
-  if (ctx.lowStone) scores.missingResource += 22;
+  if (ctx.lowFood) scores.missingResource += 40;
+  if (ctx.lowWood) scores.missingResource += 34;
+  if (ctx.lowStone) scores.missingResource += 26;
   if (ctx.needsBarracksOrSmith) scores.militaryInfra += 22;
-  if (ctx.roadCount < Math.max(4, ctx.buildingCount * 1.5)) scores.roads += 18;
+  if (ctx.canResearchNext && hasBlacksmith) scores.research += 20;
+
+  // ver.0.31 依存基準：
+  // 1. 防衛するには兵舎・鍛冶屋が必要 → 未建設なら兵舎・鍛冶屋を防衛より上位へ
+  if (!hasBarracks || !hasBlacksmith) {
+    scores.militaryInfra = Math.max(scores.militaryInfra, scores.defense + 12);
+    scores.research = Math.min(scores.research, scores.militaryInfra - 5);
+  }
+  // 2. 兵舎・鍛冶屋を建設するには資源が必要 → 資源不足なら不足資源生産を兵舎・鍛冶屋より上位へ
+  if ((!hasBarracks || !hasBlacksmith) && lowAnyResource) {
+    scores.missingResource = Math.max(scores.missingResource, scores.militaryInfra + 12);
+  }
 
   const list: UnemployedExpansionAction[] = [
     'defense',
     'missingResource',
     'militaryInfra',
-    'roads',
+    'research',
   ];
   list.sort((a, b) => scores[b] - scores[a]);
   return list;
 }
+
 

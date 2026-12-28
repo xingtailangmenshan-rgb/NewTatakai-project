@@ -277,6 +277,11 @@ export interface EnemyActionLogEntry {
   subGoal?: string;
   detail?: string;
   reason: string;
+  /** ver.0.31：過去10日間の重複集約用 */
+  dedupKey?: string;
+  repeatCount?: number;
+  firstDayIndex?: number;
+  lastDayIndex?: number;
 }
 
 export interface GroundTileInfoSnapshot {
@@ -540,6 +545,8 @@ export interface GameSnapshot {
   weaponResearch: WeaponResearchState;
   pendingResearchReveal?: Array<{ weapon: WeaponType; level: number }>;
   researchRevealModal?: { weapon: WeaponType; level: number } | null;
+  relocatingBuildingId?: string | null;
+  relocatingBuildingName?: string | null;
   immigrantQueue: ImmigrantQueueItem[];
   activeBuildType: BuildingType | null;
   buildRotation: number;

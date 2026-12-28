@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Megaphone, Trash2, X } from 'lucide-react';
+import { BookOpen, Megaphone, Move, Trash2, X } from 'lucide-react';
 import { gameAudio } from '../game/audio';
-import { GAME_CONFIG, normalizeWeaponType, type ResourceKey, type WeaponType } from '../game/config';
+import {
+  GAME_CONFIG,
+  isBuildingRelocatable,
+  normalizeWeaponType,
+  type ResourceKey,
+  type WeaponType,
+} from '../game/config';
 import type {
   ImmigrantQueueItem,
   SelectedBuildingSnapshot,
@@ -26,6 +32,7 @@ interface BuildingInfoPanelProps {
   onOpenResearchModal: () => void;
   onRallyBarracks: (buildingId: string) => void;
   onInviteImmigrant: () => void;
+  onRelocate?: (buildingId: string) => void;
   onDemolish: (buildingId: string) => void;
   onClose: () => void;
 }
@@ -60,6 +67,7 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
   onOpenResearchModal,
   onRallyBarracks,
   onInviteImmigrant,
+  onRelocate,
   onDemolish,
   onClose,
 }) => {
@@ -67,6 +75,7 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
   const [confirmDemolish, setConfirmDemolish] = useState(false);
   const hpPct = Math.max(0, Math.min(100, (building.hp / Math.max(1, building.maxHp)) * 100));
   const canDemolish = building.isPlayer && building.type !== 'capital';
+  const canRelocate = building.isPlayer && isBuildingRelocatable(building.type) && Boolean(onRelocate);
   const needsDemolishConfirm = building.completed && building.totalBuildHours > 0;
 
   useEffect(() => {
@@ -113,6 +122,20 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
     window.addEventListener('keydown', onResearchKey);
     return () => window.removeEventListener('keydown', onResearchKey);
   }, [building.canResearchWeapons, onOpenResearchModal]);
+
+  useEffect(() => {
+    if (!canRelocate || !onRelocate) return;
+    const onMoveKey = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === 'INPUT') return;
+      if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        gameAudio.play('ui_confirm', 'BuildingInfoPanel.relocate(M)');
+        onRelocate(building.id);
+      }
+    };
+    window.addEventListener('keydown', onMoveKey);
+    return () => window.removeEventListener('keydown', onMoveKey);
+  }, [canRelocate, onRelocate, building.id]);
 
   const normSelectedWeapon = normalizeWeaponType(selectedWeapon);
   const availableRecruits = Math.max(0, recruitCount - trainingQueue.length);
@@ -480,7 +503,8 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
             </dl>
 
             <div className="mt-1.5 text-[10px] text-[#c7beae] tabular-nums">
-              費用：食糧{GAME_CONFIG.military.foodCost} · 雑兵1人 · 所要30分 · HP{GAME_CONFIG.military.soldierHp}
+              費用：食糧{GAME_CONFIG.military.foodCost} · 雑兵1人 · 所要30分 · HP
+              {selectedTierMeta?.hp ?? GAME_CONFIG.military.soldierHp}
               <br />
               兵力：{soldiers + recruitCount}/{maxSoldiers}（兵士{soldiers} · 雑兵{recruitCount} · 訓練中{trainingQueue.length}）
             </div>
@@ -521,6 +545,23 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ver.0.31：建物の移転（道・橋・城壁・門以外） */}
+        {canRelocate && onRelocate && (
+          <div className="border-t border-[#342f26] pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                gameAudio.play('ui_confirm', 'BuildingInfoPanel.relocate');
+                onRelocate(building.id);
+              }}
+              className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 border border-[#8f7a53] bg-[#2c2519] text-[11px] font-bold text-[#f7e7b8] hover:border-[#facc15] hover:bg-[#3a301e]"
+            >
+              <Move className="h-3.5 w-3.5 text-[#f5cb5c]" />
+              <span>この建物を移転（M）</span>
+            </button>
           </div>
         )}
 

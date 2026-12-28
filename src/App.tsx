@@ -181,6 +181,7 @@ export default function App() {
           onCloseBuilding={() => engineRef.current?.clearSelectedBuilding()}
           onCloseRock={() => engineRef.current?.clearSelectedRock()}
           onCloseGround={() => engineRef.current?.clearSelectedGround()}
+          onRelocateBuilding={(bId) => engineRef.current?.startRelocateBuilding(bId)}
           onDemolishBuilding={(bId) => engineRef.current?.demolishBuilding(bId)}
           onDemolishRoadAt={(tx, tz) => engineRef.current?.demolishRoadAt(tx, tz)}
           onSetOverlayPaused={handleSetOverlayPaused}

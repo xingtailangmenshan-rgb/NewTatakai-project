@@ -136,6 +136,8 @@ export const SoldierPreview3D: React.FC<SoldierPreview3DProps> = ({
     let rig: ReturnType<typeof createHumanRig> | null = null;
     let baseGeo: THREE.CylinderGeometry | null = null;
     let baseMat: THREE.MeshStandardMaterial | null = null;
+    let ringGeo: THREE.TorusGeometry | null = null;
+    let ringMat: THREE.MeshStandardMaterial | null = null;
 
     try {
       const width = Math.max(180, host.clientWidth || 260);
@@ -168,8 +170,8 @@ export const SoldierPreview3D: React.FC<SoldierPreview3DProps> = ({
       scene.add(base);
 
       // 金の装飾リング
-      const ringGeo = new THREE.TorusGeometry(0.54, 0.018, 8, 32);
-      const ringMat = new THREE.MeshStandardMaterial({
+      ringGeo = new THREE.TorusGeometry(0.54, 0.018, 8, 32);
+      ringMat = new THREE.MeshStandardMaterial({
         color: 0xeab308,
         roughness: 0.35,
         metalness: 0.75,
@@ -186,12 +188,12 @@ export const SoldierPreview3D: React.FC<SoldierPreview3DProps> = ({
       camera.position.set(0.35, 0.96, 2.32);
       camera.lookAt(0, 0.54, 0);
 
-      let t0 = performance.now();
+      const t0 = performance.now();
       const tick = (now: number) => {
         if (disposed || !renderer || !rig) return;
         const elapsed = (now - t0) / 1000;
-        rig.root.rotation.y = elapsed * 0.75 + 0.3;
-        rig.updateMotion(0.016, 'attention', elapsed * 1.4);
+        rig.root.rotation.y = elapsed * 0.58 + 0.32;
+        rig.updateMotion(0.016, 'attention', elapsed * 1.2);
         renderer.render(scene, camera);
         rafId = requestAnimationFrame(tick);
       };
@@ -207,6 +209,8 @@ export const SoldierPreview3D: React.FC<SoldierPreview3DProps> = ({
       if (rig) rig.dispose();
       if (baseGeo) baseGeo.dispose();
       if (baseMat) baseMat.dispose();
+      if (ringGeo) ringGeo.dispose();
+      if (ringMat) ringMat.dispose();
       if (renderer) {
         renderer.dispose();
       }

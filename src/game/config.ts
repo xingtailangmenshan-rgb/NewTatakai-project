@@ -174,7 +174,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.30',
+  version: '0.31',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -486,7 +486,7 @@ export const GAME_CONFIG = {
 
   weaponOrder: ['sword', 'bow'] as WeaponType[],
 
-  // === 鍛冶屋：武器研究・レベルアップ（ver.0.30：平安→江戸→明治初期） ===
+  // === 鍛冶屋：武器研究・レベルアップ（ver.0.31：平安→江戸→明治初期／兵科名統一・遠距離は低体力） ===
   weaponResearch: {
     maxLevel: 3,
     tiers: {
@@ -495,15 +495,16 @@ export const GAME_CONFIG = {
           level: 1,
           era: '平安時代',
           unitName: '直刀武士',
-          className: '近接兵科（剣）',
+          className: '近接兵科',
           visualKind: 'sword',
           cost: { food: 100 },
           hours: 12,
+          hp: 100,
           atkBonus: 0,
           rangeMult: 1.0,
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '平安・剣術解放',
+          label: '平安・直刀武士',
           flavorDesc:
             '平安の世より受け継がれた鍛冶の技で打ち上げた刀剣を携え、戦列の先頭に立つ武者。',
         },
@@ -511,15 +512,16 @@ export const GAME_CONFIG = {
           level: 2,
           era: '江戸時代',
           unitName: '長槍足軽',
-          className: '近接兵科（槍）',
+          className: '近接兵科',
           visualKind: 'spear',
           cost: { food: 150, wood: 40, stone: 20 },
           hours: 16,
+          hp: 120,
           atkBonus: 6,
           rangeMult: 1.45,
           visionMult: 1.0,
           cooldownMult: 1.1,
-          label: '江戸・長槍隊',
+          label: '江戸・長槍足軽',
           flavorDesc:
             '太平の世に整えられた集団戦法を身につけ、揃いの長槍を掲げて陣を守る精鋭足軽。',
         },
@@ -527,15 +529,16 @@ export const GAME_CONFIG = {
           level: 3,
           era: '明治時代初期',
           unitName: '歩兵銃手',
-          className: '近接兵科（銃）',
+          className: '近接兵科',
           visualKind: 'gun',
           cost: { food: 220, stone: 80 },
           hours: 22,
+          hp: 140,
           atkBonus: 16,
           rangeMult: 3.0,
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '明治・近代歩兵銃',
+          label: '明治・歩兵銃手',
           flavorDesc:
             '文明開化の波とともに刀槍を置き、西洋式の新鋭小銃を手にして新時代を切り拓く歩兵。',
         },
@@ -545,15 +548,16 @@ export const GAME_CONFIG = {
           level: 1,
           era: '平安時代',
           unitName: '直刀武士',
-          className: '近接兵科（剣）',
+          className: '近接兵科',
           visualKind: 'sword',
           cost: { food: 100 },
           hours: 12,
+          hp: 100,
           atkBonus: 0,
           rangeMult: 1.0,
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '平安・剣術解放',
+          label: '平安・直刀武士',
           flavorDesc:
             '平安の世より受け継がれた鍛冶の技で打ち上げた刀剣を携え、戦列の先頭に立つ武者。',
         },
@@ -561,15 +565,16 @@ export const GAME_CONFIG = {
           level: 2,
           era: '江戸時代',
           unitName: '長槍足軽',
-          className: '近接兵科（槍）',
+          className: '近接兵科',
           visualKind: 'spear',
           cost: { food: 150, wood: 40, stone: 20 },
           hours: 16,
+          hp: 120,
           atkBonus: 6,
           rangeMult: 1.45,
           visionMult: 1.0,
           cooldownMult: 1.1,
-          label: '江戸・長槍隊',
+          label: '江戸・長槍足軽',
           flavorDesc:
             '太平の世に整えられた集団戦法を身につけ、揃いの長槍を掲げて陣を守る精鋭足軽。',
         },
@@ -577,15 +582,16 @@ export const GAME_CONFIG = {
           level: 3,
           era: '明治時代初期',
           unitName: '歩兵銃手',
-          className: '近接兵科（銃）',
+          className: '近接兵科',
           visualKind: 'gun',
           cost: { food: 220, stone: 80 },
           hours: 22,
+          hp: 140,
           atkBonus: 16,
           rangeMult: 3.0,
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '明治・近代歩兵銃',
+          label: '明治・歩兵銃手',
           flavorDesc:
             '文明開化の波とともに刀槍を置き、西洋式の新鋭小銃を手にして新時代を切り拓く歩兵。',
         },
@@ -595,15 +601,16 @@ export const GAME_CONFIG = {
           level: 1,
           era: '平安時代',
           unitName: '和弓射手',
-          className: '遠距離兵科（弓）',
+          className: '遠距離兵科',
           visualKind: 'bow',
           cost: { food: 130, wood: 55 },
           hours: 14,
+          hp: 70,
           atkBonus: 0,
           rangeMult: 1.0,
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '平安・弓術解放',
+          label: '平安・和弓射手',
           flavorDesc:
             'しなる竹木の和弓を引き絞り、遠く離れた敵を静かに見定めて矢を放つ射手。',
         },
@@ -611,15 +618,16 @@ export const GAME_CONFIG = {
           level: 2,
           era: '江戸時代',
           unitName: '重藤弓隊',
-          className: '遠距離兵科（弓）',
+          className: '遠距離兵科',
           visualKind: 'bow',
           cost: { food: 180, wood: 90 },
           hours: 18,
+          hp: 82,
           atkBonus: 5,
           rangeMult: 1.15,
           visionMult: 1.1,
           cooldownMult: 1.0,
-          label: '江戸・強弓改良',
+          label: '江戸・重藤弓隊',
           flavorDesc:
             '幾重にも漆と籐を巻き重ねた強弓を操り、城壁の上からも戦況を支える熟練の弓隊。',
         },
@@ -627,15 +635,16 @@ export const GAME_CONFIG = {
           level: 3,
           era: '明治時代初期',
           unitName: '狙撃銃兵',
-          className: '遠距離兵科（銃）',
+          className: '遠距離兵科',
           visualKind: 'gun',
           cost: { food: 240, wood: 110, stone: 50 },
           hours: 24,
+          hp: 95,
           atkBonus: 28,
           rangeMult: 2.0,
           visionMult: 2.0,
           cooldownMult: 1.65,
-          label: '明治・長身狙撃銃',
+          label: '明治・狙撃銃兵',
           flavorDesc:
             '一発の精度にすべてを託し、遥かな水平線の彼方から的確に戦場を制する近代狙撃手。',
         },
@@ -650,6 +659,7 @@ export const GAME_CONFIG = {
         visualKind: WeaponVisualKind;
         cost: Partial<ResourceAmount>;
         hours: number;
+        hp: number;
         atkBonus: number;
         rangeMult: number;
         visionMult: number;
@@ -1505,6 +1515,17 @@ export const GAME_CONFIG = {
     snow: { name: '雪山', topHex: 0xf1f5f9, sideHex: 0x7c8693 },
   } as Record<BiomeType, { name: string; topHex: number; sideHex: number }>,
 } as const;
+
+/** ver.0.31：道・橋・城壁・門を除く建物は移転可能 */
+export function isBuildingRelocatable(type: BuildingType): boolean {
+  return (
+    type !== 'road' &&
+    type !== 'bridge' &&
+    type !== 'wall' &&
+    type !== 'gate_small' &&
+    type !== 'gate_large'
+  );
+}
 
 export function getBuildingLimit(type: BuildingType): number | null {
   return GAME_CONFIG.buildingLimits[type] ?? null;

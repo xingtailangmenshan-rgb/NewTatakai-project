@@ -203,7 +203,7 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
               敵の行動記録（国別・目標ツリー）
             </h2>
             <span className="border border-[#4a4134] bg-[#1c1915] px-1.5 py-0.5 text-[10px] font-bold text-[#d4af6a] tabular-nums">
-              {filtered.length} 件
+              {filtered.length} / 100件
             </span>
           </div>
           <button
@@ -381,9 +381,14 @@ export const AiHistoryModal: React.FC<AiHistoryModalProps> = ({
                                                 )}
                                                 <span>{meta.label}</span>
                                               </span>
-                                              <span className="text-[11px] leading-relaxed text-[#e6dfd1]">
-                                                {entry.detail?.trim() || entry.reason}
-                                              </span>
+                                              <div className="min-w-0 flex-1 text-[11px] leading-relaxed text-[#e6dfd1]">
+                                                {(entry.repeatCount ?? 1) > 1 && (
+                                                  <span className="mr-1.5 inline-block border border-[#d4af6a]/70 bg-[#362c18] px-1.5 py-0.5 text-[9px] font-bold text-[#facc15] tabular-nums">
+                                                    過去10日間で{entry.repeatCount}回
+                                                  </span>
+                                                )}
+                                                <span>{entry.detail?.trim() || entry.reason}</span>
+                                              </div>
                                             </div>
                                             <span className="shrink-0 font-mono text-[10px] text-[#9e9585] tabular-nums">
                                               {entry.inGameDateText}

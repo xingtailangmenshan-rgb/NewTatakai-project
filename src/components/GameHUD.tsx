@@ -133,6 +133,7 @@ interface GameHUDProps {
   onCloseBuilding: () => void;
   onCloseRock: () => void;
   onCloseGround: () => void;
+  onRelocateBuilding?: (buildingId: string) => void;
   onDemolishBuilding: (buildingId: string) => void;
   onDemolishRoadAt: (tx: number, tz: number) => void;
   onSetOverlayPaused: (paused: boolean) => void;
@@ -678,6 +679,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCloseBuilding,
   onCloseRock,
   onCloseGround,
+  onRelocateBuilding,
   onDemolishBuilding,
   onDemolishRoadAt,
   onSetOverlayPaused,
@@ -1659,6 +1661,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onOpenResearchModal={() => setResearchModalOpen(true)}
           onRallyBarracks={onRallyBarracks}
           onInviteImmigrant={onInviteImmigrant}
+          onRelocate={onRelocateBuilding}
           onDemolish={onDemolishBuilding}
           onClose={onCloseBuilding}
         />
@@ -1866,7 +1869,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {snap.activeBuildType && activeBuildCfg && (
           <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2 border border-[#594f40] bg-[#1b1916]/96 px-3.5 py-2 text-xs text-[#f3efe6] shadow-lg">
-            <span className="font-bold text-[#f5cb5c]">{activeBuildCfg.name}</span>
+            <span className="font-bold text-[#f5cb5c]">
+              {snap.relocatingBuildingId ? `移転：${snap.relocatingBuildingName ?? activeBuildCfg.name}` : activeBuildCfg.name}
+            </span>
 
             {isRoadMode ? (
               snap.roadBatch && snap.roadBatch.count > 0 ? (
@@ -1898,11 +1903,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             ) : activePlacement && activePlacement.valid ? (
               <span className="font-bold text-[#88df84]">
                 {snap.lockedPlacement
-                  ? '仮置き中（矢印で移動・Rで回転・「決定」で建設）'
-                  : snap.activeBuildType === 'farm'
-                    ? '沼地に建設可能（タップ／クリックで仮置き）'
-                    : snap.activeBuildType === 'fishery'
-                      ? '海岸＋海に建設可能（Rで桟橋回転）'
+                  ? snap.relocatingBuildingId
+                    ? '移転先を仮置き中（矢印で移動・Rで回転・「決定」で移転）'
+                    : '仮置き中（矢印で移動・Rで回転・「決定」で建設）'
+                  : snap.relocatingBuildingId
+                    ? '移転先をタップ／クリックで仮置き（Escで取消）'
+                    : snap.activeBuildType === 'farm'
+                      ? '沼地に建設可能（タップ／クリックで仮置き）'
+                      : snap.activeBuildType === 'fishery'
+                        ? '海岸＋海に建設可能（Rで桟橋回転）'
                       : '建設可能（タップ／クリックで仮置き）'}
               </span>
             ) : (

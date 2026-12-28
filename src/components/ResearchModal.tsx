@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Check, Lock, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react';
+import { X, Check, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   GAME_CONFIG,
   normalizeWeaponType,
@@ -37,7 +37,7 @@ interface ResearchCardItem {
   flavorDesc: string;
   cost: Partial<ResourceAmount>;
   hours: number;
-  status: 'done' | 'researching' | 'available' | 'locked';
+  status: 'done' | 'researching' | 'available';
   progressPct: number;
   remainingHours: number;
   canAfford: boolean;
@@ -52,10 +52,11 @@ interface ResearchModalProps {
 }
 
 /**
- * ver.0.30：鍛冶屋「研究」画面（縦長カード一覧・タッチ＆キーボード両対応）
- * - カード上半分：次に研究する兵士の3D姿
- * - カード下半分（上）：名前と兵科名
- * - カード下半分（下）：世界観説明のみ（性能数値は一切書かない）
+ * ver.0.31：鍛冶屋「研究」画面
+ * - 次に研究できる兵科のみ表示（各兵科1枠：近接兵科・遠距離兵科）
+ * - Lv.1 研究完了後は同じ枠が Lv.2（→ Lv.3）の兵士へ切り替わる
+ * - 選択した兵科の3Dモデルがゆっくり回転する
+ * - 説明欄は世界観説明のみ（性能数値は非掲載）
  */
 export const ResearchModal: React.FC<ResearchModalProps> = ({
   open,
@@ -73,43 +74,45 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
         wt === 'sword' ? weaponResearch.levels.spear ?? 0 : 0
       );
       const tiers = GAME_CONFIG.weaponResearch.tiers[wt];
-      for (const tier of tiers) {
-        const active = weaponResearch.queue.find(
-          (q) => normalizeWeaponType(q.weapon) === wt && q.targetLevel === tier.level
-        );
-        const canAfford = (Object.entries(tier.cost) as Array<[ResourceKey, number]>).every(
-          ([k, v]) => (resources[k] ?? 0) >= (v ?? 0)
-        );
-        const status: ResearchCardItem['status'] =
-          tier.level <= curLv
-            ? 'done'
-            : active
-              ? 'researching'
-              : tier.level === curLv + 1
-                ? 'available'
-                : 'locked';
-        const progressPct = active
-          ? Math.max(
-              0,
-              Math.min(100, ((active.totalHours - active.remainingHours) / active.totalHours) * 100)
-            )
-          : 0;
-        out.push({
-          key: `${wt}_${tier.level}`,
-          weapon: wt,
-          level: tier.level,
-          era: tier.era,
-          unitName: tier.unitName,
-          className: tier.className,
-          flavorDesc: tier.flavorDesc,
-          cost: tier.cost,
-          hours: tier.hours,
-          status,
-          progressPct,
-          remainingHours: active?.remainingHours ?? 0,
-          canAfford,
-        });
-      }
+      const maxLv = tiers.length;
+      const active = weaponResearch.queue.find((q) => normalizeWeaponType(q.weapon) === wt);
+
+      // 次に研究できる段階（研究進行中はその段階、すべて完了済なら最終段階を表示）
+      const targetLv = active ? active.targetLevel : Math.min(maxLv, curLv + 1);
+      const tier = tiers.find((t) => t.level === targetLv) ?? tiers[tiers.length - 1];
+      if (!tier) continue;
+
+      const isMaxDone = !active && curLv >= maxLv;
+      const canAfford = (Object.entries(tier.cost) as Array<[ResourceKey, number]>).every(
+        ([k, v]) => (resources[k] ?? 0) >= (v ?? 0)
+      );
+      const status: ResearchCardItem['status'] = active
+        ? 'researching'
+        : isMaxDone
+          ? 'done'
+          : 'available';
+      const progressPct = active
+        ? Math.max(
+            0,
+            Math.min(100, ((active.totalHours - active.remainingHours) / active.totalHours) * 100)
+          )
+        : 0;
+
+      out.push({
+        key: `${wt}_${tier.level}`,
+        weapon: wt,
+        level: tier.level,
+        era: tier.era,
+        unitName: tier.unitName,
+        className: wt === 'bow' ? '遠距離兵科' : '近接兵科',
+        flavorDesc: tier.flavorDesc,
+        cost: tier.cost,
+        hours: tier.hours,
+        status,
+        progressPct,
+        remainingHours: active?.remainingHours ?? 0,
+        canAfford,
+      });
     }
     return out;
   }, [weaponResearch, resources]);
@@ -120,7 +123,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    const firstAvail = cards.findIndex((c) => c.status === 'available' || c.status === 'researching');
+    const firstAvail = cards.findIndex((c) => c.status === 'researching' || c.status === 'available');
     setSelectedIdx(firstAvail >= 0 ? firstAvail : 0);
   }, [open, cards.length]);
 
@@ -161,7 +164,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-[90] flex items-center justify-center bg-black/72 p-3 sm:p-6"
+      className="pointer-events-auto fixed inset-0 z-[90] flex items-center justify-center bg-black/74 p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label="兵科研究画面"
@@ -172,7 +175,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
         }
       }}
     >
-      <div className="ui-panel relative flex max-h-[92vh] w-full max-w-[1080px] flex-col border-2 border-[#d4af6a]/80 bg-[#1a1712]/98 text-[#f3efe6] shadow-2xl">
+      <div className="ui-panel relative flex max-h-[92vh] w-full max-w-[740px] flex-col border-2 border-[#d4af6a]/80 bg-[#1a1712]/98 text-[#f3efe6] shadow-2xl">
         {/* ヘッダー */}
         <div className="flex items-center justify-between border-b border-[#3f3728] px-4 py-3 sm:px-6">
           <div>
@@ -180,7 +183,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               鍛冶屋 — 兵科研究
             </h2>
             <p className="text-[10px] text-[#a89f8e] sm:text-xs">
-              左右キー・スワイプで選択 ／ Enter・タップで研究開始 ／ Escで閉じる
+              選択した兵科は3Dがゆっくり回転 ／ 左右キー・タップで切替 ／ Enterで研究開始
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -189,7 +192,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               onClick={() => setSelectedIdx((prev) => Math.max(0, prev - 1))}
               disabled={selectedIdx <= 0}
               className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4132] bg-[#25211a] text-[#e6d5a7] hover:border-[#d4af6a] disabled:opacity-35"
-              aria-label="前のカード"
+              aria-label="前の兵科"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -198,7 +201,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               onClick={() => setSelectedIdx((prev) => Math.min(cards.length - 1, prev + 1))}
               disabled={selectedIdx >= cards.length - 1}
               className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4132] bg-[#25211a] text-[#e6d5a7] hover:border-[#d4af6a] disabled:opacity-35"
-              aria-label="次のカード"
+              aria-label="次の兵科"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -216,9 +219,9 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
           </div>
         </div>
 
-        {/* 縦長カード一覧（横スクロール＋タッチスワイプ対応） */}
-        <div className="flex-1 overflow-x-auto overflow-y-auto px-4 py-5 sm:px-6">
-          <div className="flex snap-x snap-mandatory gap-4 pb-2">
+        {/* 次に研究できる兵科（近接兵科・遠距離兵科の各1枠） */}
+        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+          <div className="grid grid-cols-1 justify-items-center gap-5 sm:grid-cols-2">
             {cards.map((card, idx) => {
               const isSelected = idx === selectedIdx;
               const costText = (Object.entries(card.cost) as Array<[ResourceKey, number]>)
@@ -232,64 +235,61 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                     cardRefs.current[idx] = el;
                   }}
                   onClick={() => setSelectedIdx(idx)}
-                  className={`flex h-[430px] w-[228px] shrink-0 snap-center cursor-pointer flex-col overflow-hidden border-2 transition-all sm:w-[244px] ${
+                  className={`flex h-[460px] w-full max-w-[300px] cursor-pointer flex-col overflow-hidden border-2 transition-all ${
                     isSelected
-                      ? 'border-[#facc15] bg-[#241f16] shadow-[0_0_20px_rgba(250,204,21,0.28)]'
+                      ? 'border-[#facc15] bg-[#241f16] shadow-[0_0_24px_rgba(250,204,21,0.3)]'
                       : 'border-[#3f3728] bg-[#1e1b15] hover:border-[#8f7a53]'
-                  } ${card.status === 'locked' ? 'opacity-72' : ''}`}
+                  }`}
                 >
-                  {/* 上半分：3D兵士プレビュー */}
-                  <div className="relative flex h-[52%] w-full flex-col items-center justify-center border-b border-[#3a3326] bg-gradient-to-b from-[#2f281c] via-[#1f1b14] to-[#16130e]">
+                  {/* 上半分：選択中はゆっくり回転する3Dプレビュー */}
+                  <div className="relative flex h-[54%] w-full flex-col items-center justify-center border-b border-[#3a3326] bg-[radial-gradient(circle_at_center,rgba(234,179,8,0.14),rgba(20,17,12,0.95))]">
                     <span className="absolute left-2.5 top-2 border border-[#6e5d3d] bg-[#16130e]/90 px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#e6c77b]">
                       {card.era}
                     </span>
-                    <span className="absolute right-2.5 top-2 text-[10px] font-bold text-[#a89f8e] tabular-nums">
+                    <span className="absolute right-2.5 top-2 border border-[#4f4634] bg-[#16130e]/90 px-2 py-0.5 text-[10px] font-bold text-[#f5e7c4] tabular-nums">
                       Lv.{card.level}
                     </span>
                     <SoldierPreview3D
                       weapon={card.weapon}
                       level={card.level}
-                      mode="snapshot"
-                      className="h-44 w-44"
+                      mode={isSelected ? 'live' : 'snapshot'}
+                      className="h-52 w-52"
                     />
                     {card.status === 'done' && (
                       <div className="absolute bottom-2 right-2 flex items-center gap-1 border border-[#4ade80]/70 bg-[#142a1c]/92 px-2 py-0.5 text-[10px] font-bold text-[#86efac]">
                         <Check className="h-3 w-3" />
-                        <span>完了</span>
+                        <span>最大レベル到達</span>
                       </div>
                     )}
-                    {card.status === 'locked' && (
-                      <div className="absolute bottom-2 right-2 flex items-center gap-1 border border-[#64748b]/70 bg-[#1a1f28]/92 px-2 py-0.5 text-[10px] font-bold text-[#cbd5e1]">
-                        <Lock className="h-3 w-3" />
-                        <span>未解放</span>
+                    {isSelected && (
+                      <div className="absolute bottom-2 left-2.5 text-[10px] font-semibold text-[#facc15]/90">
+                        選択中
                       </div>
                     )}
                   </div>
 
-                  {/* 下半分（上）：名前と兵科名 */}
-                  <div className="border-b border-[#332c20] px-3.5 pt-3 pb-2">
-                    <div className="text-base font-bold tracking-wide text-[#fff7e2]">
+                  {/* 下半分（上）：名前と兵科名（「近接兵科」「遠距離兵科」） */}
+                  <div className="border-b border-[#332c20] px-4 pt-3 pb-2">
+                    <div className="text-lg font-bold tracking-wide text-[#fff7e2]">
                       {card.unitName}
                     </div>
-                    <div className="mt-0.5 text-[11px] font-semibold text-[#d4af6a]">
+                    <div className="mt-0.5 text-xs font-bold text-[#d4af6a]">
                       {card.className}
                     </div>
                   </div>
 
-                  {/* 下半分（下）：世界観説明のみ（性能数値は記載しない） */}
-                  <div className="flex flex-1 flex-col justify-between px-3.5 py-2.5">
-                    <p className="text-[11px] leading-relaxed text-[#cfc6b4]">
-                      {card.flavorDesc}
-                    </p>
+                  {/* 下半分（下）：世界観説明のみ（性能数値は一切非掲載） */}
+                  <div className="flex flex-1 flex-col justify-between px-4 py-3">
+                    <p className="text-xs leading-relaxed text-[#cfc6b4]">{card.flavorDesc}</p>
 
                     <div className="mt-2">
                       {card.status === 'researching' ? (
                         <div>
-                          <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-[#facc15] tabular-nums">
+                          <div className="mb-1 flex items-center justify-between text-[11px] font-bold text-[#facc15] tabular-nums">
                             <span>研究進行中</span>
                             <span>{Math.round(card.progressPct)}%</span>
                           </div>
-                          <div className="h-2 w-full overflow-hidden bg-[#12100c]">
+                          <div className="h-2.5 w-full overflow-hidden bg-[#12100c]">
                             <div
                               className="h-full bg-[#eab308] transition-all"
                               style={{ width: `${card.progressPct}%` }}
@@ -297,38 +297,30 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                           </div>
                         </div>
                       ) : card.status === 'done' ? (
-                        <div className="flex h-9 items-center justify-center border border-[#3d6b47] bg-[#1e3123] text-xs font-bold text-[#88df84]">
-                          研究済み
+                        <div className="flex h-10 items-center justify-center border border-[#3d6b47] bg-[#1e3123] text-xs font-bold text-[#88df84]">
+                          全段階の研究を完了
                         </div>
-                      ) : card.status === 'available' ? (
+                      ) : (
                         <>
-                          <div className="mb-1.5 text-center text-[10px] text-[#b8ae9c] tabular-nums">
+                          <div className="mb-1.5 text-center text-[11px] text-[#b8ae9c] tabular-nums">
                             {costText} ／ {formatHours(card.hours)}
                           </div>
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              setSelectedIdx(idx);
                               onStartResearch(card.weapon);
                             }}
                             disabled={!card.canAfford || hasAnyQueue}
-                            className="mc-btn mc-btn-primary h-9 w-full cursor-pointer text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
+                            className="mc-btn mc-btn-primary h-10 w-full cursor-pointer text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             {hasAnyQueue
                               ? '他の研究が進行中'
                               : !card.canAfford
                                 ? '資源不足'
-                                : '研究する'}
+                                : `Lv.${card.level} を研究する`}
                           </button>
-                        </>
-                      ) : (
-                        <>
-                          <div className="mb-1.5 text-center text-[10px] text-[#9e9585] tabular-nums">
-                            {costText} ／ {formatHours(card.hours)}
-                          </div>
-                          <div className="flex h-9 items-center justify-center border border-[#3a3326] bg-[#16130e] text-[11px] font-bold text-[#7d7567]">
-                            前段階の研究が必要
-                          </div>
                         </>
                       )}
                     </div>
@@ -349,7 +341,7 @@ interface ResearchRevealModalProps {
 }
 
 /**
- * ver.0.30：黄色い完了アイコンが付いた鍛冶屋を開いた時の祝福・解説画面
+ * 黄色い完了アイコンが付いた鍛冶屋を開いた時の祝福・解説画面
  * 中央に3D兵士を表示する
  */
 export const ResearchRevealModal: React.FC<ResearchRevealModalProps> = ({ reveal, onClose }) => {
@@ -397,9 +389,11 @@ export const ResearchRevealModal: React.FC<ResearchRevealModalProps> = ({ reveal
         <h2 className="mt-1 text-2xl font-bold tracking-wider text-[#fff9e6]">
           {tier.unitName}
         </h2>
-        <div className="mt-0.5 text-xs font-semibold text-[#e6c77b]">{tier.className}</div>
+        <div className="mt-0.5 text-xs font-semibold text-[#e6c77b]">
+          {normWeapon === 'bow' ? '遠距離兵科' : '近接兵科'}
+        </div>
 
-        {/* 中央：回転する3D兵士 */}
+        {/* 中央：ゆっくり回転する3D兵士 */}
         <div className="my-4 flex h-[250px] w-full items-center justify-center border border-[#5a4a2a]/60 bg-[radial-gradient(circle_at_center,rgba(250,204,21,0.18),rgba(16,14,10,0.85))]">
           <SoldierPreview3D weapon={normWeapon} level={tier.level} mode="live" className="h-full w-full" />
         </div>
