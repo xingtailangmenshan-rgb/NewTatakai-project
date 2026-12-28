@@ -75,13 +75,13 @@ export const AiBehaviorDiagramModal: React.FC<AiBehaviorDiagramModalProps> = ({ 
           {/* STEP 0: 実行タイミング */}
           <div className="rounded-lg border border-[#5a4e37] bg-[#25211b] p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-[#f5cb5c]">0. 思考サイクル（負担軽減）</span>
+              <span className="font-bold text-[#f5cb5c]">0. 思考サイクル（負担軽減＋2倍速開発）</span>
               <span className="border border-[#4a4134] bg-[#1a1815] px-2 py-0.5 text-[10px] text-[#d4af6a]">
-                25分間隔・国ごとに均等分散
+                25分間隔・1回2行動・均等分散
               </span>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-[#cfc6b4]">
-              4か国が同じフレームで一斉に考えないよう開始時刻をずらし、住民・建物の数は単一パスの集計キャッシュを1回だけ作って使い回します。
+              4か国が同じフレームで一斉に考えないよう開始時刻をずらし、計算頻度はそのままに「時代進化・施設強化」と「内政/軍備」の2行動を1回で行うことで負荷を抑えつつ2倍速で発展します。開戦時は当事国の兵士のみ4×4マス共有コリドー経路を再評価し、スパイクを防ぎます。
             </p>
           </div>
 

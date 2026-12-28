@@ -11,6 +11,8 @@ export type SurfaceType = 'water' | 'swamp' | 'plains' | 'forest' | 'rock' | 'sn
 
 export type BuildingCategory = 'civil' | 'economy' | 'industry' | 'military' | 'other';
 
+export type EraIndex = 0 | 1 | 2 | 3 | 4 | 5;
+
 export type RulePersonality = '猛将' | '知将' | '謀将' | '守将';
 
 export type EnemyActionKind = '内政' | '侵攻' | '防衛' | '撤退' | '講和';
@@ -174,7 +176,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.31',
+  version: '0.33',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -183,12 +185,12 @@ export const GAME_CONFIG = {
     maxFrameDtSec: 0.1,
   },
 
-  // === 経路探索・移動・迂回（仕様書5 + 20分ごと再判定・前方の人迂回） ===
+  // === 経路探索・移動・迂回（ver.0.32：負荷半減＆戦争開始時のスパイク解消） ===
   path: {
     roadSpeedMultiplier: 1.3, // 道・橋の上での移動速度倍率
     roadCostMultiplier: 0.52, // 経路探索で道を優先
     bridgeCostMultiplier: 0.58, // 経路探索で橋を優先
-    maxExpandedNodes: 48000, // 200×200でも十分届く探索ノード上限
+    maxExpandedNodes: 20000, // 上限最適化（通常移動・遠征ともに高速到達）
     recheckIntervalHours: 20 / 60, // 20分（ゲーム内）ごとに経路を現状維持か更新か再判定
     stuckRepathHours: 10 / 60, // ゲーム内10分ほど進まない時は経路を作り直す
     aheadAvoidDistance: 1.45, // 進行方向の前方の人を検知する距離
@@ -486,167 +488,262 @@ export const GAME_CONFIG = {
 
   weaponOrder: ['sword', 'bow'] as WeaponType[],
 
-  // === 鍛冶屋：武器研究・レベルアップ（ver.0.31：平安→江戸→明治初期／兵科名統一・遠距離は低体力） ===
+  // === 鍛冶屋（原始・石器は「工房」）：武器研究・レベルアップ（ver.0.32：原始→石器→青銅器→鉄器→古代→中世の6段階） ===
   weaponResearch: {
-    maxLevel: 3,
+    maxLevel: 6,
     tiers: {
       sword: [
         {
           level: 1,
-          era: '平安時代',
-          unitName: '直刀武士',
+          era: '原始時代',
+          unitName: '棍棒戦士',
           className: '近接兵科',
           visualKind: 'sword',
-          cost: { food: 100 },
-          hours: 12,
+          cost: { food: 60 },
+          hours: 4,
           hp: 100,
-          atkBonus: 0,
-          rangeMult: 1.0,
+          atkBonus: 3, // base 12 + 3 = 15
+          rangeMult: 1.0, // 1.5
           visionMult: 1.0,
-          cooldownMult: 1.0,
-          label: '平安・直刀武士',
+          cooldownMult: 0.9,
+          speedMult: 1.22,
+          traitLabel: '身軽',
+          label: '原始・獣皮とこん棒',
           flavorDesc:
-            '平安の世より受け継がれた鍛冶の技で打ち上げた刀剣を携え、戦列の先頭に立つ武者。',
+            '獣皮をまとい固い木の棍棒を振るう身軽な戦士。素早く駆け抜けて先陣を切る。',
         },
         {
           level: 2,
-          era: '江戸時代',
-          unitName: '長槍足軽',
+          era: '石器時代',
+          unitName: '石槍戦士',
           className: '近接兵科',
           visualKind: 'spear',
-          cost: { food: 150, wood: 40, stone: 20 },
-          hours: 16,
-          hp: 120,
-          atkBonus: 6,
-          rangeMult: 1.45,
+          cost: { food: 110, wood: 50 },
+          hours: 10,
+          hp: 130,
+          atkBonus: 3, // base 12 + 3 = 15
+          rangeMult: 1.67, // 2.5
           visionMult: 1.0,
-          cooldownMult: 1.1,
-          label: '江戸・長槍足軽',
+          cooldownMult: 1.0,
+          speedMult: 1.0,
+          traitLabel: '先制',
+          label: '石器・石槍と木の盾',
           flavorDesc:
-            '太平の世に整えられた集団戦法を身につけ、揃いの長槍を掲げて陣を守る精鋭足軽。',
+            '磨製石器の穂先を結んだ長槍と木の盾を携え、敵より先に間合いを制する縄文の守人。',
         },
         {
           level: 3,
-          era: '明治時代初期',
-          unitName: '歩兵銃手',
-          className: '近接兵科',
-          visualKind: 'gun',
-          cost: { food: 220, stone: 80 },
-          hours: 22,
-          hp: 140,
-          atkBonus: 16,
-          rangeMult: 3.0,
-          visionMult: 1.0,
-          cooldownMult: 1.0,
-          label: '明治・歩兵銃手',
-          flavorDesc:
-            '文明開化の波とともに刀槍を置き、西洋式の新鋭小銃を手にして新時代を切り拓く歩兵。',
-        },
-      ],
-      spear: [
-        {
-          level: 1,
-          era: '平安時代',
-          unitName: '直刀武士',
+          era: '青銅器時代',
+          unitName: '銅剣盾兵',
           className: '近接兵科',
           visualKind: 'sword',
-          cost: { food: 100 },
-          hours: 12,
-          hp: 100,
-          atkBonus: 0,
-          rangeMult: 1.0,
+          cost: { food: 180, wood: 90, stone: 40 },
+          hours: 18,
+          hp: 200,
+          atkBonus: 18, // base 12 + 18 = 30
+          rangeMult: 1.0, // 1.5
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '平安・直刀武士',
+          speedMult: 0.96,
+          frontalDamageMult: 0.68,
+          traitLabel: '盾守り',
+          label: '青銅器・銅剣と大きな木盾',
           flavorDesc:
-            '平安の世より受け継がれた鍛冶の技で打ち上げた刀剣を携え、戦列の先頭に立つ武者。',
+            '青緑に光る青銅剣と厚い大盾で正面からの攻勢を受け止める、環濠の村を守る精鋭。',
         },
         {
-          level: 2,
-          era: '江戸時代',
-          unitName: '長槍足軽',
+          level: 4,
+          era: '鉄器時代',
+          unitName: '鉄剣短甲兵',
           className: '近接兵科',
-          visualKind: 'spear',
-          cost: { food: 150, wood: 40, stone: 20 },
-          hours: 16,
-          hp: 120,
-          atkBonus: 6,
-          rangeMult: 1.45,
+          visualKind: 'sword',
+          cost: { food: 280, wood: 140, stone: 90 },
+          hours: 28,
+          hp: 265,
+          atkBonus: 28, // base 12 + 28 = 40
+          rangeMult: 1.0, // 1.5
           visionMult: 1.0,
-          cooldownMult: 1.1,
-          label: '江戸・長槍足軽',
+          cooldownMult: 0.95,
+          speedMult: 1.0,
+          buildingDamageMult: 1.45,
+          traitLabel: '突破',
+          label: '鉄器・鉄剣と短甲',
           flavorDesc:
-            '太平の世に整えられた集団戦法を身につけ、揃いの長槍を掲げて陣を守る精鋭足軽。',
+            '鍛え抜いた鉄剣と頑丈な短甲をまとい、盾の列も城門も力強く押し破る重装歩兵。',
         },
         {
-          level: 3,
-          era: '明治時代初期',
-          unitName: '歩兵銃手',
+          level: 5,
+          era: '古代',
+          unitName: '直刀挂甲兵',
           className: '近接兵科',
-          visualKind: 'gun',
-          cost: { food: 220, stone: 80 },
-          hours: 22,
-          hp: 140,
-          atkBonus: 16,
-          rangeMult: 3.0,
-          visionMult: 1.0,
-          cooldownMult: 1.0,
-          label: '明治・歩兵銃手',
+          visualKind: 'sword',
+          cost: { food: 420, wood: 220, stone: 150 },
+          hours: 44,
+          hp: 280,
+          atkBonus: 28, // base 12 + 28 = 40
+          rangeMult: 1.0, // 1.5
+          visionMult: 1.05,
+          cooldownMult: 0.92,
+          speedMult: 1.0,
+          formationDefBonus: 0.25,
+          traitLabel: '隊列',
+          label: '古代・直刀と挂甲',
           flavorDesc:
-            '文明開化の波とともに刀槍を置き、西洋式の新鋭小銃を手にして新時代を切り拓く歩兵。',
+            '朱塗りの都に仕え、整然と肩を並べて隊列の守りを固める直刀装備の正規軍兵。',
+        },
+        {
+          level: 6,
+          era: '中世',
+          unitName: '大鎧太刀武者',
+          className: '近接兵科',
+          visualKind: 'sword',
+          cost: { food: 650, wood: 350, stone: 240 },
+          hours: 68,
+          hp: 300,
+          atkBonus: 38, // base 12 + 38 = 50
+          rangeMult: 1.33, // 2.0
+          visionMult: 1.1,
+          cooldownMult: 0.95,
+          speedMult: 1.02,
+          cleaveCount: 3,
+          traitLabel: '薙ぎ払い',
+          label: '中世・太刀と大鎧',
+          flavorDesc:
+            '華麗な大鎧に身を包み、長大な太刀を一閃して群がる敵をまとめて薙ぎ払う中世の勇将。',
         },
       ],
+      spear: [] as Array<{
+        level: number;
+        era: string;
+        unitName: string;
+        className: string;
+        visualKind: WeaponVisualKind;
+        cost: Partial<ResourceAmount>;
+        hours: number;
+        hp: number;
+        atkBonus: number;
+        rangeMult: number;
+        visionMult: number;
+        cooldownMult: number;
+        speedMult?: number;
+        frontalDamageMult?: number;
+        buildingDamageMult?: number;
+        formationDefBonus?: number;
+        cleaveCount?: number;
+        traitLabel?: string;
+        label: string;
+        flavorDesc: string;
+      }>,
       bow: [
         {
           level: 1,
-          era: '平安時代',
-          unitName: '和弓射手',
+          era: '原始時代',
+          unitName: '投げ槍兵',
           className: '遠距離兵科',
-          visualKind: 'bow',
-          cost: { food: 130, wood: 55 },
-          hours: 14,
-          hp: 70,
-          atkBonus: 0,
-          rangeMult: 1.0,
+          visualKind: 'spear',
+          cost: { food: 65, wood: 30 },
+          hours: 5,
+          hp: 75,
+          atkBonus: 2, // base 10 + 2 = 12
+          rangeMult: 0.75, // 4.5
           visionMult: 1.0,
           cooldownMult: 1.0,
-          label: '平安・和弓射手',
+          speedMult: 1.12,
+          traitLabel: '投擲',
+          label: '原始・獣皮と羽飾り',
           flavorDesc:
-            'しなる竹木の和弓を引き絞り、遠く離れた敵を静かに見定めて矢を放つ射手。',
+            '羽飾りを揺らしながら離れた獲物へ槍を投げる、野を駆ける原始の狩人。',
         },
         {
           level: 2,
-          era: '江戸時代',
-          unitName: '重藤弓隊',
+          era: '石器時代',
+          unitName: '短弓射手',
           className: '遠距離兵科',
           visualKind: 'bow',
-          cost: { food: 180, wood: 90 },
-          hours: 18,
-          hp: 82,
-          atkBonus: 5,
-          rangeMult: 1.15,
-          visionMult: 1.1,
-          cooldownMult: 1.0,
-          label: '江戸・重藤弓隊',
+          cost: { food: 120, wood: 65 },
+          hours: 11,
+          hp: 92,
+          atkBonus: 5, // 15
+          rangeMult: 0.92, // 5.5
+          visionMult: 1.05,
+          cooldownMult: 0.95,
+          speedMult: 1.02,
+          traitLabel: '早射ち',
+          label: '石器・短い弓と矢筒',
           flavorDesc:
-            '幾重にも漆と籐を巻き重ねた強弓を操り、城壁の上からも戦況を支える熟練の弓隊。',
+            'しなやかな短弓と編んだ矢筒を背負い、森陰から素早く矢を放つ石器の射手。',
         },
         {
           level: 3,
-          era: '明治時代初期',
-          unitName: '狙撃銃兵',
+          era: '青銅器時代',
+          unitName: '銅矢弓兵',
           className: '遠距離兵科',
-          visualKind: 'gun',
-          cost: { food: 240, wood: 110, stone: 50 },
-          hours: 24,
-          hp: 95,
-          atkBonus: 28,
-          rangeMult: 2.0,
-          visionMult: 2.0,
-          cooldownMult: 1.65,
-          label: '明治・狙撃銃兵',
+          visualKind: 'bow',
+          cost: { food: 190, wood: 110, stone: 30 },
+          hours: 19,
+          hp: 125,
+          atkBonus: 12, // 22
+          rangeMult: 1.0, // 6.0
+          visionMult: 1.1,
+          cooldownMult: 0.95,
+          traitLabel: '銅矢',
+          label: '青銅器・木の弓と銅の矢じり',
           flavorDesc:
-            '一発の精度にすべてを託し、遥かな水平線の彼方から的確に戦場を制する近代狙撃手。',
+            '青銅の鋭い矢じりを取り付けた矢を放ち、遠距離から敵陣を崩す新時代の弓兵。',
+        },
+        {
+          level: 4,
+          era: '鉄器時代',
+          unitName: '長弓胸甲兵',
+          className: '遠距離兵科',
+          visualKind: 'bow',
+          cost: { food: 290, wood: 165, stone: 70 },
+          hours: 30,
+          hp: 155,
+          atkBonus: 20, // 30
+          rangeMult: 1.13, // 6.8
+          visionMult: 1.15,
+          cooldownMult: 0.98,
+          traitLabel: '強射',
+          label: '鉄器・長めの弓と革の胸当て',
+          flavorDesc:
+            '強固な長弓と革の胸当てを備え、堅い陣地や壁の上からも長く戦い抜く熟練射手。',
+        },
+        {
+          level: 5,
+          era: '古代',
+          unitName: '弩兵',
+          className: '遠距離兵科',
+          visualKind: 'bow',
+          cost: { food: 440, wood: 240, stone: 130 },
+          hours: 46,
+          hp: 170,
+          atkBonus: 26, // 36
+          rangeMult: 1.3, // 7.8
+          visionMult: 1.25,
+          cooldownMult: 1.05,
+          traitLabel: '貫通弩',
+          label: '古代・弩と札をつないだ鎧',
+          flavorDesc:
+            '精緻なからくりの弩と札を連ねた鎧を帯び、遠い城外へ的確に矢を届ける古代の遠戦隊。',
+        },
+        {
+          level: 6,
+          era: '中世',
+          unitName: '和弓武士',
+          className: '遠距離兵科',
+          visualKind: 'bow',
+          cost: { food: 680, wood: 380, stone: 200 },
+          hours: 70,
+          hp: 185,
+          atkBonus: 32, // 42
+          rangeMult: 1.42, // 8.5
+          visionMult: 1.35,
+          cooldownMult: 0.98,
+          traitLabel: '遠射',
+          label: '中世・和弓と軽い鎧',
+          flavorDesc:
+            '丈高い和弓と身動きやすい軽鎧で戦場を駆け巡り、勝敗を決する矢を放つ中世の弓武者。',
         },
       ],
     } as Record<
@@ -664,6 +761,12 @@ export const GAME_CONFIG = {
         rangeMult: number;
         visionMult: number;
         cooldownMult: number;
+        speedMult?: number;
+        frontalDamageMult?: number;
+        buildingDamageMult?: number;
+        formationDefBonus?: number;
+        cleaveCount?: number;
+        traitLabel?: string;
         label: string;
         flavorDesc: string;
       }>
@@ -1516,6 +1619,702 @@ export const GAME_CONFIG = {
   } as Record<BiomeType, { name: string; topHex: number; sideHex: number }>,
 } as const;
 
+/** ver.0.33：6つの時代定義（原始→石器→青銅器→鉄器→古代→中世＋国家パッシブ恩恵） */
+export interface EraPassiveBonuses {
+  gatherRateMult: number;
+  buildSpeedMult: number;
+  marchSpeedMult: number;
+  lootMult: number;
+  bonusSummary: string;
+}
+
+export interface EraDefinition {
+  index: EraIndex;
+  id: 'primitive' | 'stone' | 'bronze' | 'iron' | 'ancient' | 'medieval';
+  name: string;
+  shortName: string;
+  numeral: string;
+  accentHex: string;
+  upgradeCost: Partial<ResourceAmount>;
+  upgradeHours: number;
+  lumberCostWood: number;
+  lumberBuildHours: number;
+  lumberPer30MinPair: number; // 木こり2人の時の30分あたり生産量
+  unlockSummary: string;
+  maxResearchLevel: number;
+  bonuses: EraPassiveBonuses;
+}
+
+export const ERAS: readonly EraDefinition[] = [
+  {
+    index: 0,
+    id: 'primitive',
+    name: '原始時代',
+    shortName: '原始',
+    numeral: 'Ⅰ',
+    accentHex: '#b87d4b',
+    upgradeCost: {},
+    upgradeHours: 0,
+    lumberCostWood: 120,
+    lumberBuildHours: 1,
+    lumberPer30MinPair: 5,
+    unlockSummary: '宮廷・民家・道・橋・伐採所・農場・工房・兵舎',
+    maxResearchLevel: 1,
+    bonuses: {
+      gatherRateMult: 1.0,
+      buildSpeedMult: 1.0,
+      marchSpeedMult: 1.0,
+      lootMult: 1.0,
+      bonusSummary: '基本状態（採集100%・建設100%）',
+    },
+  },
+  {
+    index: 1,
+    id: 'stone',
+    name: '石器時代',
+    shortName: '石器',
+    numeral: 'Ⅱ',
+    accentHex: '#a3a89e',
+    upgradeCost: { wood: 180, food: 80 },
+    upgradeHours: 2,
+    lumberCostWood: 250,
+    lumberBuildHours: 3,
+    lumberPer30MinPair: 10,
+    unlockSummary: '石切場・漁港・資材置き場',
+    maxResearchLevel: 2,
+    bonuses: {
+      gatherRateMult: 1.1,
+      buildSpeedMult: 1.08,
+      marchSpeedMult: 1.04,
+      lootMult: 1.15,
+      bonusSummary: '採集+10% · 建設+8% · 行軍+4% · 略奪+15%',
+    },
+  },
+  {
+    index: 2,
+    id: 'bronze',
+    name: '青銅器時代',
+    shortName: '青銅',
+    numeral: 'Ⅲ',
+    accentHex: '#3fa796',
+    upgradeCost: { wood: 420, stone: 80, food: 160 },
+    upgradeHours: 8,
+    lumberCostWood: 500,
+    lumberBuildHours: 12,
+    lumberPer30MinPair: 20,
+    unlockSummary: '鍛冶屋・倉庫・見張り台・城壁・小城門',
+    maxResearchLevel: 3,
+    bonuses: {
+      gatherRateMult: 1.22,
+      buildSpeedMult: 1.18,
+      marchSpeedMult: 1.08,
+      lootMult: 1.3,
+      bonusSummary: '採集+22% · 建設+18% · 行軍+8% · 略奪+30%',
+    },
+  },
+  {
+    index: 3,
+    id: 'iron',
+    name: '鉄器時代',
+    shortName: '鉄器',
+    numeral: 'Ⅳ',
+    accentHex: '#7d8fa3',
+    upgradeCost: { wood: 950, stone: 220, food: 300 },
+    upgradeHours: 20,
+    lumberCostWood: 1200,
+    lumberBuildHours: 24,
+    lumberPer30MinPair: 50,
+    unlockSummary: '役所・外交コマンド',
+    maxResearchLevel: 4,
+    bonuses: {
+      gatherRateMult: 1.35,
+      buildSpeedMult: 1.28,
+      marchSpeedMult: 1.13,
+      lootMult: 1.5,
+      bonusSummary: '採集+35% · 建設+28% · 行軍+13% · 略奪+50%',
+    },
+  },
+  {
+    index: 4,
+    id: 'ancient',
+    name: '古代',
+    shortName: '古代',
+    numeral: 'Ⅴ',
+    accentHex: '#d9534f',
+    upgradeCost: { wood: 2000, stone: 480, food: 500 },
+    upgradeHours: 48,
+    lumberCostWood: 2400,
+    lumberBuildHours: 72,
+    lumberPer30MinPair: 70,
+    unlockSummary: '大城門・建設上限増加',
+    maxResearchLevel: 5,
+    bonuses: {
+      gatherRateMult: 1.5,
+      buildSpeedMult: 1.4,
+      marchSpeedMult: 1.18,
+      lootMult: 1.75,
+      bonusSummary: '採集+50% · 建設+40% · 行軍+18% · 略奪+75%',
+    },
+  },
+  {
+    index: 5,
+    id: 'medieval',
+    name: '中世',
+    shortName: '中世',
+    numeral: 'Ⅵ',
+    accentHex: '#eab308',
+    upgradeCost: { wood: 4200, stone: 950, food: 800 },
+    upgradeHours: 96,
+    lumberCostWood: 5000,
+    lumberBuildHours: 168,
+    lumberPer30MinPair: 100,
+    unlockSummary: 'バリスタ',
+    maxResearchLevel: 6,
+    bonuses: {
+      gatherRateMult: 1.7,
+      buildSpeedMult: 1.55,
+      marchSpeedMult: 1.25,
+      lootMult: 2.0,
+      bonusSummary: '採集+70% · 建設+55% · 行軍+25% · 略奪+100%',
+    },
+  },
+] as const;
+
+/** ver.0.33：時代進化時に選択できる「文明方針（政策）」 */
+export interface CivPolicyDef {
+  id: string;
+  era: EraIndex;
+  branch: 'economy' | 'military';
+  title: string;
+  subtitle: string;
+  effectText: string;
+  gatherMult?: number;
+  buildSpeedMult?: number;
+  storageMult?: number;
+  soldierAtkMult?: number;
+  soldierHpMult?: number;
+  trainSpeedMult?: number;
+}
+
+export const CIV_POLICIES: readonly CivPolicyDef[] = [
+  {
+    id: 'pol_1_econ',
+    era: 1,
+    branch: 'economy',
+    title: '磨製石器の開墾',
+    subtitle: '内政・生産方針',
+    effectText: '全採集・生産速度 +12% ／ 建設・改修速度 +10%',
+    gatherMult: 1.12,
+    buildSpeedMult: 1.1,
+  },
+  {
+    id: 'pol_1_mil',
+    era: 1,
+    branch: 'military',
+    title: '黒曜石の武装',
+    subtitle: '軍事・防衛方針',
+    effectText: '全兵士の攻撃力 +10% ／ 訓練速度 +15%',
+    soldierAtkMult: 1.1,
+    trainSpeedMult: 1.15,
+  },
+  {
+    id: 'pol_2_econ',
+    era: 2,
+    branch: 'economy',
+    title: '青銅の倉と度量衡',
+    subtitle: '内政・備蓄方針',
+    effectText: '国全体の保管上限 +18% ／ 採集速度 +10%',
+    storageMult: 1.18,
+    gatherMult: 1.1,
+  },
+  {
+    id: 'pol_2_mil',
+    era: 2,
+    branch: 'military',
+    title: '青銅重装の陣',
+    subtitle: '軍事・耐久方針',
+    effectText: '全兵士の最大HP +12% ／ 攻撃力 +8%',
+    soldierHpMult: 1.12,
+    soldierAtkMult: 1.08,
+  },
+  {
+    id: 'pol_3_econ',
+    era: 3,
+    branch: 'economy',
+    title: '鉄製農具の普及',
+    subtitle: '内政・普請方針',
+    effectText: '全採集・生産速度 +15% ／ 建設・改修速度 +15%',
+    gatherMult: 1.15,
+    buildSpeedMult: 1.15,
+  },
+  {
+    id: 'pol_3_mil',
+    era: 3,
+    branch: 'military',
+    title: '鍛鉄の常備軍',
+    subtitle: '軍事・精兵方針',
+    effectText: '全兵士の攻撃力 +12% ／ 訓練速度 +20%',
+    soldierAtkMult: 1.12,
+    trainSpeedMult: 1.2,
+  },
+  {
+    id: 'pol_4_econ',
+    era: 4,
+    branch: 'economy',
+    title: '律令の都城制',
+    subtitle: '内政・統治方針',
+    effectText: '保管上限 +20% ／ 採集・建設速度 +14%',
+    storageMult: 1.2,
+    gatherMult: 1.14,
+    buildSpeedMult: 1.14,
+  },
+  {
+    id: 'pol_4_mil',
+    era: 4,
+    branch: 'military',
+    title: '鎮守府の兵制',
+    subtitle: '軍事・遠征方針',
+    effectText: '全兵士の最大HP +15% ／ 攻撃力 +12%',
+    soldierHpMult: 1.15,
+    soldierAtkMult: 1.12,
+  },
+  {
+    id: 'pol_5_econ',
+    era: 5,
+    branch: 'economy',
+    title: '座と楽市の繁栄',
+    subtitle: '内政・黄金方針',
+    effectText: '採集速度 +20% ／ 保管上限 +20%',
+    gatherMult: 1.2,
+    storageMult: 1.2,
+  },
+  {
+    id: 'pol_5_mil',
+    era: 5,
+    branch: 'military',
+    title: '天下布武の軍令',
+    subtitle: '軍事・覇道方針',
+    effectText: '全兵士の攻撃力 +18% ／ HP +15% ／ 訓練 +25%',
+    soldierAtkMult: 1.18,
+    soldierHpMult: 1.15,
+    trainSpeedMult: 1.25,
+  },
+] as const;
+
+export function getPoliciesForEra(era: EraIndex): CivPolicyDef[] {
+  return CIV_POLICIES.filter((p) => p.era === era);
+}
+
+/** ver.0.33：征服の課題（マイルストーン達成報酬チェーン） */
+export interface CivMissionDef {
+  id: string;
+  order: number;
+  title: string;
+  desc: string;
+  target: number;
+  reward: Partial<ResourceAmount>;
+}
+
+export const CIV_MISSIONS: readonly CivMissionDef[] = [
+  {
+    id: 'mis_lumber',
+    order: 1,
+    title: '開拓の斧音',
+    desc: '伐採所を1軒完成させる',
+    target: 1,
+    reward: { wood: 140, food: 60 },
+  },
+  {
+    id: 'mis_house',
+    order: 2,
+    title: '城下の賑わい',
+    desc: '民家を1軒完成させ、居住上限を増やす',
+    target: 1,
+    reward: { food: 90, wood: 110 },
+  },
+  {
+    id: 'mis_era_stone',
+    order: 3,
+    title: '石器時代への躍進',
+    desc: '宮廷を改修して「石器時代」に到達する',
+    target: 1,
+    reward: { wood: 200, stone: 80, food: 100 },
+  },
+  {
+    id: 'mis_quarry',
+    order: 4,
+    title: '石工の礎',
+    desc: '石切場を1軒完成させる',
+    target: 1,
+    reward: { stone: 120, wood: 140 },
+  },
+  {
+    id: 'mis_research',
+    order: 5,
+    title: '武具の研鑽',
+    desc: '工房・鍛冶屋で武器研究を2段階達成する（合計Lv）',
+    target: 2,
+    reward: { gold: 120, food: 140, stone: 80 },
+  },
+  {
+    id: 'mis_soldiers',
+    order: 6,
+    title: '常備軍の編成',
+    desc: '訓練済み兵士を5名以上揃える',
+    target: 5,
+    reward: { food: 180, wood: 180, gold: 100 },
+  },
+  {
+    id: 'mis_era_bronze',
+    order: 7,
+    title: '青銅の輝き',
+    desc: '宮廷を「青銅器時代」に進化させる',
+    target: 2,
+    reward: { wood: 350, stone: 160, food: 200 },
+  },
+  {
+    id: 'mis_upgrade_3',
+    order: 8,
+    title: '城下の刷新',
+    desc: '個別の建物を累計3回アップデートする',
+    target: 3,
+    reward: { wood: 450, stone: 220, gold: 150 },
+  },
+  {
+    id: 'mis_era_iron',
+    order: 9,
+    title: '鉄器の覇権',
+    desc: '宮廷を「鉄器時代」に進化させる',
+    target: 3,
+    reward: { wood: 700, stone: 350, food: 350 },
+  },
+  {
+    id: 'mis_conquest',
+    order: 10,
+    title: '戦野の勝利',
+    desc: '決戦勝利または敵国施設撃破を累計2回達成する',
+    target: 2,
+    reward: { gold: 300, food: 400, wood: 500, stone: 250 },
+  },
+] as const;
+
+export const BUILDING_UNLOCK_ERA: Record<BuildingType, EraIndex> = {
+  capital: 0,
+  house: 0,
+  road: 0,
+  bridge: 0,
+  lumber: 0,
+  farm: 0,
+  blacksmith: 0, // 原始・石器は「工房」
+  barracks: 0,
+  quarry: 1,
+  fishery: 1,
+  wood_yard: 1,
+  stone_yard: 1,
+  warehouse: 2,
+  watchtower: 2,
+  wall: 2,
+  gate_small: 2,
+  office: 3,
+  market: 3, // 機能保留中
+  gate_large: 4,
+  ballista: 5,
+};
+
+export function getEraDef(era: number | undefined): EraDefinition {
+  const idx = Math.max(0, Math.min(5, Math.floor(era ?? 0))) as EraIndex;
+  return ERAS[idx];
+}
+
+export function getBuildingUnlockEra(type: BuildingType): EraIndex {
+  return BUILDING_UNLOCK_ERA[type] ?? 0;
+}
+
+export function isBuildingUnlockedInEra(type: BuildingType, era: number | undefined): boolean {
+  return Math.max(0, Math.floor(era ?? 0)) >= getBuildingUnlockEra(type);
+}
+
+/** 民家・道・橋は宮廷の時代に合わせて自動で外観が進化 */
+export function isBuildingAutoEraVisual(type: BuildingType): boolean {
+  return type === 'house' || type === 'road' || type === 'bridge';
+}
+
+/** 原始・石器の鍛冶屋は「工房」と呼ぶ */
+export function getBuildingDisplayName(type: BuildingType, era: number | undefined): string {
+  if (type === 'blacksmith' && Math.max(0, Math.floor(era ?? 0)) <= 1) {
+    return '工房';
+  }
+  return GAME_CONFIG.buildings[type].name;
+}
+
+/** ver.0.33：時代ごとの建物実性能（HP・居住・貯蔵・生産倍率・兵員・訓練/研究速度・射程威力） */
+export interface EraBuildingStats {
+  era: EraIndex;
+  maxHp: number;
+  housingBonus: number;
+  maxStorageBonus: Partial<ResourceAmount>;
+  localStorageCap: number;
+  maxSoldierBonus: number;
+  gatherMult: number;
+  trainSpeedMult: number;
+  researchSpeedMult: number;
+  watchtowerRange: number;
+  ballistaDamage: number;
+  ballistaRange: number;
+  ballistaCooldownHours: number;
+}
+
+export function getEraBuildingStats(type: BuildingType, eraInput?: number): EraBuildingStats {
+  const era = Math.max(0, Math.min(5, Math.floor(eraInput ?? 0))) as EraIndex;
+  const cfg = GAME_CONFIG.buildings[type];
+  const unlock = getBuildingUnlockEra(type);
+  const deltaEra = Math.max(0, era - unlock);
+  const hpMult = 1 + era * 0.28;
+  const maxHp = Math.round(cfg.maxHp * hpMult);
+
+  let housingBonus = cfg.housingBonus;
+  if (type === 'house') {
+    housingBonus = 3 + era; // 3 -> 4 -> 5 -> 6 -> 7 -> 8人
+  } else if (type === 'capital') {
+    housingBonus = era * 2; // 宮廷も時代ごとに直轄収容が増える
+  }
+
+  const maxStorageBonus: Partial<ResourceAmount> = {};
+  const storageScale =
+    type === 'capital'
+      ? 1 + era * 0.45
+      : type === 'warehouse'
+        ? 1 + deltaEra * 0.35
+        : 1;
+  if (cfg.maxStorageBonus.gold) maxStorageBonus.gold = Math.round(cfg.maxStorageBonus.gold * storageScale);
+  if (cfg.maxStorageBonus.food) maxStorageBonus.food = Math.round(cfg.maxStorageBonus.food * storageScale);
+  if (cfg.maxStorageBonus.wood) maxStorageBonus.wood = Math.round(cfg.maxStorageBonus.wood * storageScale);
+  if (cfg.maxStorageBonus.stone) maxStorageBonus.stone = Math.round(cfg.maxStorageBonus.stone * storageScale);
+
+  const baseLocalCap = cfg.localStorageCap ?? 0;
+  const localStorageCap =
+    baseLocalCap > 0
+      ? Math.round(baseLocalCap * (1 + deltaEra * 0.25))
+      : 0;
+
+  let maxSoldierBonus = cfg.maxSoldierBonus;
+  if (type === 'barracks') {
+    maxSoldierBonus = cfg.maxSoldierBonus + era * 3; // 10 -> 13 -> 16 -> 19 -> 22 -> 25
+  } else if (type === 'capital') {
+    maxSoldierBonus = era >= 2 ? era : 0; // 青銅以降、宮廷親衛枠加算
+  }
+
+  // 生産倍率（伐採所はERAS[].lumberPer30MinPair基準、農場/石切場/漁港は時代ごとに実効上昇）
+  const gatherMult =
+    type === 'lumber'
+      ? Number((getEraDef(era).lumberPer30MinPair / Math.max(1, getEraDef(0).lumberPer30MinPair)).toFixed(2))
+      : type === 'farm' || type === 'quarry' || type === 'fishery'
+        ? Number((1 + deltaEra * 0.22).toFixed(2))
+        : 1;
+
+  const trainSpeedMult = type === 'barracks' ? Number((1 + era * 0.14).toFixed(2)) : 1;
+  const researchSpeedMult = type === 'blacksmith' ? Number((1 + era * 0.16).toFixed(2)) : 1;
+  const watchtowerRange =
+    type === 'watchtower' ? Number((13.5 + deltaEra * 1.5).toFixed(1)) : 13.5;
+  const ballistaDamage =
+    type === 'ballista'
+      ? Math.round(GAME_CONFIG.economy.ballistaDamage * (1 + deltaEra * 0.25))
+      : GAME_CONFIG.economy.ballistaDamage;
+  const ballistaRange =
+    type === 'ballista'
+      ? Number((GAME_CONFIG.economy.ballistaRange + deltaEra * 1.5).toFixed(1))
+      : GAME_CONFIG.economy.ballistaRange;
+  const ballistaCooldownHours =
+    type === 'ballista'
+      ? Number(Math.max(0.18, GAME_CONFIG.economy.ballistaCooldownHours / (1 + deltaEra * 0.15)).toFixed(2))
+      : GAME_CONFIG.economy.ballistaCooldownHours;
+
+  return {
+    era,
+    maxHp,
+    housingBonus,
+    maxStorageBonus,
+    localStorageCap,
+    maxSoldierBonus,
+    gatherMult,
+    trainSpeedMult,
+    researchSpeedMult,
+    watchtowerRange,
+    ballistaDamage,
+    ballistaRange,
+    ballistaCooldownHours,
+  };
+}
+
+/** ver.0.33：時代に応じた新規建設費用（解放時代以降は緩やかに費用も上昇） */
+export function getEraInitialBuildCost(type: BuildingType, eraInput?: number): Partial<ResourceAmount> {
+  const base = GAME_CONFIG.buildings[type].cost;
+  const era = Math.max(0, Math.min(5, Math.floor(eraInput ?? 0)));
+  const unlock = getBuildingUnlockEra(type);
+  const delta = Math.max(0, era - unlock);
+  if (delta === 0 || type === 'road' || type === 'bridge') {
+    return { ...base };
+  }
+  const mult = 1 + delta * 0.22;
+  const out: Partial<ResourceAmount> = {};
+  if (base.gold) out.gold = Math.round(base.gold * mult);
+  if (base.food) out.food = Math.round(base.food * mult);
+  if (base.wood) out.wood = Math.round(base.wood * mult);
+  if (base.stone) out.stone = Math.round(base.stone * mult);
+  return out;
+}
+
+export function getEraInitialBuildHours(type: BuildingType, eraInput?: number): number {
+  const base = GAME_CONFIG.buildings[type].buildHours;
+  if (base <= 0) return 0;
+  const era = Math.max(0, Math.min(5, Math.floor(eraInput ?? 0)));
+  const unlock = getBuildingUnlockEra(type);
+  const delta = Math.max(0, era - unlock);
+  return Number((base * (1 + delta * 0.15)).toFixed(2));
+}
+
+export interface BuildingUpgradeDelta {
+  label: string;
+  before: string;
+  after: string;
+  delta: string;
+}
+
+export function getBuildingUpgradeEffectsList(
+  type: BuildingType,
+  fromEra: EraIndex,
+  toEra: EraIndex
+): BuildingUpgradeDelta[] {
+  const cur = getEraBuildingStats(type, fromEra);
+  const nxt = getEraBuildingStats(type, toEra);
+  const out: BuildingUpgradeDelta[] = [];
+  if (nxt.maxHp > cur.maxHp) {
+    out.push({
+      label: '耐久力 (HP)',
+      before: `${cur.maxHp}`,
+      after: `${nxt.maxHp}`,
+      delta: `+${nxt.maxHp - cur.maxHp}`,
+    });
+  }
+  if (nxt.housingBonus > cur.housingBonus) {
+    out.push({
+      label: '居住上限',
+      before: `${cur.housingBonus}人`,
+      after: `${nxt.housingBonus}人`,
+      delta: `+${nxt.housingBonus - cur.housingBonus}人`,
+    });
+  }
+  if ((nxt.maxStorageBonus.wood ?? 0) > (cur.maxStorageBonus.wood ?? 0)) {
+    out.push({
+      label: '木保管上限',
+      before: `${cur.maxStorageBonus.wood ?? 0}`,
+      after: `${nxt.maxStorageBonus.wood ?? 0}`,
+      delta: `+${(nxt.maxStorageBonus.wood ?? 0) - (cur.maxStorageBonus.wood ?? 0)}`,
+    });
+  }
+  if ((nxt.maxStorageBonus.food ?? 0) > (cur.maxStorageBonus.food ?? 0)) {
+    out.push({
+      label: '食/石/金上限',
+      before: `${cur.maxStorageBonus.food ?? 0}`,
+      after: `${nxt.maxStorageBonus.food ?? 0}`,
+      delta: `+${(nxt.maxStorageBonus.food ?? 0) - (cur.maxStorageBonus.food ?? 0)}`,
+    });
+  }
+  if (nxt.localStorageCap > cur.localStorageCap) {
+    out.push({
+      label: '施設貯蔵',
+      before: `${cur.localStorageCap}`,
+      after: `${nxt.localStorageCap}`,
+      delta: `+${nxt.localStorageCap - cur.localStorageCap}`,
+    });
+  }
+  if (nxt.maxSoldierBonus > cur.maxSoldierBonus) {
+    out.push({
+      label: '最大兵力枠',
+      before: `+${cur.maxSoldierBonus}人`,
+      after: `+${nxt.maxSoldierBonus}人`,
+      delta: `+${nxt.maxSoldierBonus - cur.maxSoldierBonus}人`,
+    });
+  }
+  if (nxt.gatherMult > cur.gatherMult) {
+    const pct = Math.round((nxt.gatherMult / Math.max(0.01, cur.gatherMult) - 1) * 100);
+    out.push({
+      label: '採取・生産効率',
+      before: `${Math.round(cur.gatherMult * 100)}%`,
+      after: `${Math.round(nxt.gatherMult * 100)}%`,
+      delta: `+${pct}%`,
+    });
+  }
+  if (nxt.trainSpeedMult > cur.trainSpeedMult) {
+    out.push({
+      label: '訓練速度',
+      before: `${Math.round(cur.trainSpeedMult * 100)}%`,
+      after: `${Math.round(nxt.trainSpeedMult * 100)}%`,
+      delta: `+${Math.round((nxt.trainSpeedMult - cur.trainSpeedMult) * 100)}%`,
+    });
+  }
+  if (nxt.researchSpeedMult > cur.researchSpeedMult) {
+    out.push({
+      label: '研究速度',
+      before: `${Math.round(cur.researchSpeedMult * 100)}%`,
+      after: `${Math.round(nxt.researchSpeedMult * 100)}%`,
+      delta: `+${Math.round((nxt.researchSpeedMult - cur.researchSpeedMult) * 100)}%`,
+    });
+  }
+  if (type === 'watchtower' && nxt.watchtowerRange > cur.watchtowerRange) {
+    out.push({
+      label: '警戒・射程半径',
+      before: `${cur.watchtowerRange}マス`,
+      after: `${nxt.watchtowerRange}マス`,
+      delta: `+${(nxt.watchtowerRange - cur.watchtowerRange).toFixed(1)}`,
+    });
+  }
+  if (type === 'ballista' && nxt.ballistaDamage > cur.ballistaDamage) {
+    out.push({
+      label: '弩砲威力',
+      before: `${cur.ballistaDamage}`,
+      after: `${nxt.ballistaDamage}`,
+      delta: `+${nxt.ballistaDamage - cur.ballistaDamage}`,
+    });
+  }
+  if (type === 'capital') {
+    const nextEraDef = getEraDef(toEra);
+    out.push({
+      label: '国家時代',
+      before: getEraDef(fromEra).name,
+      after: nextEraDef.name,
+      delta: nextEraDef.numeral,
+    });
+  }
+  return out;
+}
+
+/** 個別建物の次時代アップデート費用・時間 */
+export function getBuildingUpgradeSpec(
+  type: BuildingType,
+  toEra: EraIndex
+): { cost: Partial<ResourceAmount>; hours: number } {
+  const eraDef = getEraDef(toEra);
+  if (type === 'capital') {
+    return { cost: eraDef.upgradeCost, hours: eraDef.upgradeHours };
+  }
+  if (type === 'lumber') {
+    return {
+      cost: { wood: eraDef.lumberCostWood },
+      hours: eraDef.lumberBuildHours,
+    };
+  }
+  const base = GAME_CONFIG.buildings[type].cost;
+  const mult = [1, 1.8, 3.4, 6.2, 11, 18][toEra] ?? 1;
+  const cost: Partial<ResourceAmount> = {};
+  if (base.wood) cost.wood = Math.round(base.wood * mult);
+  if (base.stone) cost.stone = Math.round(base.stone * mult);
+  if (base.food) cost.food = Math.round(base.food * mult);
+  if (Object.keys(cost).length === 0) cost.wood = Math.round(120 * mult);
+  const hours = Math.max(1, Math.round((eraDef.lumberBuildHours || 1) * 0.65));
+  return { cost, hours };
+}
+
 /** ver.0.31：道・橋・城壁・門を除く建物は移転可能 */
 export function isBuildingRelocatable(type: BuildingType): boolean {
   return (
@@ -1527,7 +2326,16 @@ export function isBuildingRelocatable(type: BuildingType): boolean {
   );
 }
 
-export function getBuildingLimit(type: BuildingType): number | null {
-  return GAME_CONFIG.buildingLimits[type] ?? null;
+/** ver.0.32：古代（era>=4）以降は建設上限が増加 */
+export function getBuildingLimit(type: BuildingType, era?: number): number | null {
+  const base = GAME_CONFIG.buildingLimits[type] ?? null;
+  if (base === null) return null;
+  if (type === 'capital') return 1;
+  if ((era ?? 0) >= 4) {
+    return Math.ceil(base * 1.5);
+  }
+  return base;
 }
 
+// 互換保持：旧コードが spear を参照した際は sword 配列を返す
+GAME_CONFIG.weaponResearch.tiers.spear = GAME_CONFIG.weaponResearch.tiers.sword;

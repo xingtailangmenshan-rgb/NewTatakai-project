@@ -99,7 +99,7 @@ export const CheatModal: React.FC<CheatModalProps> = ({
   const [resAmount, setResAmount] = useState<number>(500);
   const [spawnNation, setSpawnNation] = useState<number>(0);
   const [spawnWeapon, setSpawnWeapon] = useState<WeaponType>('sword');
-  const [unitPreviewLevel, setUnitPreviewLevel] = useState<1 | 2 | 3>(1);
+  const [unitPreviewLevel, setUnitPreviewLevel] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
   const [jsonText, setJsonText] = useState('');
   const [jsonMsg, setJsonMsg] = useState<string | null>(null);
 
@@ -278,13 +278,13 @@ export const CheatModal: React.FC<CheatModalProps> = ({
                 <Shield className="h-4 w-4 text-amber-400" />
                 <span className="text-xs font-bold text-amber-200">兵科別 性能一覧</span>
               </div>
-              <div className="flex items-center gap-1" role="group" aria-label="表示レベル切替">
-                {([1, 2, 3] as const).map((lv) => (
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="表示レベル切替">
+                {([1, 2, 3, 4, 5, 6] as const).map((lv) => (
                   <button
                     key={lv}
                     type="button"
                     onClick={() => setUnitPreviewLevel(lv)}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                    className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-bold transition ${
                       unitPreviewLevel === lv
                         ? 'bg-amber-500 text-stone-950'
                         : 'border border-stone-600 bg-stone-800 text-stone-200 hover:bg-stone-700'
@@ -353,6 +353,7 @@ export const CheatModal: React.FC<CheatModalProps> = ({
                       </div>
                     </dl>
                     <div className="mt-2 border-t border-stone-800 pt-1.5 text-[10px] text-stone-400 tabular-nums">
+                      {tier.traitLabel ? <span className="mr-2 font-bold text-amber-300">特性：{tier.traitLabel}</span> : null}
                       研究費用：{costText} ／ 研究時間：{tier.hours}時間
                     </div>
                   </div>

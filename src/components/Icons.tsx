@@ -280,3 +280,140 @@ export const BuildingGlyph: React.FC<{ type: BuildingType; className?: string }>
       );
   }
 };
+
+/** 時代王冠アイコン */
+export const EraCrownIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="時代">
+    <path
+      d="M3.5 17.5L2.5 7.5l5.2 4.2L12 5.2l4.3 6.5 5.2-4.2-1 10H3.5z"
+      fill="#eab308"
+      stroke="#5c3d08"
+      strokeWidth="1.5"
+      strokeLinejoin="round"
+    />
+    <rect x="3.5" y="17.5" width="17" height="2.8" rx="0.8" fill="#ca8a04" stroke="#5c3d08" strokeWidth="1.3" />
+    <circle cx="12" cy="4.2" r="1.3" fill="#fef08a" stroke="#5c3d08" strokeWidth="0.9" />
+    <circle cx="7.6" cy="14.5" r="1" fill="#ef4444" />
+    <circle cx="12" cy="14.2" r="1.1" fill="#38bdf8" />
+    <circle cx="16.4" cy="14.5" r="1" fill="#ef4444" />
+  </svg>
+);
+
+/** 課題巻物アイコン */
+export const MissionScrollIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="課題">
+    <path
+      d="M6 4.5h11a2.5 2.5 0 012.5 2.5v10a2.5 2.5 0 01-2.5 2.5H6a2 2 0 01-2-2V6.5a2 2 0 012-2z"
+      fill="#efe3c4"
+      stroke="#5c4524"
+      strokeWidth="1.5"
+    />
+    <path d="M8 9h7M8 12.5h7M8 16h4.5" stroke="#6b512e" strokeWidth="1.6" strokeLinecap="round" />
+    <circle cx="17" cy="16.5" r="2.8" fill="#b83324" stroke="#4d140e" strokeWidth="1.2" />
+    <path d="M16.2 16.5l0.7 0.7 1.3-1.4" stroke="#fde68a" strokeWidth="1.2" strokeLinecap="round" />
+  </svg>
+);
+
+/** 黄金時代の太陽アイコン */
+export const GoldenAgeSunIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="黄金時代">
+    <circle cx="12" cy="12" r="5" fill="#fde047" stroke="#854d0e" strokeWidth="1.5" />
+    <path
+      d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"
+      stroke="#facc15"
+      strokeWidth="2"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+/** 次行動羅針盤アイコン */
+export const NextActionCompassIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="次の一手">
+    <circle cx="12" cy="12" r="8.5" fill="#2c2419" stroke="#d4af6a" strokeWidth="1.6" />
+    <circle cx="12" cy="12" r="6" stroke="#7d6741" strokeWidth="1" />
+    <polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" fill="#f5cb5c" stroke="#5c3d08" strokeWidth="1" />
+    <polygon points="15.8,8.2 13.4,13.4 10.6,10.6" fill="#ef4444" />
+    <circle cx="12" cy="12" r="1.2" fill="#fff7cc" />
+  </svg>
+);
+
+/** 道路接続効率アイコン */
+export const RoadLinkIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="道路接続">
+    <path d="M5 20L8.5 4h7L19 20H5z" fill="#8b7355" stroke="#3c2e1e" strokeWidth="1.4" />
+    <path d="M12 6.5v3M12 12v3M12 17.5v1.5" stroke="#f5e6c8" strokeWidth="1.8" strokeLinecap="round" />
+    <path d="M7.5 11.5h9" stroke="#5c4730" strokeWidth="1" />
+  </svg>
+);
+
+/** 即時短縮アイコン */
+export const BoostLightningIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="即時完了">
+    <polygon
+      points="13.5,2.5 5.5,13.5 11.5,13.5 10.5,21.5 18.5,10.5 12.5,10.5"
+      fill="#fde047"
+      stroke="#78350f"
+      strokeWidth="1.5"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/** 熟練・時代ランク星アイコン */
+export const StarRankIcon: React.FC<IconProps & { filled?: boolean }> = ({
+  className = 'w-4 h-4',
+  filled = true,
+}) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="ランク星">
+    <polygon
+      points="12,2.8 14.9,8.7 21.4,9.6 16.7,14.2 17.8,20.7 12,17.6 6.2,20.7 7.3,14.2 2.6,9.6 9.1,8.7"
+      fill={filled ? '#facc15' : '#3a342a'}
+      stroke={filled ? '#854d0e' : '#6b6254'}
+      strokeWidth="1.5"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/** 建物強化・発展アイコン */
+export const BuildingUpgradeIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="施設強化">
+    <rect x="4" y="13" width="16" height="8" fill="#efe4cc" stroke="#4d3b22" strokeWidth="1.4" />
+    <path d="M2.5 13.5L12 6l9.5 7.5H2.5z" fill="#5b6e82" stroke="#1f2937" strokeWidth="1.4" />
+    <path d="M12 10.5V3M9.5 5.5L12 3l2.5 2.5" stroke="#facc15" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** 交戦・戦技アイコン */
+export const SwordSlashIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" aria-label="戦闘">
+    <path d="M4.5 19.5l4-4M6.5 14.5l3 3" stroke="#92602f" strokeWidth="2" strokeLinecap="round" />
+    <path d="M8.5 15.5L19 5l.5-2.5L17 3 6.5 13.5z" fill="#dce3ec" stroke="#2d3748" strokeWidth="1.3" />
+    <path d="M19.5 19.5l-4-4M17.5 14.5l-3 3" stroke="#92602f" strokeWidth="2" strokeLinecap="round" />
+    <path d="M15.5 15.5L5 5 4.5 2.5 7 3l10.5 10.5z" fill="#cbd5e1" stroke="#2d3748" strokeWidth="1.3" />
+  </svg>
+);
+
+/** 方向矢印（操作用・視認性重視の鍛造矢印） */
+export const DirectionArrowIcon: React.FC<{
+  dir: 'up' | 'down' | 'left' | 'right';
+  className?: string;
+}> = ({ dir, className = 'w-4 h-4' }) => {
+  const rot =
+    dir === 'up' ? '0' : dir === 'right' ? '90' : dir === 'down' ? '180' : '270';
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" aria-label={dir}>
+      <g transform={`rotate(${rot} 12 12)`}>
+        <path
+          d="M12 4l6.5 7h-4v9h-5v-9h-4L12 4z"
+          fill="#f5cb5c"
+          stroke="#4a3510"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+      </g>
+    </svg>
+  );
+};
+

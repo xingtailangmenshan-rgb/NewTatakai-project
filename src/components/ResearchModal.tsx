@@ -2,13 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Check, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   GAME_CONFIG,
+  getBuildingDisplayName,
+  getEraDef,
   normalizeWeaponType,
+  type EraIndex,
   type ResourceAmount,
   type ResourceKey,
   type WeaponType,
 } from '../game/config';
 import type { WeaponResearchState } from '../game/types';
 import { gameAudio } from '../game/audio';
+import { BoostLightningIcon } from './Icons';
 import { SoldierPreview3D } from './SoldierPreview3D';
 
 const RESOURCE_LABEL: Record<ResourceKey, string> = {
@@ -27,6 +31,13 @@ function formatHours(hours: number): string {
   return `${Math.round(hours)}時間`;
 }
 
+function formatMmSs(hours: number): string {
+  const totalMin = Math.max(0, Math.ceil(hours * 60));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return `${h}:${String(m).padStart(2, '0')}`;
+}
+
 interface ResearchCardItem {
   key: string;
   weapon: 'sword' | 'bow';
@@ -37,7 +48,8 @@ interface ResearchCardItem {
   flavorDesc: string;
   cost: Partial<ResourceAmount>;
   hours: number;
-  status: 'done' | 'researching' | 'available';
+  status: 'done' | 'researching' | 'available' | 'eraLocked';
+  requiredEraName?: string;
   progressPct: number;
   remainingHours: number;
   canAfford: boolean;
@@ -45,26 +57,31 @@ interface ResearchCardItem {
 
 interface ResearchModalProps {
   open: boolean;
+  nationEra?: EraIndex;
   weaponResearch: WeaponResearchState;
   resources: ResourceAmount;
+  boostCooldownRemainingHours?: number;
   onStartResearch: (weapon: WeaponType) => void;
+  onBoostResearch?: (useFree?: boolean) => void;
   onClose: () => void;
 }
 
 /**
- * ver.0.31：鍛冶屋「研究」画面
- * - 次に研究できる兵科のみ表示（各兵科1枠：近接兵科・遠距離兵科）
- * - Lv.1 研究完了後は同じ枠が Lv.2（→ Lv.3）の兵士へ切り替わる
- * - 選択した兵科の3Dモデルがゆっくり回転する
- * - 説明欄は世界観説明のみ（性能数値は非掲載）
+ * ver.0.33：工房／鍛冶屋「研究」画面（6時代・時代上限ロック・即時完了加速対応）
  */
 export const ResearchModal: React.FC<ResearchModalProps> = ({
   open,
+  nationEra = 0,
   weaponResearch,
   resources,
+  boostCooldownRemainingHours = 0,
   onStartResearch,
+  onBoostResearch,
   onClose,
 }) => {
+  const facilityName = getBuildingDisplayName('blacksmith', nationEra);
+  const maxEraLevel = getEraDef(nationEra).maxResearchLevel;
+  const freeBoostReady = boostCooldownRemainingHours <= 0;
   const cards = useMemo<ResearchCardItem[]>(() => {
     const classes: Array<'sword' | 'bow'> = ['sword', 'bow'];
     const out: ResearchCardItem[] = [];
@@ -83,6 +100,8 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
       if (!tier) continue;
 
       const isMaxDone = !active && curLv >= maxLv;
+      const isEraLocked = !active && !isMaxDone && targetLv > maxEraLevel;
+      const reqEraIdx = Math.min(5, Math.max(0, targetLv - 1)) as EraIndex;
       const canAfford = (Object.entries(tier.cost) as Array<[ResourceKey, number]>).every(
         ([k, v]) => (resources[k] ?? 0) >= (v ?? 0)
       );
@@ -90,7 +109,9 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
         ? 'researching'
         : isMaxDone
           ? 'done'
-          : 'available';
+          : isEraLocked
+            ? 'eraLocked'
+            : 'available';
       const progressPct = active
         ? Math.max(
             0,
@@ -109,13 +130,14 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
         cost: tier.cost,
         hours: tier.hours,
         status,
+        requiredEraName: isEraLocked ? getEraDef(reqEraIdx).name : undefined,
         progressPct,
         remainingHours: active?.remainingHours ?? 0,
         canAfford,
       });
     }
     return out;
-  }, [weaponResearch, resources]);
+  }, [weaponResearch, resources, maxEraLevel]);
 
   const [selectedIdx, setSelectedIdx] = useState(0);
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -140,25 +162,33 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         gameAudio.play('ui_cancel', 'ResearchModal.onKeyDown(Escape)');
         onClose();
       } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
+        e.stopPropagation();
         setSelectedIdx((prev) => Math.min(cards.length - 1, prev + 1));
       } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
+        e.stopPropagation();
         setSelectedIdx((prev) => Math.max(0, prev - 1));
+      } else if ((e.key === 'b' || e.key === 'B') && hasAnyQueue && onBoostResearch) {
+        e.preventDefault();
+        e.stopPropagation();
+        onBoostResearch(freeBoostReady);
       } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
+        e.stopPropagation();
         const card = cards[selectedIdx];
         if (card && card.status === 'available' && card.canAfford && !hasAnyQueue) {
           onStartResearch(card.weapon);
         }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, cards, selectedIdx, hasAnyQueue, onStartResearch, onClose]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, cards, selectedIdx, hasAnyQueue, freeBoostReady, onBoostResearch, onStartResearch, onClose]);
 
   if (!open) return null;
 
@@ -168,6 +198,10 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="兵科研究画面"
+      data-ui-block="true"
+      onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           gameAudio.play('ui_cancel', 'ResearchModal.backdrop');
@@ -175,23 +209,23 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
         }
       }}
     >
-      <div className="ui-panel relative flex max-h-[92vh] w-full max-w-[740px] flex-col border-2 border-[#d4af6a]/80 bg-[#1a1712]/98 text-[#f3efe6] shadow-2xl">
-        {/* ヘッダー */}
-        <div className="flex items-center justify-between border-b border-[#3f3728] px-4 py-3 sm:px-6">
+      <div className="ui-panel relative flex max-h-[92vh] w-full max-w-[760px] flex-col border-2 border-[#d4af6a] bg-gradient-to-b from-[#231914]/98 via-[#1a1511]/98 to-[#14100d]/98 text-[#f3efe6] shadow-[0_0_48px_rgba(212,175,106,0.22)]">
+        {/* ヘッダー（朱漆・金箔調） */}
+        <div className="flex items-center justify-between border-b-2 border-[#8c3227]/70 bg-gradient-to-r from-[#3a1612]/90 via-[#2a1912]/90 to-[#3a1612]/90 px-4 py-3 sm:px-6">
           <div>
-            <h2 className="text-base font-bold tracking-wider text-[#f5cb5c] sm:text-lg">
-              鍛冶屋 — 兵科研究
+            <h2 className="text-base font-bold tracking-wider text-[#fde047] sm:text-lg">
+              {facilityName} — 兵科研究（{getEraDef(nationEra).numeral} {getEraDef(nationEra).name}）
             </h2>
-            <p className="text-[10px] text-[#a89f8e] sm:text-xs">
+            <p className="text-[10px] text-[#e6d5a7]/80 sm:text-xs">
               選択した兵科は3Dがゆっくり回転 ／ 左右キー・タップで切替 ／ Enterで研究開始
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setSelectedIdx((prev) => Math.max(0, prev - 1))}
               disabled={selectedIdx <= 0}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4132] bg-[#25211a] text-[#e6d5a7] hover:border-[#d4af6a] disabled:opacity-35"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[#4a4132] bg-[#25211a] text-[#e6d5a7] hover:border-[#d4af6a] disabled:opacity-35"
               aria-label="前の兵科"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -200,7 +234,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               type="button"
               onClick={() => setSelectedIdx((prev) => Math.min(cards.length - 1, prev + 1))}
               disabled={selectedIdx >= cards.length - 1}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#4a4132] bg-[#25211a] text-[#e6d5a7] hover:border-[#d4af6a] disabled:opacity-35"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[#4a4132] bg-[#25211a] text-[#e6d5a7] hover:border-[#d4af6a] disabled:opacity-35"
               aria-label="次の兵科"
             >
               <ChevronRight className="h-4 w-4" />
@@ -211,7 +245,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                 gameAudio.play('ui_cancel', 'ResearchModal.close');
                 onClose();
               }}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center border border-[#5a4e3d] bg-[#2a251d] text-[#d6cbb7] hover:border-[#f5cb5c] hover:text-white"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[#5a4e3d] bg-[#2a251d] text-[#d6cbb7] hover:border-[#f5cb5c] hover:text-white"
               aria-label="閉じる"
             >
               <X className="h-4 w-4" />
@@ -286,7 +320,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                       {card.status === 'researching' ? (
                         <div>
                           <div className="mb-1 flex items-center justify-between text-[11px] font-bold text-[#facc15] tabular-nums">
-                            <span>研究進行中</span>
+                            <span>研究進行中 · 残{formatMmSs(card.remainingHours)}</span>
                             <span>{Math.round(card.progressPct)}%</span>
                           </div>
                           <div className="h-2.5 w-full overflow-hidden bg-[#12100c]">
@@ -295,10 +329,45 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                               style={{ width: `${card.progressPct}%` }}
                             />
                           </div>
+                          {onBoostResearch && (() => {
+                            const goldCost = Math.max(15, Math.ceil(Math.max(0.2, card.remainingHours) * 12));
+                            const canGold = resources.gold >= goldCost;
+                            return (
+                              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={!freeBoostReady}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onBoostResearch(true);
+                                  }}
+                                  className="flex min-h-[44px] cursor-pointer items-center justify-center gap-1 border border-[#4c9655] bg-[#1a331e] px-2 text-[10px] font-bold text-[#c7f5cc] hover:bg-[#244729] disabled:cursor-not-allowed disabled:opacity-45"
+                                >
+                                  <BoostLightningIcon className="h-3.5 w-3.5 shrink-0" />
+                                  <span>{freeBoostReady ? '無料加速 (B)' : `回復待`}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canGold}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onBoostResearch(false);
+                                  }}
+                                  className="flex min-h-[44px] cursor-pointer items-center justify-center border border-[#ca8a04] bg-[#362912] px-2 text-[10px] font-bold text-[#fde68a] hover:bg-[#4a3717] disabled:cursor-not-allowed disabled:opacity-45"
+                                >
+                                  金{goldCost}即完了
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </div>
                       ) : card.status === 'done' ? (
-                        <div className="flex h-10 items-center justify-center border border-[#3d6b47] bg-[#1e3123] text-xs font-bold text-[#88df84]">
+                        <div className="flex min-h-[44px] items-center justify-center border border-[#3d6b47] bg-[#1e3123] text-xs font-bold text-[#88df84]">
                           全段階の研究を完了
+                        </div>
+                      ) : card.status === 'eraLocked' ? (
+                        <div className="flex min-h-[44px] items-center justify-center border border-[#8c3227]/70 bg-[#2a1512] text-xs font-bold text-[#fca5a5]">
+                          宮廷の{card.requiredEraName}到達で解放
                         </div>
                       ) : (
                         <>
@@ -313,7 +382,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                               onStartResearch(card.weapon);
                             }}
                             disabled={!card.canAfford || hasAnyQueue}
-                            className="mc-btn mc-btn-primary h-10 w-full cursor-pointer text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
+                            className="mc-btn mc-btn-primary min-h-[44px] w-full cursor-pointer text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             {hasAnyQueue
                               ? '他の研究が進行中'

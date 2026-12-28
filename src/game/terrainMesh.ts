@@ -334,7 +334,8 @@ const _dummy = new THREE.Object3D();
 export function createTerrainVisuals(
   map: MapData,
   maxAnisotropy: number,
-  initialSeason = '春'
+  initialSeason = '春',
+  getNationEra?: (nationId: number) => number
 ): TerrainVisuals {
   const root = new THREE.Group();
   const size = map.size;
@@ -1186,15 +1187,70 @@ export function createTerrainVisuals(
         const wz = z - half + 0.5;
         const isBridge = t.road === 'bridge';
 
+        const tileEra =
+          t.nationId >= 0 && getNationEra ? Math.max(0, Math.min(5, Math.floor(getNationEra(t.nationId)))) : 0;
+        const even = ((x + z) & 1) === 0;
+
         // 路面高さ（橋は水面より少し高め）
         const deckY = isBridge
           ? Math.max(GAME_CONFIG.map.seaLevel + 0.14, t.height + 0.12)
           : t.height + 0.025;
-        const baseHex = isBridge
-          ? ((x + z) & 1) === 0 ? 0x7d532b : 0x6d4723
-          : ((x + z) & 1) === 0 ? 0x857b6c : 0x756c5f;
-        const edgeHex = isBridge ? 0x452b14 : 0x4a443b;
-        const railHex = 0x36200f;
+        let baseHex: number;
+        let edgeHex: number;
+        let railHex: number;
+        if (isBridge) {
+          if (tileEra === 0) {
+            baseHex = even ? 0x6f4a27 : 0x613f20;
+            edgeHex = 0x3e2612;
+            railHex = 0x2c1b0c;
+          } else if (tileEra === 1) {
+            baseHex = even ? 0x7d532b : 0x6d4723;
+            edgeHex = 0x565047;
+            railHex = 0x3c352d;
+          } else if (tileEra === 2) {
+            baseHex = even ? 0x8c6034 : 0x7c532a;
+            edgeHex = 0x7d6536;
+            railHex = 0x5a4620;
+          } else if (tileEra === 3) {
+            baseHex = even ? 0x664930 : 0x583f2a;
+            edgeHex = 0x353c45;
+            railHex = 0x232830;
+          } else if (tileEra === 4) {
+            baseHex = even ? 0x8b2f24 : 0x78261c;
+            edgeHex = 0xab2216;
+            railHex = 0xd9a838;
+          } else {
+            baseHex = even ? 0x333842 : 0x292d36;
+            edgeHex = 0xc99c38;
+            railHex = 0xeab838;
+          }
+        } else {
+          if (tileEra === 0) {
+            baseHex = even ? 0x785c3d : 0x6b5034;
+            edgeHex = 0x4b3621;
+            railHex = 0x36200f;
+          } else if (tileEra === 1) {
+            baseHex = even ? 0x857b6c : 0x756c5f;
+            edgeHex = 0x4a443b;
+            railHex = 0x36200f;
+          } else if (tileEra === 2) {
+            baseHex = even ? 0x9b8d72 : 0x8c7f65;
+            edgeHex = 0x6f5b35;
+            railHex = 0x4a3b1f;
+          } else if (tileEra === 3) {
+            baseHex = even ? 0x6b727c : 0x5f6670;
+            edgeHex = 0x333942;
+            railHex = 0x22262d;
+          } else if (tileEra === 4) {
+            baseHex = even ? 0xb5ae9f : 0xa59e8f;
+            edgeHex = 0x9a2a1e;
+            railHex = 0x6e1d15;
+          } else {
+            baseHex = even ? 0x4d535e : 0x414752;
+            edgeHex = 0xc99c38;
+            railHex = 0x9a7523;
+          }
+        }
 
         // 橋脚（水域・河川底まで伸びる支柱）& 陸地との段差を階段状に連結
         if (isBridge) {

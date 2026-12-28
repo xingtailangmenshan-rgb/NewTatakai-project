@@ -4,6 +4,7 @@ import type {
   BuildingType,
   CitizenStatus,
   EnemyActionKind,
+  EraIndex,
   FormationType,
   HumanJob,
   MarchStyle,
@@ -114,6 +115,11 @@ export interface BuildingInstance {
   supplyExempt?: boolean; // 旧セーブ互換
   lastWoodYardSpeedupDay?: number; // ver.0.28：直近で木材置き場による工期短縮が適用された日
   woodYardSpeedupActive?: boolean; // ver.0.28：木材置き場が工期短縮に効いているか
+  // ver.0.32：建物ごとの時代レベルと個別アップデート状態
+  era?: EraIndex;
+  upgradingToEra?: EraIndex;
+  upgradeRemainingHours?: number;
+  upgradeTotalHours?: number;
 }
 
 export interface NationState {
@@ -190,6 +196,11 @@ export interface NationState {
   // ver.0.29：鍛冶屋の武器研究状態＆1日3食消費キー
   weaponResearch?: WeaponResearchState;
   lastMealSlotKey?: string;
+  // ver.0.32：国の時代（0=原始..5=中世）
+  era?: EraIndex;
+  // ver.0.33：文明方針・黄金時代・AI時代目標貯蓄
+  eraPolicies?: Record<number, string>;
+  aiSavingForEra?: EraIndex | null;
 }
 
 export interface WeaponResearchQueueItem {
@@ -368,10 +379,14 @@ export interface FloatingLabel {
     | 'immigrantGauge'
     | 'researchGauge'
     | 'researchComplete'
-    | 'barracksTrainGauge';
+    | 'barracksTrainGauge'
+    | 'buildingUpgradeGauge'
+    | 'worldPopup';
   color?: string;
+  eraNumeral?: string;
   fullResources?: ResourceKey[];
   supplyItems?: Array<{ resource: ResourceKey; supplied: number; required: number }>;
+  worldPopupKind?: 'wood' | 'stone' | 'food' | 'gold' | 'xp' | 'block' | 'cleave' | 'loot' | 'star';
 }
 
 export interface CitizenSnapshot {
@@ -407,6 +422,10 @@ export interface CitizenSnapshot {
   stopReason?: string | null;
   blockedBy?: string | null;
   isStopped?: boolean;
+  xp?: number;
+  veteranRank?: 0 | 1 | 2 | 3;
+  kills?: number;
+  traitSummary?: string;
   jobDetails: Array<{ label: string; value: string }>;
 }
 
@@ -415,12 +434,20 @@ export interface BuildingStatusLine {
   tone: 'positive' | 'negative' | 'neutral';
 }
 
+export interface BuildingUpgradeDeltaSnapshot {
+  label: string;
+  before: string;
+  after: string;
+  delta: string;
+}
+
 export interface SelectedBuildingSnapshot {
   id: string;
   type: BuildingType;
   name: string;
   nationId: number;
   nationName: string;
+  nationColor?: string;
   isPlayer: boolean;
   completed: boolean;
   hp: number;
@@ -438,6 +465,7 @@ export interface SelectedBuildingSnapshot {
   canInviteImmigrant: boolean;
   isRallying: boolean;
   totalBuildHours: number;
+  progressHours?: number;
   storedResources?: Partial<ResourceAmount>;
   storedResourceCaps?: Partial<ResourceAmount>;
   isFull?: boolean;
@@ -447,6 +475,29 @@ export interface SelectedBuildingSnapshot {
   isSupplyComplete?: boolean;
   woodYardSpeedupActive?: boolean;
   woodYardSpeedupCount?: number;
+  // ver.0.32〜0.33：時代アップデート情報＋比較デルタ＋道路接続＋即時短縮
+  era?: EraIndex;
+  eraName?: string;
+  eraNumeral?: string;
+  isAutoEraVisual?: boolean;
+  nationEra?: EraIndex;
+  maxResearchLevel?: number;
+  canUpgrade?: boolean;
+  canUpgradeEra?: boolean;
+  upgradeBlockedReason?: string;
+  upgradeTargetEraName?: string;
+  nextEraName?: string;
+  upgradeCost?: Partial<ResourceAmount>;
+  upgradeHours?: number;
+  upgradingToEra?: EraIndex;
+  upgradeRemainingHours?: number;
+  upgradeTotalHours?: number;
+  upgradeDeltas?: BuildingUpgradeDeltaSnapshot[];
+  roadConnected?: boolean;
+  efficiencyNote?: string;
+  boostGoldCost?: number;
+  freeBoostReady?: boolean;
+  boostCooldownRemainingHours?: number;
   statusLines: BuildingStatusLine[];
 }
 
@@ -545,6 +596,33 @@ export interface GameSnapshot {
   weaponResearch: WeaponResearchState;
   pendingResearchReveal?: Array<{ weapon: WeaponType; level: number }>;
   researchRevealModal?: { weapon: WeaponType; level: number } | null;
+  era?: EraIndex;
+  eraName?: string;
+  eraNumeral?: string;
+  eraPolicies?: Record<number, string>;
+  pendingPolicyChoiceEra?: EraIndex | null;
+  goldenAgeProgress?: number;
+  goldenAgeRemainingHours?: number;
+  goldenAgeCount?: number;
+  boostCooldownRemainingHours?: number;
+  missions?: Array<{
+    id: string;
+    order: number;
+    title: string;
+    desc: string;
+    progress: number;
+    target: number;
+    completed: boolean;
+    claimed: boolean;
+    reward: Partial<ResourceAmount>;
+  }>;
+  nextActionHint?: string;
+  achievementBanner?: {
+    id: number;
+    title: string;
+    subtitle: string;
+    accent: string;
+  } | null;
   relocatingBuildingId?: string | null;
   relocatingBuildingName?: string | null;
   immigrantQueue: ImmigrantQueueItem[];
@@ -603,6 +681,12 @@ export interface GameSnapshot {
     personalityEmphasis?: 'quantity' | 'quality';
     personalitySummary?: string;
     weaponLevels?: Record<WeaponType, number>;
+    era?: EraIndex;
+    eraName?: string;
+    civScore?: number;
+    militaryPower?: number;
+    economyScore?: number;
+    eraPolicyCount?: number;
   }>;
   nations: NationState[];
   wars: WarState[];
@@ -781,7 +865,7 @@ export interface AiCallHistoryEntry {
 export interface WarChronicleEntry {
   id: number;
   inGameDateText: string;
-  kind: '開戦' | '決戦' | '略奪' | '講和' | '滅亡' | '偵察';
+  kind: '開戦' | '決戦' | '略奪' | '講和' | '滅亡' | '偵察' | '時代';
   message: string;
   accentColor?: string;
 }

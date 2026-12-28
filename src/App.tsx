@@ -140,6 +140,18 @@ export default function App() {
           onAdjustJob={(job, delta) => engineRef.current?.adjustJobCount(job, delta)}
           onTrainSoldier={(weapon, bId) => engineRef.current?.queueSoldierTraining(weapon, bId)}
           onStartWeaponResearch={(weapon) => engineRef.current?.startWeaponResearch(weapon)}
+          onUpgradeBuilding={(bId) => engineRef.current?.startBuildingUpgrade(bId)}
+          onBoostTask={(kind, targetId, useFree) =>
+            engineRef.current?.boostActiveTask(kind, targetId, useFree) ?? false
+          }
+          onChooseEraPolicy={(era, policyId) =>
+            engineRef.current?.chooseEraPolicy(era, policyId) ?? false
+          }
+          onClaimMissionReward={(missionId) =>
+            engineRef.current?.claimMissionReward(missionId) ?? false
+          }
+          onFocusNextAction={() => engineRef.current?.focusNextActionable()}
+          onDismissAchievementBanner={() => engineRef.current?.dismissAchievementBanner()}
           onRallyBarracks={(bId) => engineRef.current?.rallySoldiersAtBarracks(bId)}
           onInviteImmigrant={() => engineRef.current?.inviteImmigrant()}
           onSetAttackFormation={(f) => engineRef.current?.setAttackFormation(f)}

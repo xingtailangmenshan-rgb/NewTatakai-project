@@ -54,7 +54,8 @@ export interface HumanRig {
   getJob: () => HumanJob;
   getWeaponType: () => WeaponType;
   getWeaponLevel: () => number;
-  setJob: (job: HumanJob, factionHex?: number, weaponType?: WeaponType, weaponLevel?: number) => void;
+  getEra: () => number;
+  setJob: (job: HumanJob, factionHex?: number, weaponType?: WeaponType, weaponLevel?: number, era?: number) => void;
   setCarrying: (carrying: boolean) => void;
   setHeadYaw: (radians: number) => void;
   getHeadYaw: () => number;
@@ -295,7 +296,8 @@ function buildOutfitTemplate(
   job: HumanJob,
   factionHex: number,
   weaponType: WeaponType,
-  weaponLevel = 1
+  weaponLevel = 1,
+  era = 0
 ): OutfitTemplate {
   const head = new SlotPartCollector();
   const torso = new SlotPartCollector();
@@ -310,48 +312,55 @@ function buildOutfitTemplate(
   const rightWeapon = new SlotPartCollector();
   const cargo = new SlotPartCollector();
 
-  if (job === 'farmer') {
-    const strawHat = 0xf2d062;
-    const hatShade = 0xb88d2c;
-    const indigo = 0x26544d;
-    const trouser = 0x3b352c;
-    const wood = 0x6b411f;
-    const iron = 0x87929e;
+  // 時代に応じた民間人カラー・道具金属グレード
+  const eCivToolMat: FinishKind = era >= 2 ? 'metal' : 'matte';
+  const eCivToolHead = era === 0 ? 0x857866 : era === 1 ? 0x9ca3af : era === 2 ? 0xc28e3c : era === 3 ? 0x94a3b8 : era === 4 ? 0xb45309 : 0xe2e8f0;
+  const eCivTrim = era === 0 ? 0x7c5432 : era === 1 ? 0xb88d2c : era === 2 ? 0xc28e3c : era === 3 ? 0x475569 : era === 4 ? 0xb91c1c : 0xd9b04a;
 
-    head.add(0.38, 0.03, 0.38, 0, 0.21, 0, strawHat);
-    head.add(0.26, 0.04, 0.26, 0, 0.24, 0, strawHat);
-    head.add(0.15, 0.04, 0.15, 0, 0.275, 0, hatShade);
-    head.add(0.21, 0.025, 0.21, 0, 0.222, 0, hatShade);
-    head.add(0.018, 0.09, 0.018, -0.088, 0.115, 0.055, hatShade);
-    head.add(0.018, 0.09, 0.018, 0.088, 0.115, 0.055, hatShade);
+  if (job === 'farmer') {
+    const strawHat = era === 0 ? 0x7c5432 : era >= 4 ? 0xeab308 : 0xf2d062;
+    const hatShade = era === 0 ? 0x4b2e19 : 0xb88d2c;
+    const indigo = era === 0 ? 0x785636 : era === 1 ? 0x5c5346 : era === 2 ? 0x2f6b5f : era === 3 ? 0x26544d : era === 4 ? 0x1e3a5f : 0x1d3549;
+    const trouser = era >= 3 ? 0x1f2937 : 0x3b352c;
+    const wood = 0x6b411f;
+
+    if (era >= 1) {
+      head.add(0.38, 0.03, 0.38, 0, 0.21, 0, strawHat);
+      head.add(0.26, 0.04, 0.26, 0, 0.24, 0, strawHat);
+      head.add(0.15, 0.04, 0.15, 0, 0.275, 0, hatShade);
+      head.add(0.21, 0.025, 0.21, 0, 0.222, 0, hatShade);
+      head.add(0.018, 0.09, 0.018, -0.088, 0.115, 0.055, hatShade);
+      head.add(0.018, 0.09, 0.018, 0.088, 0.115, 0.055, hatShade);
+    } else {
+      addHairAndKnot(head, BASE_HAIR, hatShade);
+    }
 
     torso.add(0.246, 0.24, 0.156, 0, 0.135, 0, indigo);
-    torso.add(0.256, 0.042, 0.168, 0, 0.055, 0, strawHat);
+    torso.add(0.256, 0.042, 0.168, 0, 0.055, 0, eCivTrim, era >= 4 ? 'lacquer' : 'matte');
     rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, indigo);
     lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, indigo);
     rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, trouser);
     lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, trouser);
     addWaraji(rShin, lShin, hatShade);
 
-    // 鍬
+    // 鍬（木→石→青銅→鉄→鋼）
     rightWeapon.add(0.036, 0.68, 0.036, 0, 0.14, 0, wood, 'matte', 0.32);
-    rightWeapon.add(0.14, 0.04, 0.19, 0, 0.46, 0.09, iron, 'metal', 0.32);
-    rightWeapon.add(0.14, 0.09, 0.032, 0, 0.42, 0.175, iron, 'metal', 0.32);
+    rightWeapon.add(0.14, 0.04, 0.19, 0, 0.46, 0.09, eCivToolHead, eCivToolMat, 0.32);
+    rightWeapon.add(0.14, 0.09, 0.032, 0, 0.42, 0.175, eCivToolHead, eCivToolMat, 0.32);
   } else if (job === 'lumberjack') {
-    const coat = 0x8a381d;
-    const vest = 0x283825;
-    const band = 0xf5efe0;
+    const coat = era === 0 ? 0x6b472a : era === 1 ? 0x6e4736 : era >= 4 ? 0x991b1b : 0x8a381d;
+    const vest = era >= 3 ? 0x1e293b : 0x283825;
+    const band = era >= 4 ? 0xeab308 : 0xf5efe0;
     const pant = 0x2a2722;
     const wood = 0x8c592a;
-    const iron = 0xa0abb8;
 
     addHairAndKnot(head, BASE_HAIR, band);
     head.add(0.205, 0.036, 0.205, 0, 0.17, 0, band);
     head.add(0.05, 0.08, 0.025, 0.03, 0.145, -0.108, band);
 
     torso.add(0.252, 0.245, 0.16, 0, 0.132, 0, coat);
-    torso.add(0.264, 0.16, 0.172, 0, 0.17, 0, vest);
-    torso.add(0.266, 0.044, 0.176, 0, 0.058, 0, band);
+    if (era >= 2) torso.add(0.264, 0.16, 0.172, 0, 0.17, 0, vest);
+    torso.add(0.266, 0.044, 0.176, 0, 0.058, 0, eCivTrim, era >= 4 ? 'lacquer' : 'matte');
     rUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, coat);
     lUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, coat);
     rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, pant);
@@ -360,24 +369,23 @@ function buildOutfitTemplate(
 
     // 斧
     rightWeapon.add(0.038, 0.62, 0.038, 0, 0.14, 0, wood, 'matte', 0.24);
-    rightWeapon.add(0.055, 0.16, 0.16, 0, 0.4, 0.06, iron, 'metal', 0.24);
-    rightWeapon.add(0.032, 0.2, 0.075, 0, 0.4, 0.145, iron, 'metal', 0.24);
+    rightWeapon.add(0.055, 0.16, 0.16, 0, 0.4, 0.06, eCivToolHead, eCivToolMat, 0.24);
+    rightWeapon.add(0.032, 0.2, 0.075, 0, 0.4, 0.145, eCivToolHead, eCivToolMat, 0.24);
   } else if (job === 'miner') {
-    const towel = 0xebe6da;
-    const shirt = 0x4b5563;
-    const leather = 0x8a5229;
+    const towel = era >= 4 ? 0xd97706 : 0xebe6da;
+    const shirt = era === 0 ? 0x695542 : era >= 3 ? 0x334155 : 0x4b5563;
+    const leather = era >= 4 ? 0x7c2d12 : 0x8a5229;
     const strap = 0x523118;
     const wood = 0x9a7346;
-    const iron = 0x9aa4b0;
 
     head.add(0.205, 0.072, 0.205, 0, 0.195, -0.004, towel);
     head.add(0.208, 0.042, 0.06, 0, 0.15, -0.088, towel);
     head.add(0.042, 0.085, 0.04, 0, 0.115, -0.105, towel);
-    head.add(0.21, 0.022, 0.21, 0, 0.168, 0, strap);
+    head.add(0.21, 0.022, 0.21, 0, 0.168, 0, eCivTrim);
 
     torso.add(0.246, 0.25, 0.155, 0, 0.135, 0, shirt);
     torso.add(0.2, 0.22, 0.032, 0, 0.085, 0.086, leather);
-    torso.add(0.258, 0.038, 0.172, 0, 0.062, 0, strap);
+    torso.add(0.258, 0.038, 0.172, 0, 0.062, 0, eCivTrim);
     torso.add(0.04, 0.14, 0.022, -0.065, 0.21, 0.082, strap);
     torso.add(0.04, 0.14, 0.022, 0.065, 0.21, 0.082, strap);
 
@@ -389,42 +397,43 @@ function buildOutfitTemplate(
 
     // つるはし
     rightWeapon.add(0.036, 0.6, 0.036, 0, 0.14, 0, wood, 'matte', 0.26);
-    rightWeapon.add(0.055, 0.065, 0.34, 0, 0.42, 0, iron, 'metal', 0.26);
-    rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, 0.19, iron, 'metal', 0.26);
-    rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, -0.19, iron, 'metal', 0.26);
+    rightWeapon.add(0.055, 0.065, 0.34, 0, 0.42, 0, eCivToolHead, eCivToolMat, 0.26);
+    rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, 0.19, eCivToolHead, eCivToolMat, 0.26);
+    rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, -0.19, eCivToolHead, eCivToolMat, 0.26);
   } else if (job === 'fisherman') {
-    // 漁師：素体2色(肌・髪)＋衣装6色＝計8色
-    const sedgeHat = 0xe8cc76;
+    const sedgeHat = era === 0 ? 0x7c5432 : 0xe8cc76;
     const hatShade = 0xb5913b;
-    const seaCoat = 0x1d4f6e;
+    const seaCoat = era === 0 ? 0x5c4938 : era >= 4 ? 0x1e3a8a : 0x1d4f6e;
     const pant = 0x2a3441;
     const poleWood = 0x8f6233;
-    const hookMetal = 0x9aa6b5;
 
-    head.add(0.36, 0.03, 0.36, 0, 0.21, 0, sedgeHat);
-    head.add(0.24, 0.04, 0.24, 0, 0.24, 0, sedgeHat);
-    head.add(0.14, 0.035, 0.14, 0, 0.27, 0, hatShade);
-    head.add(0.018, 0.09, 0.018, -0.086, 0.115, 0.055, hatShade);
-    head.add(0.018, 0.09, 0.018, 0.086, 0.115, 0.055, hatShade);
+    if (era >= 1) {
+      head.add(0.36, 0.03, 0.36, 0, 0.21, 0, sedgeHat);
+      head.add(0.24, 0.04, 0.24, 0, 0.24, 0, sedgeHat);
+      head.add(0.14, 0.035, 0.14, 0, 0.27, 0, hatShade);
+      head.add(0.018, 0.09, 0.018, -0.086, 0.115, 0.055, hatShade);
+      head.add(0.018, 0.09, 0.018, 0.086, 0.115, 0.055, hatShade);
+    } else {
+      addHairAndKnot(head, BASE_HAIR, hatShade);
+    }
 
     torso.add(0.248, 0.245, 0.158, 0, 0.135, 0, seaCoat);
-    torso.add(0.258, 0.042, 0.17, 0, 0.058, 0, sedgeHat);
+    torso.add(0.258, 0.042, 0.17, 0, 0.058, 0, eCivTrim);
     rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
     lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
     rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
     lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
     addWaraji(rShin, lShin, hatShade);
 
-    // 釣り竿・銛
     rightWeapon.add(0.028, 0.78, 0.028, 0, 0.18, 0, poleWood, 'matte', 0.25);
-    rightWeapon.add(0.016, 0.14, 0.016, 0, 0.62, 0.04, hookMetal, 'metal', 0.25);
+    rightWeapon.add(0.016, 0.14, 0.016, 0, 0.62, 0.04, eCivToolHead, eCivToolMat, 0.25);
   } else if (job === 'carrier') {
-    const hanten = 0x1d4675;
-    const sash = 0xe89c28;
-    const headBand = 0xf5efe0;
+    const hanten = era === 0 ? 0x69543c : era === 1 ? 0x475569 : era >= 4 ? 0x7c2d12 : 0x1d4675;
+    const sash = era >= 4 ? 0xeab308 : 0xe89c28;
+    const headBand = era >= 5 ? 0xd9b04a : 0xf5efe0;
     const pant = 0x2e3138;
-    const pole = 0x7d5024;
-    const basket = 0xd6ae4e;
+    const pole = era >= 4 ? 0x991b1b : 0x7d5024;
+    const basket = era >= 4 ? 0xb45309 : 0xd6ae4e;
 
     addHairAndKnot(head, BASE_HAIR, headBand);
     head.add(0.205, 0.036, 0.205, 0, 0.172, 0, headBand);
@@ -438,10 +447,8 @@ function buildOutfitTemplate(
     lThigh.add(0.105, 0.145, 0.105, 0, -0.072, 0, pant);
     addWaraji(rShin, lShin, basket);
 
-    // 天秤棒（offset 0.11, 0, 0）
-    torso.add(0.042, 0.042, 0.96, 0, 0.275, 0, pole, 'matte', 0, 0.11, 0, 0);
+    torso.add(0.042, 0.042, 0.96, 0, 0.275, 0, pole, era >= 4 ? 'lacquer' : 'matte', 0, 0.11, 0, 0);
 
-    // 荷籠グループ（積載時に表示切替）
     cargo.add(0.018, 0.22, 0.018, 0, 0.15, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
     cargo.add(0.018, 0.22, 0.018, 0, 0.15, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
     cargo.add(0.22, 0.16, 0.22, 0, 0.02, 0.4, basket, 'matte', 0, 0.11, 0, 0);
@@ -449,21 +456,20 @@ function buildOutfitTemplate(
     cargo.add(0.18, 0.06, 0.18, 0, 0.11, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
     cargo.add(0.18, 0.06, 0.18, 0, 0.11, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
   } else if (job === 'merchant') {
-    // 商人：世界の和中華調に合わせた10色構成
-    const indigoApron = 0x2b3e5c; // 1. 紺藍の前掛け
-    const ochreKimono = 0xc7923e; // 2. 琥珀黄土の小袖
-    const darkSash = 0x4a2f1d; // 3. 焦茶の帯・縁
-    const creamWrap = 0xebe3cf; // 4. 生成り白の頭巾・襟
-    const abacusWood = 0x8c5a32; // 5. 檜茶の算盤枠
-    const coinGold = 0xd9b04a; // 6. 金貨色の巾着・金具
-    const hairDark = 0x231d19; // 7. 黒髪
-    const strawSandal = 0xb89658; // 8. 藁色の草鞋
-    const russetVest = 0x7d3a2c; // 9. 弁柄の羽織ベスト
-    const sageHakama = 0x5d7a5e; // 10. 柳緑の袴
+    const indigoApron = era >= 5 ? 0x1e293b : 0x2b3e5c;
+    const ochreKimono = era === 0 ? 0x8a6d4b : era >= 4 ? 0xd99b26 : 0xc7923e;
+    const darkSash = 0x4a2f1d;
+    const creamWrap = 0xebe3cf;
+    const abacusWood = 0x8c5a32;
+    const coinGold = 0xd9b04a;
+    const hairDark = 0x231d19;
+    const strawSandal = 0xb89658;
+    const russetVest = era >= 4 ? 0x991b1b : 0x7d3a2c;
+    const sageHakama = era >= 4 ? 0x274c43 : 0x5d7a5e;
 
     addHairAndKnot(head, hairDark, creamWrap);
     head.add(0.21, 0.048, 0.21, 0, 0.18, 0, creamWrap);
-    head.add(0.214, 0.018, 0.214, 0, 0.158, 0, indigoApron);
+    head.add(0.214, 0.018, 0.214, 0, 0.158, 0, era >= 4 ? coinGold : indigoApron);
     head.add(0.052, 0.065, 0.025, 0.032, 0.145, -0.108, creamWrap);
 
     torso.add(0.248, 0.245, 0.156, 0, 0.135, 0, ochreKimono);
@@ -507,249 +513,276 @@ function buildOutfitTemplate(
     lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, hakama);
     addWaraji(rShin, lShin, straw);
   } else if (job === 'soldier') {
-    const lv = Math.max(1, Math.min(3, Math.floor(weaponLevel || 1)));
+    const lv = Math.max(1, Math.min(6, Math.floor(weaponLevel || 1)));
     const isBowClass = weaponType === 'bow';
-    const lacquer = lv === 2 ? 0x1e293b : 0x22252b;
     const steel = 0x9ea7b2;
     const brass = 0xd9b04a;
-    const indigo = 0x283b54;
-    const redOdoshi = lv === 2 ? 0xc2412d : 0xaa3228;
+    const hideBrown = 0x7c5432;
+    const hideDark = 0x4b2e19;
+    const bronze = 0x2f7d6d;
+    const bronzeMetal = 0xb5833e;
+    const ironDark = 0x2b3340;
+    const ancientCrimson = 0x9e2a2b;
+    const lacquer = lv >= 6 ? 0x1a1c22 : lv >= 5 ? 0x241d1f : lv >= 4 ? 0x252d38 : 0x22252b;
+    const indigo = lv >= 6 ? 0x1f2937 : lv >= 5 ? 0x3b1f2b : 0x283b54;
+    const redOdoshi = lv >= 6 ? 0xd4a438 : lv >= 5 ? 0xb91c1c : lv === 3 ? 0x2a7b6f : 0xaa3228;
     const oakWhite = 0x7c5432;
 
-    if (lv >= 3) {
-      const leather = 0x4b2e19;
-      const woodStock = 0x784824;
-      const gunMetal = 0x3b4252;
-      const bayonetSteel = 0xdbeafe;
-
-      if (isBowClass) {
-        // === Lv.3 遠距離兵科（明治初期・狙撃銃兵）：オリーブ緑の長外套・広つば斥候帽・弾帯・長身スコープ狙撃銃 ===
-        const olive = 0x3f5a3a;
-        const oliveDark = 0x263823;
-        const tan = 0x8f7a56;
-        const cloak = 0x2d4229;
-
-        // 広つば斥候帽（近接の縦長ケピ帽と明確に違う横広シルエット）
-        head.add(0.21, 0.048, 0.21, 0, 0.195, -0.005, olive, 'matte');
-        head.add(0.165, 0.055, 0.165, 0, 0.238, -0.005, oliveDark, 'matte');
-        head.add(0.36, 0.018, 0.34, 0, 0.172, 0.01, oliveDark, 'matte'); // 広つば
-        head.add(0.218, 0.018, 0.218, 0, 0.184, 0, factionHex, 'lacquer'); // 国色帯
-        head.add(0.05, 0.04, 0.02, 0.095, 0.228, 0.02, brass, 'metal'); // 横飾り章
-
-        // 斥候コート＋短マント＋斜め弾帯
-        torso.add(0.238, 0.265, 0.15, 0, 0.132, 0, olive, 'matte');
-        torso.add(0.285, 0.085, 0.2, 0, 0.22, -0.015, cloak, 'matte'); // 肩マント
-        torso.add(0.252, 0.036, 0.165, 0, 0.055, 0, leather, 'lacquer'); // 腰帯
-        torso.add(0.048, 0.034, 0.022, 0, 0.055, 0.088, brass, 'metal');
-        // 斜め掛け弾薬ポーチ（バンダリア）
-        torso.add(0.042, 0.23, 0.028, 0.03, 0.148, 0.082, tan, 'matte');
-        torso.add(0.036, 0.048, 0.034, -0.06, 0.08, 0.082, leather, 'lacquer');
-        torso.add(0.036, 0.048, 0.034, 0.0, 0.13, 0.082, leather, 'lacquer');
-        torso.add(0.036, 0.048, 0.034, 0.06, 0.18, 0.082, leather, 'lacquer');
-        // 背中の観測筒・丸めた外套
-        torso.add(0.25, 0.075, 0.075, 0, 0.245, -0.105, tan, 'matte');
-        torso.add(0.06, 0.22, 0.06, -0.055, 0.12, -0.102, leather, 'lacquer');
-
-        for (const [up, lo] of [
-          [rUpper, rLower],
-          [lUpper, lLower],
-        ]) {
-          up.add(0.092, 0.12, 0.092, 0, -0.056, 0, olive, 'matte');
-          lo.add(0.082, 0.095, 0.082, 0, -0.045, 0, tan, 'matte');
-          lo.add(0.088, 0.024, 0.088, 0, -0.075, 0, factionHex, 'lacquer');
-        }
-        for (const [th, sh] of [
-          [rThigh, rShin],
-          [lThigh, lShin],
-        ]) {
-          th.add(0.104, 0.155, 0.104, 0, -0.075, 0, oliveDark, 'matte');
-          sh.add(0.092, 0.095, 0.092, 0, -0.068, 0, tan, 'matte'); // 巻脚絆
-          sh.add(0.094, 0.04, 0.142, 0, -0.162, 0.02, leather, 'lacquer');
-        }
-
-        // 長身狙撃銃＋真鍮大型スコープ
-        rightWeapon.add(0.048, 0.3, 0.072, 0, 0.05, -0.01, woodStock, 'matte', 1.48);
-        rightWeapon.add(0.036, 0.36, 0.048, 0, 0.3, 0.015, woodStock, 'matte', 1.48);
-        rightWeapon.add(0.028, 0.68, 0.03, 0, 0.68, 0.028, gunMetal, 'metal', 1.48);
-        rightWeapon.add(0.038, 0.03, 0.044, 0, 0.54, 0.026, brass, 'metal', 1.48);
-        rightWeapon.add(0.036, 0.24, 0.038, 0, 0.36, 0.082, brass, 'metal', 1.48); // 大型スコープ
-        rightWeapon.add(0.044, 0.025, 0.046, 0, 0.47, 0.082, gunMetal, 'metal', 1.48);
-      } else {
-        // === Lv.3 近接兵科（明治初期・歩兵銃手）：濃紺軍服・ケピ帽・赤サッシュ・背嚢・銃剣付き歩兵銃 ===
-        const navy = 0x1b2640;
-        const navyDark = 0x101727;
-        const sashCrimson = 0xb91c1c;
-
-        head.add(0.205, 0.055, 0.205, 0, 0.19, -0.005, navy, 'matte');
-        head.add(0.192, 0.052, 0.192, 0, 0.236, -0.008, navyDark, 'matte');
-        head.add(0.214, 0.02, 0.214, 0, 0.175, 0, brass, 'metal');
-        head.add(0.175, 0.018, 0.092, 0, 0.168, 0.118, navyDark, 'lacquer');
-        head.add(0.06, 0.04, 0.02, 0, 0.215, 0.105, factionHex, 'lacquer');
-
-        torso.add(0.256, 0.265, 0.164, 0, 0.132, 0, navy, 'matte');
-        torso.add(0.264, 0.04, 0.178, 0, 0.058, 0, leather, 'lacquer');
-        torso.add(0.054, 0.038, 0.022, 0, 0.058, 0.092, brass, 'metal');
-        torso.add(0.03, 0.03, 0.018, 0, 0.208, 0.088, brass, 'metal');
-        torso.add(0.03, 0.03, 0.018, 0, 0.15, 0.088, brass, 'metal');
-        torso.add(0.03, 0.03, 0.018, 0, 0.102, 0.088, brass, 'metal');
-        torso.add(0.052, 0.22, 0.024, -0.058, 0.155, 0.088, sashCrimson, 'lacquer'); // 赤サッシュ
-        // 角型背嚢
-        torso.add(0.22, 0.22, 0.095, 0, 0.155, -0.122, leather, 'matte');
-        torso.add(0.19, 0.032, 0.1, 0, 0.256, -0.122, brass, 'metal');
-
-        for (const [up, lo] of [
-          [rUpper, rLower],
-          [lUpper, lLower],
-        ]) {
-          up.add(0.102, 0.124, 0.102, 0, -0.056, 0, navy, 'matte');
-          up.add(0.118, 0.034, 0.118, 0, 0.002, 0, brass, 'metal');
-          lo.add(0.09, 0.096, 0.09, 0, -0.045, 0, navy, 'matte');
-          lo.add(0.094, 0.024, 0.094, 0, -0.075, 0, factionHex, 'lacquer');
-        }
-        for (const [th, sh] of [
-          [rThigh, rShin],
-          [lThigh, lShin],
-        ]) {
-          th.add(0.112, 0.155, 0.112, 0, -0.075, 0, navyDark, 'matte');
-          sh.add(0.096, 0.095, 0.096, 0, -0.068, 0, navy, 'matte');
-          sh.add(0.096, 0.042, 0.145, 0, -0.162, 0.02, leather, 'lacquer');
-        }
-
-        // 歩兵銃（大型の銃剣付き）
-        rightWeapon.add(0.05, 0.26, 0.07, 0, 0.05, -0.01, woodStock, 'matte', 1.42);
-        rightWeapon.add(0.038, 0.26, 0.048, 0, 0.26, 0.015, woodStock, 'matte', 1.42);
-        rightWeapon.add(0.032, 0.42, 0.034, 0, 0.48, 0.028, gunMetal, 'metal', 1.42);
-        rightWeapon.add(0.044, 0.03, 0.046, 0, 0.38, 0.022, brass, 'metal', 1.42);
-        rightWeapon.add(0.024, 0.28, 0.032, 0, 0.78, 0.048, bayonetSteel, 'metal', 1.42); // 長銃剣
-      }
-    } else if (isBowClass) {
-      // === Lv.1 平安（和弓射手）/ Lv.2 江戸（重藤弓隊）：軽装・烏帽子/頭巾・矢筒・弓（重装近接と明確に差別化） ===
-      const archerCloth = lv === 2 ? 0x1e4e4a : 0x365b4c;
-      const archerTrim = lv === 2 ? 0xd9b04a : 0xe5d3a3;
-      const hoodColor = lv === 2 ? 0x2f2620 : 0x1f2937;
-      const quiverWood = lv === 2 ? 0x5c1f1a : 0x6e4a2b;
-      const featherWhite = 0xf8fafc;
-
-      head.add(0.195, 0.07, 0.195, 0, 0.165, -0.012, BASE_HAIR, 'matte');
+    if (lv <= 2) {
+      // === Lv.1 原始（獣皮とこん棒／投げ槍） / Lv.2 石器（石槍と木の盾／短弓） ===
+      const tunicCol = lv === 1 ? hideBrown : 0x6b5c47;
+      const strapCol = lv === 1 ? hideDark : 0x3f3f46;
+      const flintCol = 0x94a3b8;
+      // 鉢巻＋髪
+      head.add(0.195, 0.075, 0.195, 0, 0.165, -0.015, BASE_HAIR, 'matte');
+      head.add(0.212, 0.032, 0.212, 0, 0.172, 0, lv === 1 ? factionHex : strapCol, 'matte');
       if (lv === 2) {
-        // 江戸・重藤弓隊：頭巾風編み笠＋金房の羽飾り
-        head.add(0.24, 0.075, 0.24, 0, 0.205, -0.005, hoodColor, 'matte');
-        head.add(0.29, 0.024, 0.29, 0, 0.188, 0.01, archerTrim, 'metal');
-        head.add(0.042, 0.14, 0.03, 0.105, 0.255, -0.01, 0x38bdf8, 'lacquer');
-      } else {
-        // 平安・和弓射手：縦烏帽子＋鉢巻
-        head.add(0.165, 0.135, 0.175, 0, 0.245, -0.015, hoodColor, 'matte');
-        head.add(0.205, 0.026, 0.205, 0, 0.178, 0, factionHex, 'lacquer');
+        head.add(0.05, 0.09, 0.025, 0.085, 0.235, 0, 0xe5e7eb, 'matte');
       }
-
-      // 軽装直垂（大袖なし・スリムシルエット）
-      torso.add(0.228, 0.255, 0.142, 0, 0.13, 0, archerCloth, 'matte');
-      torso.add(0.236, 0.036, 0.152, 0, 0.058, 0, factionHex, 'lacquer');
-      torso.add(0.034, 0.21, 0.02, 0.052, 0.145, 0.078, archerTrim, 'matte'); // 胸当て紐
-      // 背中に矢筒（えびら）＋白羽の矢束（近接の背指物と明確に違う！）
-      torso.add(0.11, 0.28, 0.085, 0.04, 0.18, -0.105, quiverWood, 'lacquer');
-      torso.add(0.022, 0.16, 0.022, 0.01, 0.36, -0.1, featherWhite, 'matte');
-      torso.add(0.022, 0.18, 0.022, 0.045, 0.38, -0.105, featherWhite, 'matte');
-      torso.add(0.022, 0.15, 0.022, 0.08, 0.35, -0.1, featherWhite, 'matte');
-      if (lv === 2) {
-        torso.add(0.118, 0.024, 0.092, 0.04, 0.29, -0.105, brass, 'metal');
-      }
-
+      // 獣皮/麻の貫頭衣
+      torso.add(0.238, 0.258, 0.152, 0, 0.13, 0, tunicCol, 'matte');
+      torso.add(0.246, 0.042, 0.162, 0, 0.06, 0, strapCol, 'matte');
+      torso.add(0.048, 0.24, 0.03, -0.04, 0.145, 0.082, strapCol, 'matte');
       for (const [up, lo] of [
         [rUpper, rLower],
         [lUpper, lLower],
       ]) {
-        up.add(0.082, 0.118, 0.082, 0, -0.055, 0, archerCloth, 'matte');
-        lo.add(0.076, 0.095, 0.076, 0, -0.045, 0, lv === 2 ? quiverWood : oakWhite, 'matte');
-        lo.add(0.082, 0.02, 0.082, 0, -0.03, 0, archerTrim, lv === 2 ? 'metal' : 'matte');
+        up.add(0.088, 0.115, 0.088, 0, -0.055, 0, lv === 1 ? tunicCol : strapCol, 'matte');
+        lo.add(0.08, 0.085, 0.08, 0, -0.045, 0, hideDark, 'matte');
       }
       for (const [th, sh] of [
         [rThigh, rShin],
         [lThigh, lShin],
       ]) {
-        th.add(0.098, 0.152, 0.098, 0, -0.075, 0, lv === 2 ? hoodColor : 0x4b4437, 'matte');
-        sh.add(0.088, 0.092, 0.044, 0, -0.068, 0.032, archerTrim, 'matte');
+        th.add(0.1, 0.145, 0.1, 0, -0.072, 0, strapCol, 'matte');
+        sh.add(0.09, 0.04, 0.132, 0, -0.16, 0.02, hideDark, 'matte');
+      }
+      if (isBowClass) {
+        if (lv === 1) {
+          // 投げ槍
+          rightWeapon.add(0.028, 0.92, 0.028, 0, 0.34, 0, oakWhite, 'matte', 0.2);
+          rightWeapon.add(0.048, 0.14, 0.032, 0, 0.82, 0, flintCol, 'matte', 0.2);
+        } else {
+          // 短弓
+          rightWeapon.add(0.034, 0.5, 0.04, 0, 0.24, 0.045, oakWhite, 'matte', 0.05);
+          rightWeapon.add(0.03, 0.18, 0.034, 0, 0.54, 0.0, oakWhite, 'matte', 0.05);
+          rightWeapon.add(0.03, 0.18, 0.034, 0, -0.06, 0.0, oakWhite, 'matte', 0.05);
+          rightWeapon.add(0.012, 0.74, 0.012, 0, 0.24, -0.048, 0xe2e8f0, 'matte', 0.05);
+        }
+      } else if (lv === 1) {
+        // こん棒
+        rightWeapon.add(0.042, 0.42, 0.042, 0, 0.18, 0.02, hideDark, 'matte', 0.15);
+        rightWeapon.add(0.095, 0.22, 0.095, 0, 0.46, 0.02, oakWhite, 'matte', 0.15);
+      } else {
+        // 石槍＋木の盾
+        rightWeapon.add(0.032, 1.05, 0.032, 0, 0.4, 0, oakWhite, 'matte', 0.1);
+        rightWeapon.add(0.062, 0.2, 0.032, 0, 0.96, 0, flintCol, 'matte', 0.1);
+        lLower.add(0.04, 0.34, 0.24, -0.065, 0.02, 0.05, oakWhite, 'matte');
+        lLower.add(0.05, 0.06, 0.25, -0.065, 0.1, 0.05, factionHex, 'lacquer');
+      }
+    } else if (lv === 3 || lv === 4) {
+      // === Lv.3 青銅器（銅剣と大きな木盾／銅矢弓） / Lv.4 鉄器（鉄剣と短甲／長弓） ===
+      const armorMain = lv === 3 ? bronze : ironDark;
+      const armorTrim = lv === 3 ? bronzeMetal : steel;
+      head.add(0.195, 0.075, 0.195, 0, 0.165, -0.015, BASE_HAIR, 'matte');
+      head.add(0.24, 0.085, 0.24, 0, 0.215, 0, armorMain, 'metal');
+      head.add(0.258, 0.028, 0.258, 0, 0.182, 0, armorTrim, 'metal');
+      if (lv === 4) {
+        head.add(0.065, 0.12, 0.022, 0, 0.275, 0.12, factionHex, 'lacquer');
+      }
+      torso.add(0.258, 0.26, 0.17, 0, 0.13, 0, armorMain, lv === 4 ? 'metal' : 'matte');
+      torso.add(0.266, 0.04, 0.178, 0, 0.06, 0, factionHex, 'lacquer');
+      torso.add(0.268, 0.028, 0.18, 0, 0.185, 0, armorTrim, 'metal');
+      for (const [up, lo] of [
+        [rUpper, rLower],
+        [lUpper, lLower],
+      ]) {
+        up.add(0.096, 0.12, 0.096, 0, -0.055, 0, armorMain, 'matte');
+        lo.add(0.088, 0.095, 0.088, 0, -0.045, 0, armorTrim, 'metal');
+      }
+      for (const [th, sh] of [
+        [rThigh, rShin],
+        [lThigh, lShin],
+      ]) {
+        th.add(0.106, 0.15, 0.106, 0, -0.075, 0, ironDark, 'matte');
+        sh.add(0.092, 0.09, 0.092, 0, -0.068, 0, armorTrim, 'metal');
+        sh.add(0.092, 0.036, 0.138, 0, -0.162, 0.02, hideDark, 'matte');
+      }
+      if (isBowClass) {
+        const bowLen = lv === 4 ? 0.8 : 0.62;
+        const bowCol = lv === 4 ? 0x5c3a21 : bronzeMetal;
+        rightWeapon.add(0.036, bowLen, 0.044, 0, 0.24, 0.05, bowCol, 'lacquer', 0.05);
+        rightWeapon.add(0.032, 0.22, 0.038, 0, 0.24 + bowLen * 0.55, 0.0, bowCol, 'lacquer', 0.05);
+        rightWeapon.add(0.032, 0.22, 0.038, 0, 0.24 - bowLen * 0.55, 0.0, bowCol, 'lacquer', 0.05);
+        rightWeapon.add(0.012, bowLen + 0.26, 0.012, 0, 0.24, -0.055, steel, 'metal', 0.05);
+        torso.add(0.1, 0.26, 0.08, 0.04, 0.17, -0.1, hideDark, 'matte');
+      } else {
+        // 銅剣 / 鉄剣
+        rightWeapon.add(0.038, 0.14, 0.038, 0, 0.04, 0, hideDark, 'matte', 0.08);
+        rightWeapon.add(0.11, 0.028, 0.05, 0, 0.12, 0, armorTrim, 'metal', 0.08);
+        rightWeapon.add(0.048, lv === 4 ? 0.68 : 0.56, 0.02, 0, lv === 4 ? 0.46 : 0.4, 0, lv === 4 ? 0xe2e8f0 : bronzeMetal, 'metal', 0.08);
+        // 大きな木盾 / 鉄縁盾
+        lLower.add(0.046, lv === 3 ? 0.48 : 0.38, lv === 3 ? 0.3 : 0.26, -0.075, 0.02, 0.05, lv === 3 ? oakWhite : ironDark, lv === 3 ? 'matte' : 'metal');
+        lLower.add(0.056, 0.08, 0.12, -0.075, 0.04, 0.05, factionHex, 'lacquer');
+      }
+    } else if (lv === 5 && !isBowClass) {
+      // === Lv.5 古代 近接：紅漆の挂甲（けいこう）＋兜＋直刀＋円盾 ===
+      head.add(0.195, 0.075, 0.195, 0, 0.165, -0.015, BASE_HAIR, 'matte');
+      head.add(0.25, 0.095, 0.25, 0, 0.215, 0, ancientCrimson, 'lacquer');
+      head.add(0.265, 0.028, 0.265, 0, 0.185, 0, brass, 'metal');
+      head.add(0.18, 0.07, 0.02, 0, 0.28, 0.125, brass, 'metal'); // 冠飾り
+      torso.add(0.262, 0.262, 0.175, 0, 0.13, 0, ancientCrimson, 'lacquer');
+      torso.add(0.27, 0.04, 0.182, 0, 0.06, 0, factionHex, 'lacquer');
+      torso.add(0.272, 0.03, 0.184, 0, 0.19, 0, brass, 'metal');
+      for (const [up, lo] of [
+        [rUpper, rLower],
+        [lUpper, lLower],
+      ]) {
+        up.add(0.105, 0.122, 0.105, 0, -0.055, 0, ancientCrimson, 'lacquer');
+        up.add(0.12, 0.038, 0.12, 0, -0.006, 0, brass, 'metal');
+        lo.add(0.09, 0.095, 0.09, 0, -0.045, 0, brass, 'metal');
+      }
+      for (const [th, sh] of [
+        [rThigh, rShin],
+        [lThigh, lShin],
+      ]) {
+        th.add(0.11, 0.155, 0.11, 0, -0.075, 0, ironDark, 'matte');
+        sh.add(0.096, 0.095, 0.096, 0, -0.068, 0, lacquer, 'lacquer');
+        sh.add(0.094, 0.038, 0.14, 0, -0.162, 0.02, hideDark, 'lacquer');
+      }
+      // 古代・紅漆直刀＋金縁小盾
+      rightWeapon.add(0.04, 0.16, 0.04, 0, 0.03, 0, brass, 'metal', 0.18);
+      rightWeapon.add(0.12, 0.032, 0.08, 0, 0.12, 0, brass, 'metal', 0.18);
+      rightWeapon.add(0.04, 0.72, 0.024, 0, 0.49, 0, 0xf1f5f9, 'metal', 0.18);
+      lLower.add(0.048, 0.42, 0.34, -0.078, 0.02, 0.05, ancientCrimson, 'lacquer');
+      lLower.add(0.056, 0.12, 0.14, -0.078, 0.02, 0.05, brass, 'metal');
+    } else if (lv === 5 && isBowClass) {
+      // === Lv.5 古代 弩（クロスボウ）：漆塗り冠＋弩砲 ===
+      head.add(0.195, 0.075, 0.195, 0, 0.165, -0.015, BASE_HAIR, 'matte');
+      head.add(0.24, 0.09, 0.24, 0, 0.21, 0, ancientCrimson, 'lacquer');
+      head.add(0.255, 0.024, 0.255, 0, 0.185, 0, brass, 'metal');
+      torso.add(0.245, 0.262, 0.155, 0, 0.13, 0, ancientCrimson, 'lacquer');
+      torso.add(0.254, 0.036, 0.166, 0, 0.06, 0, brass, 'metal');
+      torso.add(0.1, 0.26, 0.08, 0.04, 0.17, -0.1, lacquer, 'lacquer');
+      for (const [up, lo] of [
+        [rUpper, rLower],
+        [lUpper, lLower],
+      ]) {
+        up.add(0.092, 0.118, 0.092, 0, -0.055, 0, lacquer, 'matte');
+        lo.add(0.084, 0.095, 0.084, 0, -0.045, 0, brass, 'metal');
+      }
+      for (const [th, sh] of [
+        [rThigh, rShin],
+        [lThigh, lShin],
+      ]) {
+        th.add(0.104, 0.152, 0.104, 0, -0.075, 0, ironDark, 'matte');
+        sh.add(0.092, 0.09, 0.092, 0, -0.068, 0, lacquer, 'lacquer');
+        sh.add(0.094, 0.038, 0.14, 0, -0.162, 0.02, hideDark, 'lacquer');
+      }
+      // 弩（クロスボウ）
+      rightWeapon.add(0.046, 0.56, 0.055, 0, 0.26, 0.04, hideBrown, 'lacquer', 1.35);
+      rightWeapon.add(0.42, 0.038, 0.042, 0, 0.46, 0.06, brass, 'metal', 1.35);
+      rightWeapon.add(0.024, 0.3, 0.026, 0, 0.5, 0.06, steel, 'metal', 1.35);
+    } else if (isBowClass) {
+      // === Lv.6 中世 弓兵（重藤長弓・黒金大鎧＋矢筒・頭巾兜） ===
+      const archerCloth = 0x1e4e4a;
+      const archerTrim = 0xd9b04a;
+      const hoodColor = 0x1b2029;
+      const quiverWood = 0x5c1f1a;
+      const featherWhite = 0xf8fafc;
+
+      head.add(0.195, 0.07, 0.195, 0, 0.165, -0.012, BASE_HAIR, 'matte');
+      head.add(0.24, 0.075, 0.24, 0, 0.205, -0.005, hoodColor, 'lacquer');
+      head.add(0.29, 0.024, 0.29, 0, 0.188, 0.01, archerTrim, 'metal');
+      head.add(0.042, 0.14, 0.03, 0.105, 0.255, -0.01, factionHex, 'lacquer');
+
+      torso.add(0.236, 0.255, 0.148, 0, 0.13, 0, archerCloth, 'matte');
+      torso.add(0.244, 0.12, 0.156, 0, 0.15, 0, hoodColor, 'lacquer');
+      torso.add(0.246, 0.036, 0.16, 0, 0.058, 0, factionHex, 'lacquer');
+      torso.add(0.034, 0.21, 0.02, 0.052, 0.145, 0.082, archerTrim, 'metal');
+      torso.add(0.11, 0.28, 0.085, 0.04, 0.18, -0.105, quiverWood, 'lacquer');
+      torso.add(0.022, 0.16, 0.022, 0.01, 0.36, -0.1, featherWhite, 'matte');
+      torso.add(0.022, 0.18, 0.022, 0.045, 0.38, -0.105, featherWhite, 'matte');
+      torso.add(0.022, 0.15, 0.022, 0.08, 0.35, -0.1, featherWhite, 'matte');
+      torso.add(0.118, 0.024, 0.092, 0.04, 0.29, -0.105, brass, 'metal');
+
+      for (const [up, lo] of [
+        [rUpper, rLower],
+        [lUpper, lLower],
+      ]) {
+        up.add(0.086, 0.118, 0.086, 0, -0.055, 0, archerCloth, 'matte');
+        lo.add(0.078, 0.095, 0.078, 0, -0.045, 0, quiverWood, 'lacquer');
+        lo.add(0.084, 0.022, 0.084, 0, -0.03, 0, archerTrim, 'metal');
+      }
+      for (const [th, sh] of [
+        [rThigh, rShin],
+        [lThigh, lShin],
+      ]) {
+        th.add(0.1, 0.152, 0.1, 0, -0.075, 0, hoodColor, 'matte');
+        sh.add(0.088, 0.092, 0.044, 0, -0.068, 0.032, archerTrim, 'metal');
         sh.add(0.09, 0.034, 0.134, 0, -0.162, 0.02, oakWhite, 'matte');
       }
 
-      // 弓：Lv.1 和弓 / Lv.2 重藤弓（朱漆・金籐巻）
-      const bowWood = lv === 2 ? 0x7f1d1d : 0xc29359;
-      rightWeapon.add(0.036, 0.62, 0.044, 0, 0.24, 0.05, bowWood, lv === 2 ? 'lacquer' : 'matte', 0.05);
-      rightWeapon.add(0.032, 0.24, 0.038, 0, 0.62, 0.0, bowWood, lv === 2 ? 'lacquer' : 'matte', 0.05);
-      rightWeapon.add(0.032, 0.24, 0.038, 0, -0.14, 0.0, bowWood, lv === 2 ? 'lacquer' : 'matte', 0.05);
-      if (lv === 2) {
-        rightWeapon.add(0.044, 0.042, 0.05, 0, 0.45, 0.05, brass, 'metal', 0.05);
-        rightWeapon.add(0.044, 0.042, 0.05, 0, 0.04, 0.05, brass, 'metal', 0.05);
-      }
-      rightWeapon.add(0.012, 0.94, 0.012, 0, 0.24, -0.058, steel, 'metal', 0.05);
+      // 重藤弓（朱漆・金籐巻）
+      const bowWood = 0x7f1d1d;
+      rightWeapon.add(0.036, 0.66, 0.044, 0, 0.24, 0.05, bowWood, 'lacquer', 0.05);
+      rightWeapon.add(0.032, 0.26, 0.038, 0, 0.64, 0.0, bowWood, 'lacquer', 0.05);
+      rightWeapon.add(0.032, 0.26, 0.038, 0, -0.16, 0.0, bowWood, 'lacquer', 0.05);
+      rightWeapon.add(0.044, 0.042, 0.05, 0, 0.46, 0.05, brass, 'metal', 0.05);
+      rightWeapon.add(0.044, 0.042, 0.05, 0, 0.02, 0.05, brass, 'metal', 0.05);
+      rightWeapon.add(0.012, 0.98, 0.012, 0, 0.24, -0.058, steel, 'metal', 0.05);
     } else {
-      // === Lv.1 平安（直刀武士）/ Lv.2 江戸（長槍足軽）：重装甲冑・陣笠・背指物 ===
+      // === Lv.6 中世 近接（大鎧＋鍬形兜＋太刀＋背指物） ===
       head.add(0.195, 0.075, 0.195, 0, 0.165, -0.015, BASE_HAIR, 'matte');
-      head.add(0.36, 0.034, 0.36, 0, 0.205, 0, lacquer, 'lacquer');
-      head.add(0.28, 0.038, 0.28, 0, 0.236, 0, lacquer, 'lacquer');
-      head.add(0.175, 0.034, 0.175, 0, 0.27, 0, lacquer, 'lacquer');
-      head.add(0.095, 0.026, 0.095, 0, 0.295, 0, lacquer, 'lacquer');
-      head.add(0.072, 0.058, 0.018, 0, 0.23, 0.138, lv === 2 ? brass : factionHex, lv === 2 ? 'metal' : 'lacquer');
-      if (lv === 2) {
-        head.add(0.372, 0.018, 0.372, 0, 0.198, 0, brass, 'metal');
-      }
-      head.add(0.02, 0.085, 0.02, -0.085, 0.11, 0.055, redOdoshi, 'matte');
-      head.add(0.02, 0.085, 0.02, 0.085, 0.11, 0.055, redOdoshi, 'matte');
+      head.add(0.26, 0.1, 0.26, 0, 0.215, 0, lacquer, 'lacquer');
+      head.add(0.32, 0.03, 0.3, 0, 0.175, -0.02, lacquer, 'lacquer'); // 吹き返し・しころ
+      // 黄金鍬形前立
+      head.add(0.035, 0.16, 0.022, -0.065, 0.29, 0.13, brass, 'metal');
+      head.add(0.035, 0.16, 0.022, 0.065, 0.29, 0.13, brass, 'metal');
+      head.add(0.09, 0.05, 0.024, 0, 0.24, 0.135, brass, 'metal');
 
-      torso.add(0.248, 0.262, 0.158, 0, 0.13, 0, indigo, 'matte');
-      torso.add(0.272, 0.19, 0.188, 0, 0.15, 0, lacquer, 'lacquer');
-      torso.add(0.278, 0.026, 0.194, 0, 0.21, 0, lv === 2 ? brass : redOdoshi, lv === 2 ? 'metal' : 'matte');
-      torso.add(0.278, 0.026, 0.194, 0, 0.16, 0, redOdoshi, 'matte');
-      torso.add(0.278, 0.026, 0.194, 0, 0.11, 0, redOdoshi, 'matte');
-      torso.add(0.064, 0.032, 0.018, 0, 0.23, 0.098, steel, 'metal');
-      torso.add(0.278, 0.042, 0.196, 0, 0.06, 0, factionHex, 'lacquer');
+      torso.add(0.252, 0.262, 0.162, 0, 0.13, 0, indigo, 'matte');
+      torso.add(0.278, 0.195, 0.192, 0, 0.15, 0, lacquer, 'lacquer');
+      torso.add(0.284, 0.028, 0.198, 0, 0.21, 0, brass, 'metal');
+      torso.add(0.284, 0.026, 0.198, 0, 0.16, 0, redOdoshi, 'metal');
+      torso.add(0.284, 0.026, 0.198, 0, 0.11, 0, brass, 'metal');
+      torso.add(0.284, 0.044, 0.2, 0, 0.06, 0, factionHex, 'lacquer');
 
-      torso.add(0.116, 0.092, 0.032, -0.066, 0.0, 0.092, lacquer, 'lacquer');
-      torso.add(0.116, 0.092, 0.032, 0.066, 0.0, 0.092, lacquer, 'lacquer');
-      torso.add(0.118, 0.024, 0.034, -0.066, -0.035, 0.092, redOdoshi, 'matte');
-      torso.add(0.118, 0.024, 0.034, 0.066, -0.035, 0.092, redOdoshi, 'matte');
-      torso.add(0.116, 0.092, 0.032, -0.066, 0.0, -0.092, lacquer, 'lacquer');
-      torso.add(0.116, 0.092, 0.032, 0.066, 0.0, -0.092, lacquer, 'lacquer');
+      torso.add(0.118, 0.095, 0.034, -0.068, 0.0, 0.094, lacquer, 'lacquer');
+      torso.add(0.118, 0.095, 0.034, 0.068, 0.0, 0.094, lacquer, 'lacquer');
+      torso.add(0.12, 0.026, 0.036, -0.068, -0.036, 0.094, brass, 'metal');
+      torso.add(0.12, 0.026, 0.036, 0.068, -0.036, 0.094, brass, 'metal');
 
       // 背指物（旗差し物）
-      torso.add(0.03, 0.64, 0.03, 0, 0.37, -0.128, oakWhite, 'matte');
-      torso.add(0.19, 0.028, 0.028, 0.095, 0.67, -0.128, oakWhite, 'matte');
-      torso.add(0.19, 0.3, 0.022, 0.095, 0.51, -0.128, factionHex, 'lacquer');
-      torso.add(0.195, 0.028, 0.026, 0.095, 0.36, -0.128, lv === 2 ? brass : redOdoshi, lv === 2 ? 'metal' : 'matte');
+      torso.add(0.03, 0.66, 0.03, 0, 0.38, -0.128, oakWhite, 'matte');
+      torso.add(0.2, 0.028, 0.028, 0.1, 0.69, -0.128, oakWhite, 'matte');
+      torso.add(0.2, 0.32, 0.022, 0.1, 0.52, -0.128, factionHex, 'lacquer');
+      torso.add(0.205, 0.028, 0.026, 0.1, 0.36, -0.128, brass, 'metal');
 
       for (const [up, lo] of [
         [rUpper, rLower],
         [lUpper, lLower],
       ]) {
         up.add(0.098, 0.122, 0.098, 0, -0.055, 0, indigo, 'matte');
-        up.add(0.122, 0.044, 0.122, 0, -0.005, 0, lacquer, 'lacquer'); // 大袖肩当て
-        up.add(0.124, 0.02, 0.124, 0, -0.026, 0, redOdoshi, 'matte');
-        lo.add(0.088, 0.096, 0.088, 0, -0.045, 0, lacquer, 'lacquer');
-        lo.add(0.094, 0.022, 0.094, 0, -0.025, 0, steel, 'metal');
+        up.add(0.128, 0.048, 0.128, 0, -0.005, 0, lacquer, 'lacquer');
+        up.add(0.13, 0.022, 0.13, 0, -0.028, 0, brass, 'metal');
+        lo.add(0.09, 0.098, 0.09, 0, -0.045, 0, lacquer, 'lacquer');
+        lo.add(0.096, 0.024, 0.096, 0, -0.025, 0, brass, 'metal');
       }
       for (const [th, sh] of [
         [rThigh, rShin],
         [lThigh, lShin],
       ]) {
-        th.add(0.112, 0.155, 0.112, 0, -0.075, 0, indigo, 'matte');
-        sh.add(0.1, 0.096, 0.048, 0, -0.068, 0.04, lacquer, 'lacquer');
+        th.add(0.114, 0.155, 0.114, 0, -0.075, 0, indigo, 'matte');
+        sh.add(0.102, 0.098, 0.05, 0, -0.068, 0.04, lacquer, 'lacquer');
         sh.add(0.094, 0.038, 0.14, 0, -0.162, 0.02, oakWhite, 'matte');
       }
 
-      if (lv === 2) {
-        // 長槍（江戸時代）
-        rightWeapon.add(0.034, 1.08, 0.034, 0, 0.28, 0, oakWhite, 'matte', 0.24);
-        rightWeapon.add(0.04, 0.06, 0.04, 0, -0.26, 0, steel, 'metal', 0.24);
-        rightWeapon.add(0.048, 0.085, 0.048, 0, 0.82, 0, brass, 'metal', 0.24);
-        rightWeapon.add(0.054, 0.22, 0.024, 0, 0.96, 0, steel, 'metal', 0.24);
-        rightWeapon.add(0.03, 0.08, 0.018, 0, 1.09, 0, steel, 'metal', 0.24);
-      } else {
-        // 直刀（平安時代）
-        rightWeapon.add(0.034, 0.18, 0.034, 0, 0.02, 0, oakWhite, 'matte', 0.32);
-        rightWeapon.add(0.096, 0.028, 0.096, 0, 0.12, 0, factionHex, 'lacquer', 0.32);
-        rightWeapon.add(0.03, 0.58, 0.06, 0, 0.42, 0.01, steel, 'metal', 0.32);
-        rightWeapon.add(0.024, 0.1, 0.04, 0, 0.74, 0.015, steel, 'metal', 0.32);
-      }
+      // 大太刀（黄金鍔・長身白刃）
+      rightWeapon.add(0.036, 0.2, 0.036, 0, 0.02, 0, hideDark, 'lacquer', 0.28);
+      rightWeapon.add(0.11, 0.03, 0.11, 0, 0.13, 0, brass, 'metal', 0.28);
+      rightWeapon.add(0.032, 0.68, 0.064, 0, 0.48, 0.01, 0xf8fafc, 'metal', 0.28);
+      rightWeapon.add(0.024, 0.12, 0.044, 0, 0.85, 0.02, 0xf8fafc, 'metal', 0.28);
     }
   } else {
     // 無職
@@ -801,16 +834,18 @@ function getOutfitTemplate(
   job: HumanJob,
   factionHex: number,
   weaponType: WeaponType,
-  weaponLevel = 1
+  weaponLevel = 1,
+  era = 0
 ): OutfitTemplate {
   const needsFaction = job === 'recruit' || job === 'soldier';
   const needsWeapon = job === 'soldier';
   const normWeapon = weaponType === 'bow' ? 'bow' : 'sword';
-  const clampedLv = Math.max(1, Math.min(3, Math.floor(weaponLevel || 1)));
-  const key = `${job}_${needsFaction ? factionHex : 0}_${needsWeapon ? `${normWeapon}_lv${clampedLv}` : 'none'}`;
+  const clampedLv = Math.max(1, Math.min(6, Math.floor(weaponLevel || 1)));
+  const clampedEra = Math.max(0, Math.min(5, Math.floor(era || 0)));
+  const key = `${job}_${needsFaction ? factionHex : 0}_${needsWeapon ? `${normWeapon}_lv${clampedLv}` : `era${clampedEra}`}`;
   let tpl = outfitTemplateCache.get(key);
   if (!tpl) {
-    tpl = buildOutfitTemplate(job, factionHex, normWeapon, clampedLv);
+    tpl = buildOutfitTemplate(job, factionHex, normWeapon, clampedLv, clampedEra);
     outfitTemplateCache.set(key, tpl);
   }
   return tpl;
@@ -820,7 +855,8 @@ export function createHumanRig(
   initialJob: HumanJob = 'unemployed',
   initialFactionHex = 0xeab308,
   initialWeapon: WeaponType = 'sword',
-  initialWeaponLevel = 1
+  initialWeaponLevel = 1,
+  initialEra = 0
 ): HumanRig {
   const root = new THREE.Group();
   root.name = 'human_rig';
@@ -905,7 +941,8 @@ export function createHumanRig(
 
   let currentJob: HumanJob = initialJob;
   let currentWeaponType: WeaponType = initialWeapon;
-  let currentWeaponLevel = Math.max(1, Math.min(3, Math.floor(initialWeaponLevel || 1)));
+  let currentWeaponLevel = Math.max(1, Math.min(6, Math.floor(initialWeaponLevel || 1)));
+  let currentEra = Math.max(0, Math.min(5, Math.floor(initialEra || 0)));
   let currentHeadYaw = 0;
   let cargoGroupRef: THREE.Group | null = null;
   let isCarrying = false;
@@ -930,14 +967,16 @@ export function createHumanRig(
     job: HumanJob,
     factionHex = 0xeab308,
     weaponType: WeaponType = 'sword',
-    weaponLevel = 1
+    weaponLevel = 1,
+    era = currentEra
   ) => {
     currentJob = job;
     currentWeaponType = weaponType;
-    currentWeaponLevel = Math.max(1, Math.min(3, Math.floor(weaponLevel || 1)));
+    currentWeaponLevel = Math.max(1, Math.min(6, Math.floor(weaponLevel || 1)));
+    currentEra = Math.max(0, Math.min(5, Math.floor(era || 0)));
     clearOutfit();
 
-    const tpl = getOutfitTemplate(job, factionHex, weaponType, currentWeaponLevel);
+    const tpl = getOutfitTemplate(job, factionHex, weaponType, currentWeaponLevel, currentEra);
     attachPartSpecs(outfitHead, tpl.head, true, true);
     attachPartSpecs(outfitTorso, tpl.torso, true, true);
     attachPartSpecs(rightArm.outfitUpper, tpl.rUpper, true, false);
@@ -1141,7 +1180,7 @@ export function createHumanRig(
     }
   };
 
-  setJob(initialJob, initialFactionHex, initialWeapon, initialWeaponLevel);
+  setJob(initialJob, initialFactionHex, initialWeapon, initialWeaponLevel, initialEra);
   updateMotion(0, initialJob === 'soldier' ? 'attention' : 'idle', 0);
 
   return {
@@ -1166,6 +1205,7 @@ export function createHumanRig(
     getJob: () => currentJob,
     getWeaponType: () => currentWeaponType,
     getWeaponLevel: () => currentWeaponLevel,
+    getEra: () => currentEra,
     setJob,
     setCarrying,
     setHeadYaw,

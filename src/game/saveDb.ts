@@ -1,4 +1,4 @@
-import { GAME_CONFIG, type BiomeType, type BuildingType, type FormationType, type HumanJob, type MarchStyle, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
+import { GAME_CONFIG, type BiomeType, type BuildingType, type EraIndex, type FormationType, type HumanJob, type MarchStyle, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
 import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
 import type { AiCallHistoryEntry, DailyResourceNetEntry, EnemyActionLogEntry, FishingBoatState, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
@@ -86,6 +86,10 @@ export interface SavedBuilding {
   legacyHouse2x2?: boolean;
   suppliedResources?: Partial<ResourceAmount>;
   supplyExempt?: boolean;
+  era?: EraIndex;
+  upgradingToEra?: EraIndex;
+  upgradeRemainingHours?: number;
+  upgradeTotalHours?: number;
 }
 
 export interface SavedCitizen {
@@ -155,6 +159,9 @@ export interface SavedCitizen {
   manualTargetId?: string | null;
   stationedTowerId?: string | null;
   stationedTowerSlot?: number;
+  xp?: number;
+  veteranRank?: 0 | 1 | 2 | 3;
+  kills?: number;
 }
 
 export interface SavedGameData {
@@ -222,6 +229,20 @@ export interface SavedGameData {
   chronicle?: WarChronicleEntry[];
   enemyActionLogs?: EnemyActionLogEntry[];
   enemyActionLogSeq?: number;
+  eraPolicies?: Record<number, Record<number, string>>;
+  pendingPolicyChoiceEra?: EraIndex | null;
+  goldenAgeProgress?: number;
+  goldenAgeRemainingHours?: number;
+  goldenAgeCount?: number;
+  boostCooldownHours?: number;
+  claimedMissionIds?: string[];
+  civStats?: {
+    upgradesDone: number;
+    buildingsBuilt: number;
+    researchDone: number;
+    enemiesDefeated: number;
+    resourcesPlundered: number;
+  };
   camera: {
     targetX: number;
     targetY: number;

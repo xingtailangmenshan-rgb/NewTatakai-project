@@ -139,23 +139,47 @@ function getMaxClimbStep(from: TileData, to: TileData): number {
 /**
  * 崖下への降下時に「落ちた先から元の大地/高さへ自力で戻れるか」を限定BFSで検証する（孤立穴への落下防止）
  */
+// ver.0.32：崖降下後の帰還可能判定をゼロGCのスタンプBFS＋キャッシュで高速化
+let _retBufSize = 0;
+let _retVisited = new Uint32Array(0);
+let _retQueue = new Int32Array(256);
+let _retStamp = 1;
+const _globalReturnCache = new Map<number, boolean>();
+
+export function resetPathfindingCaches(): void {
+  _globalReturnCache.clear();
+}
+
 export function canReturnFromDrop(
   map: MapData,
   landTile: TileData,
   sourceHeight: number,
   options?: Pick<FindPathOptions, 'allowBuildingIds' | 'canEnterBuildingTile' | 'isTileBlocked' | 'getBreachCost'>,
-  maxVisited = 220
+  maxVisited = 128
 ): boolean {
   const size = map.size;
+  const total = size * size;
+  if (_retBufSize < total) {
+    _retBufSize = total;
+    _retVisited = new Uint32Array(total);
+  }
+  if (_retQueue.length < maxVisited) {
+    _retQueue = new Int32Array(maxVisited);
+  }
+  _retStamp++;
+  if (_retStamp >= 0xfffffff0) {
+    _retVisited.fill(0);
+    _retStamp = 1;
+  }
+  const stamp = _retStamp;
   const startIdx = landTile.z * size + landTile.x;
-  const queue = new Int32Array(maxVisited);
-  const visited = new Set<number>([startIdx]);
   let head = 0;
   let tail = 0;
-  queue[tail++] = startIdx;
+  _retQueue[tail++] = startIdx;
+  _retVisited[startIdx] = stamp;
 
   while (head < tail) {
-    const cur = queue[head++];
+    const cur = _retQueue[head++];
     const curT = map.tiles[cur];
     if (curT.height >= sourceHeight - 0.05) {
       return true;
@@ -169,7 +193,7 @@ export function canReturnFromDrop(
       const nz = cz + dz;
       if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
       const nIdx = nz * size + nx;
-      if (visited.has(nIdx)) continue;
+      if (_retVisited[nIdx] === stamp) continue;
       const nt = map.tiles[nIdx];
       if (
         !isTilePassable(
@@ -183,14 +207,12 @@ export function canReturnFromDrop(
         continue;
       }
       const maxUp = getMaxClimbStep(curT, nt);
-      // 帰還可能判定：登り0.5以下・降りも0.5以下（別の片道崖に依存せず歩いて戻れる経路があるか）
       if (nt.height - curT.height > maxUp) continue;
       if (curT.height - nt.height > maxUp) continue;
-      visited.add(nIdx);
+      _retVisited[nIdx] = stamp;
       if (tail < maxVisited) {
-        queue[tail++] = nIdx;
+        _retQueue[tail++] = nIdx;
       } else {
-        // 上限探索しても元の高さへ歩いて戻れる経路が見つからない場合は片道落下を禁止する
         return false;
       }
     }
@@ -216,10 +238,19 @@ export function canStepBetween(
     return true;
   }
   const key = (to.z * map.size + to.x) * 32 + Math.round(from.height * 2);
-  if (returnCache && returnCache.has(key)) {
-    return returnCache.get(key)!;
+  const useGlobal = !options.allowBuildingIds && !options.getBreachCost;
+  if (useGlobal) {
+    const gHit = _globalReturnCache.get(key);
+    if (gHit !== undefined) return gHit;
+  }
+  if (returnCache) {
+    const hit = returnCache.get(key);
+    if (hit !== undefined) return hit;
   }
   const ok = canReturnFromDrop(map, to, from.height, options);
+  if (useGlobal && _globalReturnCache.size < 20000) {
+    _globalReturnCache.set(key, ok);
+  }
   if (returnCache) returnCache.set(key, ok);
   return ok;
 }
@@ -315,65 +346,73 @@ function ensureBuffers(total: number): void {
   }
 }
 
-/** 最小ヒープ（openSet） */
-class MinHeap {
-  private nodes: number[] = [];
-  private scores: number[] = [];
+/** ver.0.32：ゼロGCの事前確保TypedArray最小ヒープ */
+let _heapCap = 4096;
+let _heapNodes = new Int32Array(_heapCap);
+let _heapScores = new Float32Array(_heapCap);
+let _heapLen = 0;
 
-  get size(): number {
-    return this.nodes.length;
+function heapReset(): void {
+  _heapLen = 0;
+}
+
+function heapPush(node: number, score: number): void {
+  if (_heapLen >= _heapCap) {
+    _heapCap *= 2;
+    const nn = new Int32Array(_heapCap);
+    const ns = new Float32Array(_heapCap);
+    nn.set(_heapNodes);
+    ns.set(_heapScores);
+    _heapNodes = nn;
+    _heapScores = ns;
   }
-
-  push(node: number, score: number): void {
-    const i = this.nodes.length;
-    this.nodes.push(node);
-    this.scores.push(score);
-    this.siftUp(i);
+  let i = _heapLen++;
+  _heapNodes[i] = node;
+  _heapScores[i] = score;
+  while (i > 0) {
+    const p = (i - 1) >> 1;
+    if (_heapScores[p] <= _heapScores[i]) break;
+    const tn = _heapNodes[i];
+    _heapNodes[i] = _heapNodes[p];
+    _heapNodes[p] = tn;
+    const ts = _heapScores[i];
+    _heapScores[i] = _heapScores[p];
+    _heapScores[p] = ts;
+    i = p;
   }
+}
 
-  pop(): number {
-    const top = this.nodes[0];
-    const lastNode = this.nodes.pop()!;
-    const lastScore = this.scores.pop()!;
-    if (this.nodes.length > 0) {
-      this.nodes[0] = lastNode;
-      this.scores[0] = lastScore;
-      this.siftDown(0);
-    }
-    return top;
-  }
-
-  private siftUp(i: number): void {
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (this.scores[p] <= this.scores[i]) break;
-      this.swap(i, p);
-      i = p;
-    }
-  }
-
-  private siftDown(i: number): void {
-    const len = this.nodes.length;
+function heapPop(): number {
+  const top = _heapNodes[0];
+  _heapLen--;
+  if (_heapLen > 0) {
+    _heapNodes[0] = _heapNodes[_heapLen];
+    _heapScores[0] = _heapScores[_heapLen];
+    let i = 0;
     while (true) {
       const l = i * 2 + 1;
       const r = l + 1;
       let s = i;
-      if (l < len && this.scores[l] < this.scores[s]) s = l;
-      if (r < len && this.scores[r] < this.scores[s]) s = r;
+      if (l < _heapLen && _heapScores[l] < _heapScores[s]) s = l;
+      if (r < _heapLen && _heapScores[r] < _heapScores[s]) s = r;
       if (s === i) break;
-      this.swap(i, s);
+      const tn = _heapNodes[i];
+      _heapNodes[i] = _heapNodes[s];
+      _heapNodes[s] = tn;
+      const ts = _heapScores[i];
+      _heapScores[i] = _heapScores[s];
+      _heapScores[s] = ts;
       i = s;
     }
   }
+  return top;
+}
 
-  private swap(a: number, b: number): void {
-    const tn = this.nodes[a];
-    this.nodes[a] = this.nodes[b];
-    this.nodes[b] = tn;
-    const ts = this.scores[a];
-    this.scores[a] = this.scores[b];
-    this.scores[b] = ts;
-  }
+const OCTILE_D2 = 1.41421356 - 2;
+function octileDist(ax: number, az: number, bx: number, bz: number): number {
+  const dx = ax > bx ? ax - bx : bx - ax;
+  const dz = az > bz ? az - bz : bz - az;
+  return dx + dz + OCTILE_D2 * (dx < dz ? dx : dz);
 }
 
 const DIRS = [
@@ -484,7 +523,7 @@ function findPathWorldInternal(
   const total = size * size;
   ensureBuffers(total);
   const stamp = _curStamp;
-  const open = new MinHeap();
+  heapReset();
   const roadCostMul = GAME_CONFIG.path.roadCostMultiplier;
   const bridgeCostMul = GAME_CONFIG.path.bridgeCostMultiplier;
   const maxExpanded = options.maxExpanded ?? GAME_CONFIG.path.maxExpandedNodes;
@@ -492,9 +531,9 @@ function findPathWorldInternal(
   _stamp[startIdx] = stamp;
   _gScore[startIdx] = 0;
   _parent[startIdx] = -1;
-  const h0 = Math.hypot(goalTile.x - startTile.x, goalTile.z - startTile.z) * roadCostMul;
+  const h0 = octileDist(startTile.x, startTile.z, goalTile.x, goalTile.z) * roadCostMul;
   _fScore[startIdx] = h0;
-  open.push(startIdx, h0);
+  heapPush(startIdx, h0);
 
   let expanded = 0;
   let found = false;
@@ -504,10 +543,10 @@ function findPathWorldInternal(
     (goalTile.z - startTile.z) * (goalTile.z - startTile.z);
   const maxRangeSq = options.maxRange ? options.maxRange * options.maxRange : Infinity;
 
-  const returnCache = new Map<number, boolean>();
+  const returnCache = options.allowBuildingIds || options.getBreachCost ? new Map<number, boolean>() : undefined;
 
-  while (open.size > 0 && expanded < maxExpanded) {
-    const cur = open.pop();
+  while (_heapLen > 0 && expanded < maxExpanded) {
+    const cur = heapPop();
     if (_closed[cur] === stamp) continue;
     _closed[cur] = stamp;
     expanded++;
@@ -645,10 +684,10 @@ function findPathWorldInternal(
         _stamp[nIdx] = stamp;
         _parent[nIdx] = cur;
         _gScore[nIdx] = tentativeG;
-        const h = Math.hypot(goalTile.x - nx, goalTile.z - nz) * roadCostMul;
+        const h = octileDist(nx, nz, goalTile.x, goalTile.z) * roadCostMul;
         const f = tentativeG + h;
         _fScore[nIdx] = f;
-        open.push(nIdx, f);
+        heapPush(nIdx, f);
       }
     }
   }
