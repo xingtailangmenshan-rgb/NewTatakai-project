@@ -5,6 +5,7 @@ import { computeFormationSlots } from './battleFormations';
 import {
   GAME_CONFIG,
   getBuildingLimit,
+  normalizeWeaponType,
   type AssignableJob,
   type BiomeType,
   type BuildingType,
@@ -68,6 +69,8 @@ import {
   RESOURCE_KEY_JP,
   SQUAD_ORDER_LABELS,
   TRAIT_MODIFIERS,
+  computeUnemployedExpansionOrder,
+  getStaggeredAiOffsetHours,
   type CommanderActionItem,
   type CommanderActionType,
   type CommanderTrait,
@@ -836,6 +839,10 @@ export class GameEngine {
     levels: { sword: 0, spear: 0, bow: 0 },
     queue: [],
   };
+  /** ver.0.30：研究完了アイコンを鍛冶屋頭上に残す未閲覧キュー */
+  private pendingResearchReveal: Array<{ weapon: WeaponType; level: number }> = [];
+  /** ver.0.30：鍛冶屋を開いたときに中央へ表示する研究完了モーダル */
+  private researchRevealModal: { weapon: WeaponType; level: number } | null = null;
   private lastMealSlotKey = '';
 
   // 建設モード
@@ -1728,9 +1735,10 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
-  /** 兵舎から武器を指定して「雑兵」を訓練し「兵士」にする（仕様書7：雑兵0人は訓練不可・人口追加消費なし） */
-  public queueSoldierTraining(weapon: WeaponType = 'spear', buildingId?: string): void {
+  /** 兵舎から武器を指定して「雑兵」を訓練し「兵士」にする（ver.0.30：剣・槍統合） */
+  public queueSoldierTraining(weapon: WeaponType = 'sword', buildingId?: string): void {
     if (this.screen !== 'playing' || this.victory || this.defeat) return;
+    const normWeapon = normalizeWeaponType(weapon);
     const barrack =
       (buildingId
         ? this.buildings.find(
@@ -1744,14 +1752,15 @@ export class GameEngine {
       gameAudio.play('ui_invalid', 'GameEngine.queueSoldierTraining(兵舎未建)');
       return;
     }
-    if (!this.cheatFlags.infiniteBuild && this.getWeaponLevel(0, weapon) < 1) {
+    if (!this.cheatFlags.infiniteBuild && this.getWeaponLevel(0, normWeapon) < 1) {
       this.showToast(
-        `${GAME_CONFIG.weapons[weapon].name}は未研究です。鍛冶屋で研究してください。`,
+        `${GAME_CONFIG.weapons[normWeapon].name}は未研究です。鍛冶屋で研究してください。`,
         'error'
       );
       gameAudio.play('ui_invalid', 'GameEngine.queueSoldierTraining(武器未研究)');
       return;
     }
+    weapon = normWeapon;
     const foodCost = Math.max(0, Math.round(this.numCheat('trainFoodCost', GAME_CONFIG.military.foodCost, 0)));
     if (!this.cheatFlags.infiniteBuild && this.resources.food < foodCost) {
       this.showToast(`食糧が足りません（必要：${foodCost}）。`, 'error');
@@ -1801,29 +1810,98 @@ export class GameEngine {
   }
 
   private getWeaponLevel(nationId: number, weapon: WeaponType): number {
-    return this.getWeaponResearchState(nationId).levels[weapon] ?? 0;
+    const state = this.getWeaponResearchState(nationId);
+    const norm = normalizeWeaponType(weapon);
+    if (norm === 'sword') {
+      return Math.max(state.levels.sword ?? 0, state.levels.spear ?? 0);
+    }
+    return state.levels.bow ?? 0;
+  }
+
+  private getWeaponTierMeta(nationId: number, weapon: WeaponType) {
+    const norm = normalizeWeaponType(weapon);
+    const lv = this.getWeaponLevel(nationId, norm);
+    if (lv <= 0) return null;
+    return GAME_CONFIG.weaponResearch.tiers[norm].find((t) => t.level === lv) ?? null;
   }
 
   private getWeaponEffectiveDamage(nationId: number, weapon: WeaponType): number {
-    const base = GAME_CONFIG.weapons[weapon].damage;
-    const lv = this.getWeaponLevel(nationId, weapon);
-    if (lv <= 0) return base;
-    const tier = GAME_CONFIG.weaponResearch.tiers[weapon].find((t) => t.level === lv);
+    const norm = normalizeWeaponType(weapon);
+    const base = GAME_CONFIG.weapons[norm].damage;
+    const tier = this.getWeaponTierMeta(nationId, norm);
     return base + (tier?.atkBonus ?? 0);
   }
 
+  private getWeaponEffectiveRange(nationId: number, weapon: WeaponType): number {
+    const norm = normalizeWeaponType(weapon);
+    const base = GAME_CONFIG.weapons[norm].range;
+    const tier = this.getWeaponTierMeta(nationId, norm);
+    return base * (tier?.rangeMult ?? 1.0);
+  }
+
+  private getWeaponEffectiveCooldownSec(nationId: number, weapon: WeaponType): number {
+    const norm = normalizeWeaponType(weapon);
+    const base = GAME_CONFIG.weapons[norm].cooldownSecAt1x;
+    const tier = this.getWeaponTierMeta(nationId, norm);
+    return base * (tier?.cooldownMult ?? 1.0);
+  }
+
+  private getSoldierVisionRange(c: CitizenActor): number {
+    const base = this.numCheat('visionRange', GAME_CONFIG.vision.range, 0);
+    if (c.job !== 'soldier') return base;
+    const tier = this.getWeaponTierMeta(c.nationId, c.weaponType);
+    return base * (tier?.visionMult ?? 1.0);
+  }
+
+  private getSoldierAttackMotion(c: CitizenActor): HumanMotion {
+    const lv = this.getWeaponLevel(c.nationId, c.weaponType);
+    if (lv >= 3) return 'attack_gun';
+    const norm = normalizeWeaponType(c.weaponType);
+    if (norm === 'bow') return 'attack_bow';
+    return lv >= 2 ? 'attack_spear' : 'attack_sword';
+  }
+
   private refreshNationSoldierAttackStats(nationId: number, weapon: WeaponType): void {
-    const effDmg = this.getWeaponEffectiveDamage(nationId, weapon);
+    const norm = normalizeWeaponType(weapon);
+    const effDmg = this.getWeaponEffectiveDamage(nationId, norm);
+    const lv = Math.max(1, this.getWeaponLevel(nationId, norm));
+    const tier = this.getWeaponTierMeta(nationId, norm);
+    const palette = GAME_CONFIG.nations[nationId] ?? GAME_CONFIG.nations[0];
     for (const c of this.citizens) {
-      if (c.nationId === nationId && c.job === 'soldier' && c.weaponType === weapon) {
+      if (c.nationId === nationId && c.job === 'soldier' && normalizeWeaponType(c.weaponType) === norm) {
+        c.weaponType = norm;
         c.atk = effDmg;
+        c.weapon = tier ? tier.unitName : GAME_CONFIG.weapons[norm].name;
+        c.rig.setJob('soldier', palette.bannerHex, norm, lv);
       }
     }
   }
 
-  /** ver.0.29：鍛冶屋での武器研究・レベルアップ開始（プレイヤー） */
+  /** ver.0.30：研究完了の黄色アイコン付き鍛冶屋を開いたときに祝福SE＋3D兵士モーダルを表示 */
+  public openBlacksmithResearchRevealIfAny(): boolean {
+    if (this.pendingResearchReveal.length === 0) return false;
+    const next = this.pendingResearchReveal.shift()!;
+    this.researchRevealModal = next;
+    gameAudio.play('mil_train_done', 'GameEngine.openBlacksmithResearchRevealIfAny');
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public closeResearchRevealModal(): void {
+    if (!this.researchRevealModal) return;
+    this.researchRevealModal = null;
+    if (this.pendingResearchReveal.length > 0) {
+      // 複数完了していたら次の完了兵士も連続表示
+      this.researchRevealModal = this.pendingResearchReveal.shift()!;
+      gameAudio.play('mil_train_done', 'GameEngine.closeResearchRevealModal(次件表示)');
+    }
+    this.emitSnapshot(true);
+  }
+
+  /** ver.0.30：鍛冶屋での武器研究・レベルアップ開始（プレイヤー・剣槍統合） */
   public startWeaponResearch(weapon: WeaponType): void {
     if (this.screen !== 'playing' || this.victory || this.defeat) return;
+    const normWeapon = normalizeWeaponType(weapon);
     const smith = this.buildings.find((b) => b.nationId === 0 && b.type === 'blacksmith' && b.completed);
     if (!smith) {
       this.showToast('完成した鍛冶屋が必要です。', 'error');
@@ -1831,16 +1909,16 @@ export class GameEngine {
       return;
     }
     const state = this.weaponResearch;
-    if (state.queue.some((q) => q.weapon === weapon)) {
-      this.showToast(`${GAME_CONFIG.weapons[weapon].name}はすでに研究中です。`, 'info');
+    if (state.queue.some((q) => normalizeWeaponType(q.weapon) === normWeapon)) {
+      this.showToast(`${GAME_CONFIG.weapons[normWeapon].name}はすでに研究中です。`, 'info');
       gameAudio.play('ui_invalid', 'GameEngine.startWeaponResearch(研究中)');
       return;
     }
-    const curLv = state.levels[weapon] ?? 0;
+    const curLv = this.getWeaponLevel(0, normWeapon);
     const nextLv = curLv + 1;
-    const tier = GAME_CONFIG.weaponResearch.tiers[weapon].find((t) => t.level === nextLv);
+    const tier = GAME_CONFIG.weaponResearch.tiers[normWeapon].find((t) => t.level === nextLv);
     if (!tier) {
-      this.showToast(`${GAME_CONFIG.weapons[weapon].name}は最大レベルです。`, 'info');
+      this.showToast(`${GAME_CONFIG.weapons[normWeapon].name}は最大レベルです。`, 'info');
       return;
     }
     if (!this.cheatFlags.infiniteBuild) {
@@ -1858,13 +1936,13 @@ export class GameEngine {
     }
     state.queue.push({
       id: `wr_${this.trainingSeq++}`,
-      weapon,
+      weapon: normWeapon,
       targetLevel: nextLv,
       remainingHours: tier.hours,
       totalHours: tier.hours,
     });
     gameAudio.play('build_start', 'GameEngine.startWeaponResearch');
-    this.showToast(`${GAME_CONFIG.weapons[weapon].name}（Lv${nextLv}・${tier.label}）の研究を開始しました。`, 'info');
+    this.showToast(`${tier.unitName}（${tier.era}・Lv${nextLv}）の研究を開始しました。`, 'info');
     this.emitSnapshot(true);
   }
 
@@ -1875,17 +1953,17 @@ export class GameEngine {
       head.remainingHours -= dtHours;
       if (head.remainingHours <= 0) {
         this.weaponResearch.queue.shift();
-        this.weaponResearch.levels[head.weapon] = Math.max(
-          this.weaponResearch.levels[head.weapon] ?? 0,
-          head.targetLevel
-        );
-        this.refreshNationSoldierAttackStats(0, head.weapon);
-        const wName = GAME_CONFIG.weapons[head.weapon].name;
+        const normW = normalizeWeaponType(head.weapon);
+        const nextLv = Math.max(this.getWeaponLevel(0, normW), head.targetLevel);
+        this.weaponResearch.levels[normW] = nextLv;
+        if (normW === 'sword') this.weaponResearch.levels.spear = nextLv;
+        this.refreshNationSoldierAttackStats(0, normW);
+        // ver.0.30：鍛冶屋を開くまで黄色い完了アイコンを表示するため未閲覧キューへ追加
+        this.pendingResearchReveal.push({ weapon: normW, level: nextLv });
+        const tier = GAME_CONFIG.weaponResearch.tiers[normW].find((t) => t.level === nextLv);
         gameAudio.play('mil_train_done', 'GameEngine.stepWeaponResearch(研究完了)');
         this.showToast(
-          head.targetLevel === 1
-            ? `${wName}の研究が完了しました。兵舎で訓練できます。`
-            : `${wName}がLv${head.targetLevel}に強化されました。`,
+          `${tier?.unitName ?? GAME_CONFIG.weapons[normW].name}（Lv${nextLv}）の研究が完了しました。鍛冶屋を開いて確認してください。`,
           'success'
         );
         this.snapshotDirty = true;
@@ -1900,15 +1978,16 @@ export class GameEngine {
       head.remainingHours -= dtHours;
       if (head.remainingHours <= 0) {
         nat.weaponResearch.queue.shift();
-        nat.weaponResearch.levels[head.weapon] = Math.max(
-          nat.weaponResearch.levels[head.weapon] ?? 0,
-          head.targetLevel
-        );
-        this.refreshNationSoldierAttackStats(nat.id, head.weapon);
+        const normW = normalizeWeaponType(head.weapon);
+        const nextLv = Math.max(this.getWeaponLevel(nat.id, normW), head.targetLevel);
+        nat.weaponResearch.levels[normW] = nextLv;
+        if (normW === 'sword') nat.weaponResearch.levels.spear = nextLv;
+        this.refreshNationSoldierAttackStats(nat.id, normW);
+        const tier = GAME_CONFIG.weaponResearch.tiers[normW].find((t) => t.level === nextLv);
         this.pushEnemyActionLog(
           nat,
           '内政',
-          `${GAME_CONFIG.weapons[head.weapon].name}の研究（Lv${head.targetLevel}）を完了。`
+          `${tier?.unitName ?? GAME_CONFIG.weapons[normW].name}の研究（Lv${nextLv}）を完了。`
         );
       }
     }
@@ -2464,6 +2543,7 @@ export class GameEngine {
         levels: { ...this.weaponResearch.levels },
         queue: this.weaponResearch.queue.map((q) => ({ ...q })),
       },
+      pendingResearchReveal: this.pendingResearchReveal.map((r) => ({ ...r })),
       lastMealSlotKey: this.lastMealSlotKey,
       attackFormation: this.attackFormation,
       defenseFormation: this.defenseFormation,
@@ -2599,15 +2679,19 @@ export class GameEngine {
     this.weaponResearch = data.weaponResearch
       ? {
           levels: {
-            sword: data.weaponResearch.levels?.sword ?? 0,
-            spear: data.weaponResearch.levels?.spear ?? 0,
+            sword: Math.max(data.weaponResearch.levels?.sword ?? 0, data.weaponResearch.levels?.spear ?? 0),
+            spear: Math.max(data.weaponResearch.levels?.sword ?? 0, data.weaponResearch.levels?.spear ?? 0),
             bow: data.weaponResearch.levels?.bow ?? 0,
           },
           queue: Array.isArray(data.weaponResearch.queue)
-            ? data.weaponResearch.queue.map((q) => ({ ...q }))
+            ? data.weaponResearch.queue.map((q) => ({ ...q, weapon: normalizeWeaponType(q.weapon) }))
             : [],
         }
       : { levels: { sword: 0, spear: 0, bow: 0 }, queue: [] };
+    this.pendingResearchReveal = Array.isArray(data.pendingResearchReveal)
+      ? data.pendingResearchReveal.map((r) => ({ weapon: normalizeWeaponType(r.weapon), level: r.level }))
+      : [];
+    this.researchRevealModal = null;
     this.lastMealSlotKey = data.lastMealSlotKey ?? '';
     this.buildingSeq = data.buildingSeq;
     this.trainingSeq = data.trainingSeq;
@@ -2935,6 +3019,8 @@ export class GameEngine {
     this.buildings = [];
     this.trainingQueue = [];
     this.weaponResearch = { levels: { sword: 0, spear: 0, bow: 0 }, queue: [] };
+    this.pendingResearchReveal = [];
+    this.researchRevealModal = null;
     this.lastMealSlotKey = '';
     this.buildingSeq = 1;
     this.trainingSeq = 1;
@@ -6415,17 +6501,18 @@ export class GameEngine {
   private applyJobProfile(c: CitizenActor, job: HumanJob, weaponType?: WeaponType): void {
     this.releaseActorPoints(c.id);
     const profile = GAME_CONFIG.citizens.jobs[job];
-    const wt = weaponType ?? c.weaponType;
+    const wt = normalizeWeaponType(weaponType ?? c.weaponType);
     const hpRatio = c.maxHp > 0 ? c.hp / c.maxHp : 1;
     c.job = job;
     c.weaponType = wt;
+    const weaponLv = job === 'soldier' ? Math.max(1, this.getWeaponLevel(c.nationId, wt)) : 1;
     if (job === 'soldier') {
-      const wCfg = GAME_CONFIG.weapons[wt];
+      const tier = this.getWeaponTierMeta(c.nationId, wt);
       c.maxHp = GAME_CONFIG.military.soldierHp;
       c.hp = Math.max(1, Math.min(c.maxHp, Math.round(c.maxHp * hpRatio)));
       c.atk = this.getWeaponEffectiveDamage(c.nationId, wt);
       c.def = profile.def;
-      c.weapon = wCfg.name;
+      c.weapon = tier ? tier.unitName : GAME_CONFIG.weapons[wt].name;
       c.armor = profile.armor;
     } else {
       c.maxHp = profile.baseHp;
@@ -6446,7 +6533,7 @@ export class GameEngine {
       c.stationedTowerSlot = -1;
     }
     const palette = GAME_CONFIG.nations[c.nationId] ?? GAME_CONFIG.nations[0];
-    c.rig.setJob(job, palette.bannerHex, wt);
+    c.rig.setJob(job, palette.bannerHex, wt, weaponLv);
   }
 
   private spawnCivilianActor(cx: number, y: number, cz: number, nationId = 0): CitizenActor {
@@ -8227,7 +8314,7 @@ export class GameEngine {
     customRange?: number
   ): boolean {
     const wCfg = GAME_CONFIG.weapons[attacker.weaponType];
-    const range = customRange ?? wCfg.range;
+    const range = customRange ?? this.getWeaponEffectiveRange(attacker.nationId, attacker.weaponType);
     const dx = tx - attacker.rig.root.position.x;
     const dz = tz - attacker.rig.root.position.z;
     const dist = Math.hypot(dx, dz);
@@ -8260,8 +8347,9 @@ export class GameEngine {
         return;
       }
     }
-    const wCfg = GAME_CONFIG.weapons[attacker.weaponType];
-    const effectiveCooldown = wCfg.cooldownSecAt1x * this.numCheat('attackCooldownMult', 1, attacker.nationId);
+    const effectiveCooldown =
+      this.getWeaponEffectiveCooldownSec(attacker.nationId, attacker.weaponType) *
+      this.numCheat('attackCooldownMult', 1, attacker.nationId);
     const effectiveDamage =
       this.getWeaponEffectiveDamage(attacker.nationId, attacker.weaponType) *
       this.numCheat('weaponDamageMult', 1, attacker.nationId);
@@ -8601,7 +8689,7 @@ export class GameEngine {
                     const centerTile = tiles[getTileIndex(ox + Math.floor(sx / 2), oz + Math.floor(szZ / 2), mapSize)];
                     if (centerTile.biome !== 'swamp') continue;
                   }
-                  // 中軸揃え・道路隣接を加点して乱雑な配置を避ける
+                  // 中軸揃え・道路隣接・石切場の山麓／川沿い優先を加点して丁寧に配置
                   let score = -r * 1.1;
                   if (ox === cx - Math.floor(sx / 2) || oz === cz - Math.floor(szZ / 2)) score += 3;
                   const adjNorth = oz > 0 && tiles[getTileIndex(ox, oz - 1, mapSize)].road !== 'none';
@@ -8609,6 +8697,25 @@ export class GameEngine {
                   const adjWest = ox > 0 && tiles[getTileIndex(ox - 1, oz, mapSize)].road !== 'none';
                   const adjEast = ox + sx < mapSize && tiles[getTileIndex(ox + sx, oz, mapSize)].road !== 'none';
                   if (adjNorth || adjSouth || adjWest || adjEast) score += 6;
+                  if (type === 'quarry') {
+                    // ver.0.30：石切場は山の麓や川沿いを最優先
+                    let nearMountain = false;
+                    let nearRiver = false;
+                    const qcx = ox + Math.floor(sx / 2);
+                    const qcz = oz + Math.floor(szZ / 2);
+                    for (let qdz = -6; qdz <= 6 && (!nearMountain || !nearRiver); qdz += 2) {
+                      for (let qdx = -6; qdx <= 6; qdx += 2) {
+                        const nx = qcx + qdx;
+                        const nz = qcz + qdz;
+                        if (nx < 0 || nz < 0 || nx >= mapSize || nz >= mapSize) continue;
+                        const nt = tiles[nz * mapSize + nx];
+                        if (nt.biome === 'mountain' || nt.biome === 'snow') nearMountain = true;
+                        if (nt.isRiver || nt.waterKind === 'river') nearRiver = true;
+                      }
+                    }
+                    if (nearMountain) score += 28;
+                    if (nearRiver) score += 24;
+                  }
                   if (score > bestScore) {
                     bestScore = score;
                     found = { x: ox, z: oz, h, rotation: adjNorth ? 2 : adjWest ? 1 : adjEast ? 3 : 0 };
@@ -9405,9 +9512,8 @@ export class GameEngine {
     const isAtk = c.battleRole === 'attacker';
     const slots = isAtk ? battle.attackerSlots : battle.defenderSlots;
     const slot = slots.get(c.id);
-    const wCfg = GAME_CONFIG.weapons[c.weaponType];
-    const atkMotion: HumanMotion =
-      c.weaponType === 'sword' ? 'attack_sword' : c.weaponType === 'bow' ? 'attack_bow' : 'attack_spear';
+    const wCfg = { range: this.getWeaponEffectiveRange(c.nationId, c.weaponType) };
+    const atkMotion: HumanMotion = this.getSoldierAttackMotion(c);
 
     if (battle.phase === 'forming') {
       c.status = '陣形整列';
@@ -12021,7 +12127,7 @@ export class GameEngine {
         return true;
       }
     }
-    // ver.0.29：鍛冶屋で研究済みの武器のみ訓練可能
+    // ver.0.30：鍛冶屋で研究済みの統合兵科のみ訓練可能
     const researchedWeapons = GAME_CONFIG.weaponOrder.filter(
       (w) => this.getWeaponLevel(nation.id, w) >= 1
     );
@@ -12037,11 +12143,13 @@ export class GameEngine {
       const counts: Record<WeaponType, number> = { sword: 0, spear: 0, bow: 0 };
       for (const c of this.citizens) {
         if (c.nationId === nation.id && c.job === 'soldier') {
-          counts[c.weaponType] = (counts[c.weaponType] ?? 0) + 1;
+          const nw = normalizeWeaponType(c.weaponType);
+          counts[nw] = (counts[nw] ?? 0) + 1;
         }
       }
       for (const q of nation.trainingQueue) {
-        counts[q.weapon] = (counts[q.weapon] ?? 0) + 1;
+        const nw = normalizeWeaponType(q.weapon);
+        counts[nw] = (counts[nw] ?? 0) + 1;
       }
       const wt = researchedWeapons.reduce((best, cur) =>
         counts[cur] < counts[best] ? cur : best
@@ -12053,7 +12161,7 @@ export class GameEngine {
         remainingHours: GAME_CONFIG.military.trainHours,
         totalHours: GAME_CONFIG.military.trainHours,
       });
-      nation.lastActionText = `${GAME_CONFIG.weapons[wt].name}兵を訓練開始`;
+      nation.lastActionText = `${GAME_CONFIG.weapons[wt].name}を訓練開始`;
       return true;
     }
     return false;
@@ -12080,8 +12188,8 @@ export class GameEngine {
     if (wr.queue.length > 0) return false;
     const rPers: RulePersonality = nation.rulePersonality ?? '知将';
     const rTable = GAME_CONFIG.ai.rulePersonalityTable[rPers];
-    // 優先順：槍 → 刀 → 弓（まずLv1解放、その後性格のtargetWeaponLevelに応じて強化）
-    const order: WeaponType[] = ['spear', 'sword', 'bow'];
+    // ver.0.30：優先順 剣・槍統合 → 弓（まずLv1解放、その後性格のtargetWeaponLevelに応じて強化）
+    const order: WeaponType[] = ['sword', 'bow'];
     const tryStart = (wt: WeaponType, targetLv: number): boolean => {
       const tier = GAME_CONFIG.weaponResearch.tiers[wt].find((t) => t.level === targetLv);
       if (!tier) return false;
@@ -12124,19 +12232,96 @@ export class GameEngine {
 
   private stepAiNations(dtHours: number, dayIndex: number): void {
     if (!this.map) return;
-    for (const nation of this.nations) {
-      if (nation.isPlayer || nation.defeated) continue;
+    // ver.0.30：1パスで全国分の住民集計・建物マップを構築（毎tickの10回以上のfilter走査を撤廃）
+    const citizenCountsByNation = new Map<
+      number,
+      {
+        pop: number;
+        unemployed: number;
+        recruits: number;
+        soldiers: number;
+        carrier: number;
+        farmer: number;
+        fisherman: number;
+        lumberjack: number;
+        miner: number;
+        merchant: number;
+      }
+    >();
+    const buildingsByNation = new Map<number, BuildingInstance[]>();
+    const capByNation = new Map<number, BuildingInstance>();
+    for (let i = 0; i < this.citizens.length; i++) {
+      const c = this.citizens[i];
+      let st = citizenCountsByNation.get(c.nationId);
+      if (!st) {
+        st = {
+          pop: 0,
+          unemployed: 0,
+          recruits: 0,
+          soldiers: 0,
+          carrier: 0,
+          farmer: 0,
+          fisherman: 0,
+          lumberjack: 0,
+          miner: 0,
+          merchant: 0,
+        };
+        citizenCountsByNation.set(c.nationId, st);
+      }
+      st.pop++;
+      if (c.job === 'unemployed') st.unemployed++;
+      else if (c.job === 'recruit') st.recruits++;
+      else if (c.job === 'soldier') st.soldiers++;
+      else if (c.job === 'carrier') st.carrier++;
+      else if (c.job === 'farmer') st.farmer++;
+      else if (c.job === 'fisherman') st.fisherman++;
+      else if (c.job === 'lumberjack') st.lumberjack++;
+      else if (c.job === 'miner') st.miner++;
+      else if (c.job === 'merchant') st.merchant++;
+    }
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      let list = buildingsByNation.get(b.nationId);
+      if (!list) {
+        list = [];
+        buildingsByNation.set(b.nationId, list);
+      }
+      list.push(b);
+      if (b.type === 'capital' && b.completed) {
+        capByNation.set(b.nationId, b);
+      }
+    }
+
+    const activeEnemies = this.nations.filter((n) => !n.isPlayer && !n.defeated);
+    const totalEnemies = activeEnemies.length;
+    let enemyOrderIdx = 0;
+
+    for (const nation of activeEnemies) {
+      const myOrder = enemyOrderIdx++;
       if (!nation.resources) nation.resources = { ...GAME_CONFIG.economy.initialResources };
       if (!nation.trainingQueue) nation.trainingQueue = [];
       if (!nation.immigrantQueue) nation.immigrantQueue = [];
       const caps = this.getNationStorageCaps(nation.id);
-      const pop = this.citizens.filter((c) => c.nationId === nation.id).length;
-      const recruits = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'recruit').length;
-      const soldiers = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'soldier').length;
-      const capBld = this.buildings.find((b) => b.nationId === nation.id && b.type === 'capital' && b.completed);
+      const counts = citizenCountsByNation.get(nation.id) ?? {
+        pop: 0,
+        unemployed: 0,
+        recruits: 0,
+        soldiers: 0,
+        carrier: 0,
+        farmer: 0,
+        fisherman: 0,
+        lumberjack: 0,
+        miner: 0,
+        merchant: 0,
+      };
+      const pop = counts.pop;
+      const recruits = counts.recruits;
+      const soldiers = counts.soldiers;
+      const capBld = capByNation.get(nation.id);
+      const myBuildingsList = buildingsByNation.get(nation.id) ?? [];
 
       // 建設進行 & 宮廷直接木生産 & 木再生
-      for (const b of this.buildings) {
+      for (const b of myBuildingsList) {
         if (b.nationId !== nation.id) continue;
         if (!b.completed) {
           if (!this.isBuildingSupplyComplete(b)) continue;
@@ -12332,11 +12517,13 @@ export class GameEngine {
         this.tryAiLaunchInvasion(nation, dayIndex);
       }
 
-      // 他国の判断を国ごとに分散（同一フレームで4か国が同時実行されてスパイクするのを防止）
+      // ver.0.30：他国の判断間隔を25分に変更し、全国で同一タイミングにならないよう均等分散
+      const aiInterval = GAME_CONFIG.ai.actionIntervalHours;
       if (nation.lastAiHour === undefined) {
-        nation.lastAiHour = this.totalGameHours - (nation.id * 0.23) % GAME_CONFIG.ai.actionIntervalHours;
+        nation.lastAiHour =
+          this.totalGameHours - getStaggeredAiOffsetHours(myOrder, totalEnemies, aiInterval);
       }
-      if (this.totalGameHours - nation.lastAiHour < GAME_CONFIG.ai.actionIntervalHours) continue;
+      if (this.totalGameHours - nation.lastAiHour < aiInterval) continue;
       nation.lastAiHour = this.totalGameHours;
       if (nation.defendingActive) continue;
 
@@ -12371,16 +12558,31 @@ export class GameEngine {
         }
       }
 
-      const myBlds = this.buildings.filter((b) => b.nationId === nation.id);
-      const countOf = (t: BuildingType) => myBlds.filter((b) => b.type === t).length;
-      const completedOf = (t: BuildingType) => myBlds.filter((b) => b.type === t && b.completed);
+      // ver.0.30：単一パス集計マップを使い回し、filterの多重走査を解消
+      const myBlds = myBuildingsList;
+      const typeCountMap = new Map<BuildingType, number>();
+      const completedByType = new Map<BuildingType, BuildingInstance[]>();
+      for (let bi = 0; bi < myBlds.length; bi++) {
+        const b = myBlds[bi];
+        typeCountMap.set(b.type, (typeCountMap.get(b.type) ?? 0) + 1);
+        if (b.completed) {
+          let cl = completedByType.get(b.type);
+          if (!cl) {
+            cl = [];
+            completedByType.set(b.type, cl);
+          }
+          cl.push(b);
+        }
+      }
+      const countOf = (t: BuildingType) => typeCountMap.get(t) ?? 0;
+      const completedOf = (t: BuildingType) => completedByType.get(t) ?? [];
       const maxSol = this.getNationMaxSoldiers(nation.id);
-      const myCarriers = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'carrier').length;
-      const myFarmers = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'farmer').length;
-      const myFishermen = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'fisherman').length;
-      const myLumbers = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'lumberjack').length;
-      const myMiners = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'miner').length;
-      const myMerchants = this.citizens.filter((c) => c.nationId === nation.id && c.job === 'merchant').length;
+      const myCarriers = counts.carrier;
+      const myFarmers = counts.farmer;
+      const myFishermen = counts.fisherman;
+      const myLumbers = counts.lumberjack;
+      const myMiners = counts.miner;
+      const myMerchants = counts.merchant;
 
       // 過去1日（24時間）の食糧生産・消費量を集計（ver.0.28：人口×5基準）
       const cutoff = this.totalGameHours - 24;
@@ -12486,6 +12688,91 @@ export class GameEngine {
           this.pushEnemyActionLog(nation, '内政', '資源を運ぶため荷運びを割り当て。');
           continue;
         }
+      }
+
+      // === ver.0.30：無職が人口の20%を超えた場合、性格と状況に応じて4項目の優先順を動的に決定し雇用創出 ===
+      if (pop > 0 && counts.unemployed / pop > 0.2 && this.map) {
+        const rPersU: RulePersonality = nation.rulePersonality ?? '知将';
+        const roadCountNow = countOf('road') + countOf('bridge');
+        const expansionOrder = computeUnemployedExpansionOrder(rPersU, {
+          underThreat: Boolean(nation.defendingActive || nation.invasionActive),
+          lowFood: totalFoodAvail < cons1d * 2.5,
+          lowWood: nation.resources.wood < 60,
+          lowStone: nation.resources.stone < 45,
+          needsBarracksOrSmith: countOf('barracks') === 0 || countOf('blacksmith') === 0,
+          roadCount: roadCountNow,
+          buildingCount: myBlds.length,
+        });
+        let didExpand = false;
+        for (const action of expansionOrder) {
+          if (action === 'defense') {
+            if (soldiers + nation.trainingQueue.length < maxSol && totalFoodAvail >= GAME_CONFIG.military.foodCost) {
+              if (this.tryAiTrainOrRecruit(nation, recruits, soldiers, maxSol)) {
+                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛力強化のため兵の訓練・徴募を実施。');
+                didExpand = true;
+                break;
+              }
+            }
+            if (countOf('watchtower') < (GAME_CONFIG.buildingLimits.watchtower ?? 3)) {
+              if (this.tryAiBuildStructure(nation, 'watchtower')) {
+                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛強化のため見張り台を着工。');
+                didExpand = true;
+                break;
+              }
+            }
+            if (countOf('ballista') < (GAME_CONFIG.buildingLimits.ballista ?? 2)) {
+              if (this.tryAiBuildStructure(nation, 'ballista')) {
+                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛強化のためバリスタを着工。');
+                didExpand = true;
+                break;
+              }
+            }
+          } else if (action === 'missingResource') {
+            if (nation.resources.stone < 80 && countOf('quarry') < 3) {
+              if (this.tryAiBuildStructure(nation, 'quarry')) {
+                this.pushEnemyActionLog(nation, '内政', '無職増加・石材確保のため山麓・川沿いを優先し石切場を着工。');
+                didExpand = true;
+                break;
+              }
+            }
+            if (nation.resources.wood < 80 && countOf('lumber') < 3) {
+              if (buildWithFreeLumber()) {
+                didExpand = true;
+                break;
+              }
+            }
+            if (totalFoodAvail < cons1d * 3.0) {
+              if (this.tryAiBuildStructure(nation, 'farm')) {
+                this.pushEnemyActionLog(nation, '内政', '無職増加・食糧確保のため農場を着工。');
+                didExpand = true;
+                break;
+              }
+              if (this.tryAiBuildStructure(nation, 'fishery')) {
+                this.pushEnemyActionLog(nation, '内政', '無職増加・食糧確保のため漁港を着工。');
+                didExpand = true;
+                break;
+              }
+            }
+          } else if (action === 'militaryInfra') {
+            if (countOf('barracks') < 3 && this.tryAiBuildStructure(nation, 'barracks')) {
+              this.pushEnemyActionLog(nation, '内政', '無職増加に対し軍備拡大のため兵舎を着工。');
+              didExpand = true;
+              break;
+            }
+            if (this.tryAiBuildOrResearchBlacksmith(nation)) {
+              didExpand = true;
+              break;
+            }
+          } else if (action === 'roads') {
+            if (nation.resources.wood >= 30) {
+              this.tryAiConnectBuildingsByRoad(nation);
+              this.pushEnemyActionLog(nation, '内政', '無職増加・都市整備のため道路網を接続。');
+              didExpand = true;
+              break;
+            }
+          }
+        }
+        if (didExpand) continue;
       }
 
       // === 最優先1：人口増加の維持（住宅上限の余裕確保＋積極的な移住者招致） ===
@@ -13001,7 +13288,8 @@ export class GameEngine {
     this.visionCheckAccumSec = 0;
 
     const halfFov = THREE.MathUtils.degToRad(this.numCheat('visionAngleDeg', GAME_CONFIG.vision.angleDeg, 0) * 0.5);
-    const range = this.numCheat('visionRange', GAME_CONFIG.vision.range, 0);
+    const baseRange = this.numCheat('visionRange', GAME_CONFIG.vision.range, 0);
+    const maxVisionRange = baseRange * 2.0; // ver.0.30：弓Lv3の視界2倍に対応
     const spotDur = this.numCheat('spotDurationHours', GAME_CONFIG.vision.spotDurationHours, 0);
     const alertRadius = this.numCheat('spotAlertRadius', GAME_CONFIG.vision.spotAlertRadius, 0);
     const soldiers = this.citizens.filter((c) => c.job === 'soldier' && c.rig.root.visible);
@@ -13014,11 +13302,12 @@ export class GameEngine {
     // 仕様書15：兵士空間グリッド（近傍セルのみ視界判定・75度＋subcell遮蔽は維持）
     this.rebuildSoldierGrid(soldiers);
     const cellSz = this.SOLDIER_GRID_CELL;
-    const cellSpan = Math.max(1, Math.ceil(Math.max(range, alertRadius) / cellSz));
+    const cellSpan = Math.max(1, Math.ceil(Math.max(maxVisionRange, alertRadius) / cellSz));
 
     this.measureVision(() => {
       for (let i = 0; i < soldiers.length; i++) {
         const a = soldiers[i];
+        const range = this.getSoldierVisionRange(a);
         const aX = a.rig.root.position.x;
         const aZ = a.rig.root.position.z;
         const lookYaw = a.rig.root.rotation.y + a.headYaw;
@@ -13265,44 +13554,50 @@ export class GameEngine {
           }
         }
       }
-      // 指示書17：1日ごとに水源性／山性の岩を上限まで新規生成（建物出入口・農場を避ける）
+      // ver.0.30：2日に1回、山性の岩50個・水源性の岩60個を上限（各300）まで新規生成
       if (this.terrainVisuals && this.map) {
-        const waterSpawn = Math.max(0, Math.round(this.numCheat('rockWaterDailySpawn', GAME_CONFIG.economy.rockWaterDailySpawn)));
-        const mountainSpawn = Math.max(0, Math.round(this.numCheat('rockMountainDailySpawn', GAME_CONFIG.economy.rockMountainDailySpawn)));
+        const waterSpawnPer2 = Math.max(0, Math.round(GAME_CONFIG.economy.rockWaterSpawnPer2Days ?? 60));
+        const mountainSpawnPer2 = Math.max(0, Math.round(GAME_CONFIG.economy.rockMountainSpawnPer2Days ?? 50));
         const waterCap = Math.max(0, Math.round(this.numCheat('rockWaterCap', GAME_CONFIG.economy.rockWaterCap)));
         const mountainCap = Math.max(0, Math.round(this.numCheat('rockMountainCap', GAME_CONFIG.economy.rockMountainCap)));
-        const blockedTiles = new Set<number>();
-        const mSize = this.map.size;
-        for (const b of this.buildings) {
-          const doorTiles = getGateDoorwayTiles(b, mSize);
-          for (const dt of doorTiles) {
-            if (inBounds(dt.tx, dt.tz, mSize)) blockedTiles.add(dt.tz * mSize + dt.tx);
-          }
-          const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
-          for (let dz = -1; dz <= span.spanZ; dz++) {
-            for (let dx = -1; dx <= span.spanX; dx++) {
-              const bx = b.originX + dx;
-              const bz = b.originZ + dz;
-              if (inBounds(bx, bz, mSize)) {
-                if (b.type === 'farm' || dx === -1 || dz === -1 || dx === span.spanX || dz === span.spanZ) {
-                  // 出入口や農場のすぐ周囲を塞がない
-                  if (b.type === 'farm' || dz === span.spanZ || dz === -1) {
-                    blockedTiles.add(bz * mSize + bx);
+        const startDay = dayIndex - completedDays + 1;
+        let spawnTriggers = 0;
+        for (let d = startDay; d <= dayIndex; d++) {
+          if (d > 0 && d % 2 === 0) spawnTriggers++;
+        }
+        if (spawnTriggers > 0) {
+          const blockedTiles = new Set<number>();
+          const mSize = this.map.size;
+          for (const b of this.buildings) {
+            const doorTiles = getGateDoorwayTiles(b, mSize);
+            for (const dt of doorTiles) {
+              if (inBounds(dt.tx, dt.tz, mSize)) blockedTiles.add(dt.tz * mSize + dt.tx);
+            }
+            const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+            for (let dz = -1; dz <= span.spanZ; dz++) {
+              for (let dx = -1; dx <= span.spanX; dx++) {
+                const bx = b.originX + dx;
+                const bz = b.originZ + dz;
+                if (inBounds(bx, bz, mSize)) {
+                  if (b.type === 'farm' || dx === -1 || dz === -1 || dx === span.spanX || dz === span.spanZ) {
+                    if (b.type === 'farm' || dz === span.spanZ || dz === -1) {
+                      blockedTiles.add(bz * mSize + bx);
+                    }
                   }
                 }
               }
             }
           }
-        }
-        const isRockSpawnBlocked = (tx: number, tz: number) => blockedTiles.has(tz * mSize + tx);
-        for (let d = 0; d < completedDays; d++) {
-          this.terrainVisuals.spawnDailyRocks(
-            waterSpawn,
-            mountainSpawn,
-            waterCap,
-            mountainCap,
-            isRockSpawnBlocked
-          );
+          const isRockSpawnBlocked = (tx: number, tz: number) => blockedTiles.has(tz * mSize + tx);
+          for (let s = 0; s < spawnTriggers; s++) {
+            this.terrainVisuals.spawnDailyRocks(
+              waterSpawnPer2,
+              mountainSpawnPer2,
+              waterCap,
+              mountainCap,
+              isRockSpawnBlocked
+            );
+          }
         }
       }
       this.snapshotDirty = true;
@@ -13633,13 +13928,8 @@ export class GameEngine {
           c.isSleepingInside = false;
           c.isSleepingOutside = false;
           c.rig.root.visible = true;
-          const wCfgManual = GAME_CONFIG.weapons[c.weaponType];
-          const manualAtkMotion: HumanMotion =
-            c.weaponType === 'sword'
-              ? 'attack_sword'
-              : c.weaponType === 'bow'
-                ? 'attack_bow'
-                : 'attack_spear';
+          const wCfgManual = { range: this.getWeaponEffectiveRange(c.nationId, c.weaponType) };
+          const manualAtkMotion: HumanMotion = this.getSoldierAttackMotion(c);
 
           const tSearchM0 = performance.now();
           let manualEnemy: CitizenActor | null = null;
@@ -13953,13 +14243,8 @@ export class GameEngine {
             }
           }
 
-          const wCfg = GAME_CONFIG.weapons[c.weaponType];
-          const atkMotion: HumanMotion =
-            c.weaponType === 'sword'
-              ? 'attack_sword'
-              : c.weaponType === 'bow'
-                ? 'attack_bow'
-                : 'attack_spear';
+          const wCfg = { range: this.getWeaponEffectiveRange(c.nationId, c.weaponType) };
+          const atkMotion: HumanMotion = this.getSoldierAttackMotion(c);
 
           if (nearestEnemy) {
             c.status = '戦闘中';
@@ -14282,12 +14567,7 @@ export class GameEngine {
             c.rig.updateMotion(dtSim, 'walk', c.phase);
           } else {
             c.phase += dtSim * 2.1;
-            const trainMotion: HumanMotion =
-              c.weaponType === 'sword'
-                ? 'attack_sword'
-                : c.weaponType === 'bow'
-                ? 'attack_bow'
-                : 'attack_spear';
+            const trainMotion: HumanMotion = this.getSoldierAttackMotion(c);
             c.rig.updateMotion(
               dtSim,
               c.destination === '兵舎（訓練）' ? trainMotion : 'attention',
@@ -16154,8 +16434,18 @@ export class GameEngine {
       this.selectedRockId = null;
       this.selectedGroundTile = null;
       this.selectionRing.visible = false;
-      gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(建物選択)');
-      this.emitSnapshot(true);
+      // ver.0.30：黄色い完了アイコン付きの鍛冶屋を開いたときは祝福SE＋中央3D兵士モーダル表示
+      if (
+        bHit.building.nationId === 0 &&
+        bHit.building.type === 'blacksmith' &&
+        bHit.building.completed &&
+        this.pendingResearchReveal.length > 0
+      ) {
+        this.openBlacksmithResearchRevealIfAny();
+      } else {
+        gameAudio.play('ui_confirm', 'GameEngine.handlePrimaryTap(建物選択)');
+        this.emitSnapshot(true);
+      }
     } else {
       const tile = this.raycastTile(clientX, clientY);
       this.selectedCitizenId = null;
@@ -16413,6 +16703,75 @@ export class GameEngine {
               progress: 1,
               kind: 'nation',
               color: nat.borderColor,
+            });
+          }
+        }
+        // ver.0.30：宮廷頭上の移民残り時間ゲージ（文字なし・人アイコン＋ゲージのみ）
+        if (b.nationId === 0 && this.immigrantQueue.length > 0) {
+          const head = this.immigrantQueue[0];
+          const prog = head.totalHours > 0 ? (head.totalHours - head.remainingHours) / head.totalHours : 0;
+          const posIm = project(wx, b.baseHeight + 6.05, wz);
+          if (posIm) {
+            labels.push({
+              id: `im_gauge_${b.id}`,
+              x: posIm.x,
+              y: posIm.y,
+              text: '',
+              progress: Math.max(0, Math.min(1, prog)),
+              kind: 'immigrantGauge',
+            });
+          }
+        }
+      }
+
+      // ver.0.30：鍛冶屋頭上の研究残り時間ゲージ（文字なし）／黄色い完了アイコン
+      if (b.type === 'blacksmith' && b.completed && b.nationId === 0) {
+        if (this.pendingResearchReveal.length > 0) {
+          const posDone = project(wx, b.baseHeight + 3.45, wz);
+          if (posDone) {
+            labels.push({
+              id: `wr_done_${b.id}`,
+              x: posDone.x,
+              y: posDone.y,
+              text: '',
+              progress: 1,
+              kind: 'researchComplete',
+            });
+          }
+        } else if (this.weaponResearch.queue.length > 0) {
+          const head = this.weaponResearch.queue[0];
+          const prog = head.totalHours > 0 ? (head.totalHours - head.remainingHours) / head.totalHours : 0;
+          const posWr = project(wx, b.baseHeight + 3.2, wz);
+          if (posWr) {
+            labels.push({
+              id: `wr_gauge_${b.id}`,
+              x: posWr.x,
+              y: posWr.y,
+              text: '',
+              progress: Math.max(0, Math.min(1, prog)),
+              kind: 'researchGauge',
+            });
+          }
+        }
+      }
+
+      // ver.0.30：兵舎頭上の兵士訓練残り時間ゲージ
+      if (b.type === 'barracks' && b.completed && b.nationId === 0) {
+        const headTrain = this.trainingQueue.find((q) => !q.buildingId || q.buildingId === b.id);
+        if (headTrain) {
+          const prog =
+            headTrain.totalHours > 0
+              ? (headTrain.totalHours - headTrain.remainingHours) / headTrain.totalHours
+              : 0;
+          const posTr = project(wx, b.baseHeight + 3.35, wz);
+          if (posTr) {
+            labels.push({
+              id: `tr_gauge_${b.id}`,
+              x: posTr.x,
+              y: posTr.y,
+              text: '',
+              progress: Math.max(0, Math.min(1, prog)),
+              kind: 'barracksTrainGauge',
             });
           }
         }
@@ -17146,6 +17505,8 @@ export class GameEngine {
         levels: { ...this.weaponResearch.levels },
         queue: this.weaponResearch.queue.map((q) => ({ ...q })),
       },
+      pendingResearchReveal: this.pendingResearchReveal.map((r) => ({ ...r })),
+      researchRevealModal: this.researchRevealModal ? { ...this.researchRevealModal } : null,
       immigrantQueue: this.immigrantQueue.map((item) => ({ ...item })),
       activeBuildType: this.activeBuildType,
       buildRotation: this.buildRotation,

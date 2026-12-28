@@ -1022,6 +1022,8 @@ function generateSingleAttempt(seedStr: string, seed: number): MapData | null {
     return null;
   }
 
+  smoothAdjacentPlainsElevation(tiles, MAP_SIZE);
+
   return {
     size: MAP_SIZE,
     seed: seedStr,
@@ -1951,6 +1953,9 @@ function generateSingleAttemptBaseTerrainV2(seedStr: string, seed: number): MapD
     biomeCounts
   );
 
+  // ver.0.30：隣接する平原同士で標高差1.0以上を作らない（最大0.5に平滑化）
+  smoothAdjacentPlainsElevation(tiles, MAP_SIZE);
+
   return {
     size: MAP_SIZE,
     seed: seedStr,
@@ -2160,6 +2165,7 @@ function generateRelaxedFallbackV2(seedStr: string, seed: number): MapData {
   }
   base.biomeCounts = counts;
   ensureSwampFarmsNearCapitals(base.tiles, size, base.capitalSpots, base.biomeCounts);
+  smoothAdjacentPlainsElevation(base.tiles, size);
   return base;
 }
 
@@ -2296,6 +2302,8 @@ function generateRelaxedFallback(seedStr: string, seed: number): MapData {
     }
   }
 
+  smoothAdjacentPlainsElevation(tiles, MAP_SIZE);
+
   return {
     size: MAP_SIZE,
     seed: seedStr,
@@ -2387,3 +2395,85 @@ export function assignTerritories(map: MapData, nations: NationState[]): void {
     t.nationId = bestNation;
   }
 }
+
+/**
+ * ver.0.30：隣接する平原（plains）同士の標高差を 0.5 以下に保つ（1.0以上の段差を解消）
+ * 0.5刻みのグリッド値を保ちつつ収束するまで反復平滑化する
+ */
+export function smoothAdjacentPlainsElevation(tiles: TileData[], size: number): void {
+  const SEA_LEVEL = GAME_CONFIG.map.seaLevel;
+  const MAX_DIFF = 0.5;
+  const maxPasses = 48;
+  for (let pass = 0; pass < maxPasses; pass++) {
+    let changed = false;
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const idx = z * size + x;
+        const a = tiles[idx];
+        if (a.biome !== 'plains') continue;
+        // 4近傍の平原同士を確認し、差が1.0以上なら高い方を0.5下げ、低い方を0.5上げず整合的に寄せる
+        if (x + 1 < size) {
+          const b = tiles[idx + 1];
+          if (b.biome === 'plains') {
+            const diff = a.height - b.height;
+            if (Math.abs(diff) > MAX_DIFF + 1e-4) {
+              const targetMid = snapHalf((a.height + b.height) * 0.5);
+              if (diff > 0) {
+                a.height = Math.max(SEA_LEVEL, Math.min(a.height - 0.5, targetMid + 0.5));
+                if (a.height - b.height > MAX_DIFF + 1e-4) {
+                  b.height = Math.max(SEA_LEVEL, a.height - 0.5);
+                }
+              } else {
+                b.height = Math.max(SEA_LEVEL, Math.min(b.height - 0.5, targetMid + 0.5));
+                if (b.height - a.height > MAX_DIFF + 1e-4) {
+                  a.height = Math.max(SEA_LEVEL, b.height - 0.5);
+                }
+              }
+              changed = true;
+            }
+          }
+        }
+        if (z + 1 < size) {
+          const b = tiles[idx + size];
+          if (b.biome === 'plains') {
+            const diff = a.height - b.height;
+            if (Math.abs(diff) > MAX_DIFF + 1e-4) {
+              const targetMid = snapHalf((a.height + b.height) * 0.5);
+              if (diff > 0) {
+                a.height = Math.max(SEA_LEVEL, Math.min(a.height - 0.5, targetMid + 0.5));
+                if (a.height - b.height > MAX_DIFF + 1e-4) {
+                  b.height = Math.max(SEA_LEVEL, a.height - 0.5);
+                }
+              } else {
+                b.height = Math.max(SEA_LEVEL, Math.min(b.height - 0.5, targetMid + 0.5));
+                if (b.height - a.height > MAX_DIFF + 1e-4) {
+                  a.height = Math.max(SEA_LEVEL, b.height - 0.5);
+                }
+              }
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  // 平滑化した平原タイルの slope / buildable を再計算
+  for (let z = 0; z < size; z++) {
+    for (let x = 0; x < size; x++) {
+      const idx = z * size + x;
+      const t = tiles[idx];
+      let maxDiff = 0;
+      if (x > 0) maxDiff = Math.max(maxDiff, Math.abs(t.height - tiles[idx - 1].height));
+      if (x < size - 1) maxDiff = Math.max(maxDiff, Math.abs(t.height - tiles[idx + 1].height));
+      if (z > 0) maxDiff = Math.max(maxDiff, Math.abs(t.height - tiles[idx - size].height));
+      if (z < size - 1) maxDiff = Math.max(maxDiff, Math.abs(t.height - tiles[idx + size].height));
+      t.slope = maxDiff;
+      if (t.biome === 'plains' || t.biome === 'forest' || t.biome === 'sand') {
+        t.buildable = maxDiff === 0;
+      }
+    }
+  }
+}
+

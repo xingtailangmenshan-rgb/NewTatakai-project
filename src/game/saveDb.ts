@@ -179,6 +179,7 @@ export interface SavedGameData {
     levels: Record<WeaponType, number>;
     queue: Array<{ id: string; weapon: WeaponType; targetLevel: number; remainingHours: number; totalHours: number }>;
   };
+  pendingResearchReveal?: Array<{ weapon: WeaponType; level: number }>;
   lastMealSlotKey?: string;
   attackFormation?: FormationType;
   defenseFormation?: FormationType;

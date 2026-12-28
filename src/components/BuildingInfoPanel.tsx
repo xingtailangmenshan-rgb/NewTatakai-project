@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, Trash2, X } from 'lucide-react';
+import { BookOpen, Megaphone, Trash2, X } from 'lucide-react';
 import { gameAudio } from '../game/audio';
-import { GAME_CONFIG, type ResourceKey, type WeaponType } from '../game/config';
+import { GAME_CONFIG, normalizeWeaponType, type ResourceKey, type WeaponType } from '../game/config';
 import type {
   ImmigrantQueueItem,
   SelectedBuildingSnapshot,
@@ -23,7 +23,7 @@ interface BuildingInfoPanelProps {
   weaponResearch: WeaponResearchState;
   immigrantQueue: ImmigrantQueueItem[];
   onTrainSoldier: (weapon: WeaponType, buildingId: string) => void;
-  onStartWeaponResearch: (weapon: WeaponType) => void;
+  onOpenResearchModal: () => void;
   onRallyBarracks: (buildingId: string) => void;
   onInviteImmigrant: () => void;
   onDemolish: (buildingId: string) => void;
@@ -31,10 +31,10 @@ interface BuildingInfoPanelProps {
 }
 
 const RESOURCE_LABEL: Record<ResourceKey, string> = {
-  gold: 'ゴールド',
-  food: '食糧',
-  wood: '木',
-  stone: '石',
+  gold: '金',
+  food: '食料',
+  wood: '木材',
+  stone: '石材',
 };
 
 function formatMmSs(hours: number): string {
@@ -57,13 +57,13 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
   weaponResearch,
   immigrantQueue,
   onTrainSoldier,
-  onStartWeaponResearch,
+  onOpenResearchModal,
   onRallyBarracks,
   onInviteImmigrant,
   onDemolish,
   onClose,
 }) => {
-  const [selectedWeapon, setSelectedWeapon] = useState<WeaponType>('spear');
+  const [selectedWeapon, setSelectedWeapon] = useState<WeaponType>('sword');
   const [confirmDemolish, setConfirmDemolish] = useState(false);
   const hpPct = Math.max(0, Math.min(100, (building.hp / Math.max(1, building.maxHp)) * 100));
   const canDemolish = building.isPlayer && building.type !== 'capital';
@@ -104,18 +104,26 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
     if (!building.canResearchWeapons) return;
     const onResearchKey = (e: KeyboardEvent) => {
       if (document.activeElement?.tagName === 'INPUT') return;
-      const map: Record<string, WeaponType> = { '1': 'spear', '2': 'sword', '3': 'bow' };
-      const wt = map[e.key];
-      if (!wt) return;
-      e.preventDefault();
-      onStartWeaponResearch(wt);
+      if (e.key === 'r' || e.key === 'R' || e.key === 'Enter') {
+        e.preventDefault();
+        gameAudio.play('ui_confirm', 'BuildingInfoPanel.openResearchModal(key)');
+        onOpenResearchModal();
+      }
     };
     window.addEventListener('keydown', onResearchKey);
     return () => window.removeEventListener('keydown', onResearchKey);
-  }, [building.canResearchWeapons, onStartWeaponResearch]);
+  }, [building.canResearchWeapons, onOpenResearchModal]);
 
+  const normSelectedWeapon = normalizeWeaponType(selectedWeapon);
   const availableRecruits = Math.max(0, recruitCount - trainingQueue.length);
-  const selectedWeaponLv = weaponResearch.levels[selectedWeapon] ?? 0;
+  const selectedWeaponLv = Math.max(
+    weaponResearch.levels[normSelectedWeapon] ?? 0,
+    normSelectedWeapon === 'sword' ? weaponResearch.levels.spear ?? 0 : 0
+  );
+  const selectedTierMeta =
+    selectedWeaponLv > 0
+      ? GAME_CONFIG.weaponResearch.tiers[normSelectedWeapon].find((t) => t.level === selectedWeaponLv)
+      : undefined;
   const isSelectedWeaponResearched = selectedWeaponLv >= 1;
   const canTrain =
     building.canTrainSoldiers &&
@@ -350,94 +358,44 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
           </div>
         )}
 
-        {/* 鍛冶屋：武器研究・レベルアップ（キーボード 1/2/3・タッチ対応） */}
+        {/* 鍛冶屋：ver.0.30「研究」ボタンで3Dカード研究画面を開く（タッチ・Rキー/Enter対応） */}
         {building.canResearchWeapons && (
           <div className="border-t border-[#342f26] pt-2">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-[#f5cb5c]">
-              <span>武器研究・強化（キー 1/2/3）</span>
-              <span className="text-[9px] font-normal text-[#a89f8e]">研究枠 {weaponResearch.queue.length}</span>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              {(['spear', 'sword', 'bow'] as WeaponType[]).map((wt, idx) => {
-                const wc = GAME_CONFIG.weapons[wt];
-                const curLv = weaponResearch.levels[wt] ?? 0;
-                const nextLv = curLv + 1;
-                const tier = GAME_CONFIG.weaponResearch.tiers[wt].find((t) => t.level === nextLv);
-                const activeItem = weaponResearch.queue.find((q) => q.weapon === wt);
-                const canAfford = tier
-                  ? (Object.entries(tier.cost) as Array<[ResourceKey, number]>).every(
-                      ([k, v]) => (resources[k] ?? 0) >= (v ?? 0)
-                    )
-                  : false;
-                const costText = tier
-                  ? (Object.entries(tier.cost) as Array<[ResourceKey, number]>)
-                      .map(([k, v]) => `${RESOURCE_LABEL[k]}${v}`)
-                      .join(' · ')
-                  : '';
-                const pct = activeItem
-                  ? Math.max(
-                      0,
-                      Math.min(100, ((activeItem.totalHours - activeItem.remainingHours) / activeItem.totalHours) * 100)
-                    )
+            {weaponResearch.queue.length > 0 && (() => {
+              const active = weaponResearch.queue[0];
+              const nw = normalizeWeaponType(active.weapon);
+              const tMeta = GAME_CONFIG.weaponResearch.tiers[nw].find((t) => t.level === active.targetLevel);
+              const pct =
+                active.totalHours > 0
+                  ? Math.max(0, Math.min(100, ((active.totalHours - active.remainingHours) / active.totalHours) * 100))
                   : 0;
-                return (
-                  <div key={wt} className="border border-[#383228] bg-[#24211c] p-2">
-                    <div className="flex items-center justify-between gap-1 text-[11px]">
-                      <span className="font-bold text-[#f7f1e3]">
-                        [{idx + 1}] {wc.name}
-                      </span>
-                      <span
-                        className={`px-1 py-0.5 text-[9px] font-bold ${
-                          curLv > 0 ? 'bg-[#2a3f28] text-[#88df84]' : 'bg-[#3a2824] text-[#fca5a5]'
-                        }`}
-                      >
-                        {curLv > 0 ? `Lv.${curLv}` : '未研究'}
-                      </span>
-                    </div>
-                    {activeItem ? (
-                      <div className="mt-1">
-                        <div className="flex items-center justify-between text-[10px] text-[#f5cb5c] tabular-nums">
-                          <span>Lv.{activeItem.targetLevel} 研究中</span>
-                          <span>{formatMmSs(activeItem.remainingHours)}</span>
-                        </div>
-                        <div className="mt-0.5 h-1.5 w-full bg-[#151310]">
-                          <div className="h-full bg-[#eab308]" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    ) : tier ? (
-                      <>
-                        <div className="mt-1 text-[10px] text-[#c7beae] tabular-nums">
-                          次: Lv.{tier.level}（{tier.label}）
-                          {tier.atkBonus > 0 ? ` · 攻撃+${tier.atkBonus}` : ''}
-                          <br />
-                          費用：{costText} · 所要{tier.hours}時間
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onStartWeaponResearch(wt)}
-                          disabled={!canAfford || weaponResearch.queue.length > 0}
-                          className="mc-btn mc-btn-primary mt-1.5 h-8 w-full cursor-pointer text-[11px] font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {weaponResearch.queue.length > 0
-                            ? '他の研究が進行中'
-                            : !canAfford
-                              ? '資源不足'
-                              : curLv === 0
-                                ? `${wc.name}を研究する`
-                                : `Lv.${tier.level}へ強化する`}
-                        </button>
-                      </>
-                    ) : (
-                      <div className="mt-1 text-[10px] font-bold text-[#88df84]">最大レベル到達</div>
-                    )}
+              return (
+                <div className="mb-2 border border-[#5a4a2a] bg-[#241f15] px-2.5 py-2">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-[#f5cb5c] tabular-nums">
+                    <span>{tMeta?.unitName ?? '研究'}（Lv.{active.targetLevel}）</span>
+                    <span>{formatMmSs(active.remainingHours)}</span>
                   </div>
-                );
-              })}
-            </div>
+                  <div className="mt-1 h-1.5 w-full bg-[#151310]">
+                    <div className="h-full bg-[#eab308]" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={() => {
+                gameAudio.play('ui_confirm', 'BuildingInfoPanel.openResearchModal(click)');
+                onOpenResearchModal();
+              }}
+              className="mc-btn mc-btn-primary flex h-11 w-full cursor-pointer items-center justify-center gap-2 text-sm font-bold tracking-wider text-[#fffaf0]"
+            >
+              <BookOpen className="h-4 w-4" />
+              <span>研究（R）</span>
+            </button>
           </div>
         )}
 
-        {/* 兵舎：武器を選んで雑兵を兵士へ訓練 ＋ 召集 */}
+        {/* 兵舎：統合兵科を選んで雑兵を兵士へ訓練 ＋ 召集 */}
         {building.canTrainSoldiers && (
           <div className="border-t border-[#342f26] pt-2">
             <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -461,28 +419,33 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-2 gap-1.5">
               {GAME_CONFIG.weaponOrder.map((wt) => {
                 const wc = GAME_CONFIG.weapons[wt];
-                const lv = weaponResearch.levels[wt] ?? 0;
-                const active = selectedWeapon === wt;
+                const lv = Math.max(
+                  weaponResearch.levels[wt] ?? 0,
+                  wt === 'sword' ? weaponResearch.levels.spear ?? 0 : 0
+                );
+                const tMeta =
+                  lv > 0 ? GAME_CONFIG.weaponResearch.tiers[wt].find((t) => t.level === lv) : undefined;
+                const active = normSelectedWeapon === wt;
                 return (
                   <button
                     key={wt}
                     type="button"
                     onClick={() => {
-                      gameAudio.play('ui_confirm', `BuildingInfoPanel.tsx（武器選択:${wt}）`);
+                      gameAudio.play('ui_confirm', `BuildingInfoPanel.tsx（兵科選択:${wt}）`);
                       setSelectedWeapon(wt);
                     }}
-                    className={`cursor-pointer border py-1.5 text-center text-xs font-bold transition-colors ${
+                    className={`cursor-pointer border px-2 py-2 text-center text-xs font-bold transition-colors ${
                       active
                         ? 'border-[#eab308] bg-[#362f1f] text-[#fffaf0]'
                         : 'border-[#3a342b] bg-[#24211c] text-[#c7beae] hover:border-[#8f7a53]'
                     }`}
                   >
-                    <div>{wc.name}</div>
+                    <div>{tMeta?.unitName ?? wc.name}</div>
                     <div className={`text-[9px] ${lv > 0 ? 'text-[#88df84]' : 'text-[#fca5a5]'}`}>
-                      {lv > 0 ? `Lv.${lv}` : '要研究'}
+                      {lv > 0 ? `${tMeta?.era ?? ''} Lv.${lv}` : '要研究'}
                     </div>
                   </button>
                 );
@@ -492,23 +455,27 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
             <dl className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-0.5 border border-[#332e25] bg-[#24211c] px-2 py-1.5 text-[10px] tabular-nums">
               <div className="flex justify-between">
                 <dt className="text-[#9e9585]">射程</dt>
-                <dd className="text-[#f3efe6]">{wCfg.range}マス</dd>
+                <dd className="text-[#f3efe6]">
+                  {(wCfg.range * (selectedTierMeta?.rangeMult ?? 1)).toFixed(1)}マス
+                </dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-[#9e9585]">扇角</dt>
-                <dd className="text-[#f3efe6]">{wCfg.arcDeg}°</dd>
+                <dt className="text-[#9e9585]">視界</dt>
+                <dd className="text-[#f3efe6]">
+                  {(GAME_CONFIG.vision.range * (selectedTierMeta?.visionMult ?? 1)).toFixed(0)}マス
+                </dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-[#9e9585]">攻撃力</dt>
                 <dd className="text-[#f5cb5c]">
-                  {wCfg.damage +
-                    (GAME_CONFIG.weaponResearch.tiers[selectedWeapon].find((t) => t.level === selectedWeaponLv)
-                      ?.atkBonus ?? 0)}
+                  {wCfg.damage + (selectedTierMeta?.atkBonus ?? 0)}
                 </dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-[#9e9585]">間隔</dt>
-                <dd className="text-[#f3efe6]">{wCfg.cooldownSecAt1x}秒</dd>
+                <dd className="text-[#f3efe6]">
+                  {(wCfg.cooldownSecAt1x * (selectedTierMeta?.cooldownMult ?? 1)).toFixed(1)}秒
+                </dd>
               </div>
             </dl>
 
@@ -520,7 +487,7 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
 
             <button
               type="button"
-              onClick={() => onTrainSoldier(selectedWeapon, building.id)}
+              onClick={() => onTrainSoldier(normSelectedWeapon, building.id)}
               disabled={!canTrain}
               className="mc-btn mc-btn-primary mt-2 h-9 w-full cursor-pointer text-xs font-bold text-[#fffaf0] disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -528,7 +495,7 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                 ? `${wCfg.name}は鍛冶屋で要研究`
                 : availableRecruits <= 0
                   ? '雑兵がいません（職業で割当）'
-                  : `${wCfg.name}兵を1人訓練する`}
+                  : `${selectedTierMeta?.unitName ?? wCfg.name}を1人訓練する`}
             </button>
 
             {trainingQueue.length > 0 && (
@@ -542,7 +509,7 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
                     <div key={item.id} className="border border-[#383228] bg-[#24211c] px-2 py-1">
                       <div className="flex items-center justify-between text-[10px] tabular-nums">
                         <span>
-                          {GAME_CONFIG.weapons[item.weapon].name}兵（{idx === 0 ? '訓練中' : '待機'}）
+                          {GAME_CONFIG.weapons[normalizeWeaponType(item.weapon)].name}（{idx === 0 ? '訓練中' : '待機'}）
                         </span>
                         <span className="text-[#f5cb5c]">{formatMmSs(item.remainingHours)}</span>
                       </div>

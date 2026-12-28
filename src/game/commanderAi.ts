@@ -479,3 +479,91 @@ export function describeWarCondition(wc: WarCondition, nationNameById: (id: numb
   const tName = nationNameById(wc.target);
   return `${tName}: 自兵≥${wc.myTroopsMin} / 敵兵≤${wc.enemyTroopsMax} / 食糧≥${wc.foodMin}${wc.met ? '（成立）' : ''}`;
 }
+
+export type UnemployedExpansionAction =
+  | 'defense'
+  | 'missingResource'
+  | 'militaryInfra'
+  | 'roads';
+
+/**
+ * ver.0.30：他国の思考タイミングを国ごとに均等分散させ、同一フレームでの同時実行を防止
+ */
+export function getStaggeredAiOffsetHours(
+  nationOrderIndex: number,
+  totalEnemyNations: number,
+  intervalHours: number
+): number {
+  const count = Math.max(1, totalEnemyNations);
+  const idx = ((nationOrderIndex % count) + count) % count;
+  return (idx / count) * intervalHours;
+}
+
+/**
+ * ver.0.30：無職が人口の20%を超えたときの4行動優先順を
+ * 指揮官性格（猛将・守将・謀将・知将）と現在状況から動的に決定（先頭が最優先）
+ */
+export function computeUnemployedExpansionOrder(
+  personality: '猛将' | '知将' | '謀将' | '守将',
+  ctx: {
+    underThreat: boolean;
+    lowFood: boolean;
+    lowWood: boolean;
+    lowStone: boolean;
+    needsBarracksOrSmith: boolean;
+    roadCount: number;
+    buildingCount: number;
+  }
+): UnemployedExpansionAction[] {
+  const scores: Record<UnemployedExpansionAction, number> = {
+    defense: 50,
+    missingResource: 50,
+    militaryInfra: 50,
+    roads: 40,
+  };
+
+  // 性格ごとの基本傾向
+  if (personality === '猛将') {
+    scores.militaryInfra += 32;
+    scores.defense += 14;
+    scores.missingResource += 10;
+    scores.roads += 2;
+  } else if (personality === '守将') {
+    scores.defense += 36;
+    scores.missingResource += 18;
+    scores.militaryInfra += 12;
+    scores.roads += 8;
+  } else if (personality === '謀将') {
+    scores.missingResource += 28;
+    scores.militaryInfra += 22;
+    scores.roads += 12;
+    scores.defense += 6;
+  } else {
+    // 知将
+    scores.missingResource += 24;
+    scores.roads += 24;
+    scores.defense += 18;
+    scores.militaryInfra += 16;
+  }
+
+  // 状況による動的補正
+  if (ctx.underThreat) {
+    scores.defense += 45;
+    scores.militaryInfra += 20;
+  }
+  if (ctx.lowFood) scores.missingResource += 38;
+  if (ctx.lowWood) scores.missingResource += 30;
+  if (ctx.lowStone) scores.missingResource += 22;
+  if (ctx.needsBarracksOrSmith) scores.militaryInfra += 22;
+  if (ctx.roadCount < Math.max(4, ctx.buildingCount * 1.5)) scores.roads += 18;
+
+  const list: UnemployedExpansionAction[] = [
+    'defense',
+    'missingResource',
+    'militaryInfra',
+    'roads',
+  ];
+  list.sort((a, b) => scores[b] - scores[a]);
+  return list;
+}
+

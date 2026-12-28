@@ -205,6 +205,82 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
               textEl = document.createElement('span');
               el.appendChild(icon);
               el.appendChild(textEl);
+            } else if (lb.kind === 'immigrantGauge') {
+              // ver.0.30：宮廷頭上の移民ゲージ（文字なし・人アイコン＋ゲージのみ）
+              el.className =
+                'flex items-center gap-1.5 rounded-sm border border-[#7fd17c]/85 bg-[#151814]/92 px-1.5 py-1 shadow-md';
+              const ns = 'http://www.w3.org/2000/svg';
+              const svg = document.createElementNS(ns, 'svg');
+              svg.setAttribute('viewBox', '0 0 24 24');
+              svg.setAttribute('width', '13');
+              svg.setAttribute('height', '13');
+              svg.setAttribute('fill', '#88df84');
+              const head = document.createElementNS(ns, 'circle');
+              head.setAttribute('cx', '12');
+              head.setAttribute('cy', '7.5');
+              head.setAttribute('r', '4');
+              const body = document.createElementNS(ns, 'path');
+              body.setAttribute('d', 'M5 20c0-3.6 3.1-6.2 7-6.2s7 2.6 7 6.2z');
+              svg.appendChild(head);
+              svg.appendChild(body);
+              const barWrap = document.createElement('div');
+              barWrap.className = 'h-1.5 w-14 bg-[#2e352c]';
+              fillEl = document.createElement('div');
+              fillEl.className = 'h-full bg-[#4ade80]';
+              barWrap.appendChild(fillEl);
+              el.appendChild(svg);
+              el.appendChild(barWrap);
+            } else if (lb.kind === 'researchGauge') {
+              // ver.0.30：鍛冶屋頭上の研究残り時間ゲージ（文字なし）
+              el.className =
+                'flex items-center gap-1.5 rounded-sm border border-[#eab308]/90 bg-[#1a1712]/94 px-1.5 py-1 shadow-md';
+              const barWrap = document.createElement('div');
+              barWrap.className = 'h-1.5 w-16 bg-[#332c20]';
+              fillEl = document.createElement('div');
+              fillEl.className = 'h-full bg-[#facc15]';
+              barWrap.appendChild(fillEl);
+              el.appendChild(barWrap);
+            } else if (lb.kind === 'barracksTrainGauge') {
+              // ver.0.30：兵舎頭上の兵士訓練残り時間ゲージ（文字なし・剣アイコン＋ゲージ）
+              el.className =
+                'flex items-center gap-1.5 rounded-sm border border-[#60a5fa]/90 bg-[#141923]/94 px-1.5 py-1 shadow-md';
+              const ns = 'http://www.w3.org/2000/svg';
+              const svg = document.createElementNS(ns, 'svg');
+              svg.setAttribute('viewBox', '0 0 24 24');
+              svg.setAttribute('width', '13');
+              svg.setAttribute('height', '13');
+              svg.setAttribute('fill', 'none');
+              svg.setAttribute('stroke', '#93c5fd');
+              svg.setAttribute('stroke-width', '2.2');
+              svg.setAttribute('stroke-linecap', 'round');
+              const p1 = document.createElementNS(ns, 'path');
+              p1.setAttribute('d', 'M14.5 17.5L3 6V3h3l11.5 11.5M13 19l6-6M16 16l4 4M19 21l2-2');
+              svg.appendChild(p1);
+              const barWrap = document.createElement('div');
+              barWrap.className = 'h-1.5 w-14 bg-[#222a38]';
+              fillEl = document.createElement('div');
+              fillEl.className = 'h-full bg-[#60a5fa]';
+              barWrap.appendChild(fillEl);
+              el.appendChild(svg);
+              el.appendChild(barWrap);
+            } else if (lb.kind === 'researchComplete') {
+              // ver.0.30：鍛冶屋頭上の黄色い完了アイコン（鍛冶屋を開くまで継続表示）
+              el.className =
+                'flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#fff7cc] bg-[#eab308] text-[#1f1806] shadow-[0_0_12px_rgba(250,204,21,0.85)] animate-bounce';
+              const ns = 'http://www.w3.org/2000/svg';
+              const svg = document.createElementNS(ns, 'svg');
+              svg.setAttribute('viewBox', '0 0 24 24');
+              svg.setAttribute('width', '16');
+              svg.setAttribute('height', '16');
+              svg.setAttribute('fill', 'none');
+              svg.setAttribute('stroke', '#1f1806');
+              svg.setAttribute('stroke-width', '3');
+              svg.setAttribute('stroke-linecap', 'round');
+              svg.setAttribute('stroke-linejoin', 'round');
+              const check = document.createElementNS(ns, 'path');
+              check.setAttribute('d', 'M20 6L9 17l-5-5');
+              svg.appendChild(check);
+              el.appendChild(svg);
             } else {
               el.className =
                 'whitespace-nowrap px-2 py-0.5 text-xs font-bold tracking-wider text-white shadow-sm';
@@ -259,12 +335,19 @@ export const FloatingLabelsLayer = React.forwardRef<FloatingLabelsLayerHandle>((
               node.fillEl.style.width = nextWidth;
               node.lastWidth = nextWidth;
             }
-          } else if (lb.kind === 'hp') {
-            const nextWidth = `${Math.round(lb.progress * 100)}%`;
+          } else if (
+            lb.kind === 'hp' ||
+            lb.kind === 'immigrantGauge' ||
+            lb.kind === 'researchGauge' ||
+            lb.kind === 'barracksTrainGauge'
+          ) {
+            const nextWidth = `${Math.round(Math.max(0, Math.min(1, lb.progress)) * 100)}%`;
             if (node.fillEl && node.lastWidth !== nextWidth) {
               node.fillEl.style.width = nextWidth;
               node.lastWidth = nextWidth;
             }
+          } else if (lb.kind === 'researchComplete') {
+            // 完了アイコンは固定表示のため更新不要
           } else if (
             lb.kind === 'storageFull' ||
             lb.kind === 'marketStockout' ||

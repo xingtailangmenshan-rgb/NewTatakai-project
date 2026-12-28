@@ -359,7 +359,11 @@ export interface FloatingLabel {
     | 'marketStockout'
     | 'hunger'
     | 'marketSale'
-    | 'constructionSupply';
+    | 'constructionSupply'
+    | 'immigrantGauge'
+    | 'researchGauge'
+    | 'researchComplete'
+    | 'barracksTrainGauge';
   color?: string;
   fullResources?: ResourceKey[];
   supplyItems?: Array<{ resource: ResourceKey; supplied: number; required: number }>;
@@ -534,6 +538,8 @@ export interface GameSnapshot {
   }>;
   trainingQueue: TrainingItem[];
   weaponResearch: WeaponResearchState;
+  pendingResearchReveal?: Array<{ weapon: WeaponType; level: number }>;
+  researchRevealModal?: { weapon: WeaponType; level: number } | null;
   immigrantQueue: ImmigrantQueueItem[];
   activeBuildType: BuildingType | null;
   buildRotation: number;

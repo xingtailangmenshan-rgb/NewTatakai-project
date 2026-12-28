@@ -551,6 +551,45 @@ export function createTerrainVisuals(
     }
   }
 
+  // ver.0.30：山性の岩は山の麓から6マス以内（BFS距離）
+  const mountainRadius = GAME_CONFIG.economy.rockMountainBaseRadius ?? 6;
+  const mountainDist = new Int16Array(size * size);
+  mountainDist.fill(-1);
+  qHead = 0;
+  qTail = 0;
+  for (let z = 0; z < size; z++) {
+    for (let x = 0; x < size; x++) {
+      const idx = z * size + x;
+      const t = map.tiles[idx];
+      if (t.biome === 'mountain' || t.biome === 'snow') {
+        mountainDist[idx] = 0;
+        bfsQueue[qTail++] = idx;
+      }
+    }
+  }
+  while (qHead < qTail) {
+    const idx = bfsQueue[qHead++];
+    const d = mountainDist[idx];
+    if (d >= mountainRadius) continue;
+    const x = idx % size;
+    const z = (idx - x) / size;
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dz] of dirs) {
+      const nx = x + dx;
+      const nz = z + dz;
+      if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+      const nIdx = nz * size + nx;
+      if (mountainDist[nIdx] !== -1) continue;
+      mountainDist[nIdx] = d + 1;
+      bfsQueue[qTail++] = nIdx;
+    }
+  }
+
   const waterRockCandidates: Array<{ x: number; z: number; bankElev: number }> = [];
   const mountainRockCandidates: Array<{ x: number; z: number }> = [];
   for (let z = 1; z < size - 1; z++) {
@@ -563,18 +602,7 @@ export function createTerrainVisuals(
       if (riverDist[idx] >= 1 && riverDist[idx] <= waterRadius) {
         waterRockCandidates.push({ x, z, bankElev: riverBankElev[idx] });
       }
-      let touchesMountain = false;
-      for (let dz = -1; dz <= 1 && !touchesMountain; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dz === 0) continue;
-          const nt = map.tiles[(z + dz) * size + (x + dx)];
-          if (nt.biome === 'mountain' || nt.biome === 'snow') {
-            touchesMountain = true;
-            break;
-          }
-        }
-      }
-      if (touchesMountain) {
+      if (mountainDist[idx] >= 1 && mountainDist[idx] <= mountainRadius) {
         mountainRockCandidates.push({ x, z });
       }
     }

@@ -30,6 +30,13 @@ export type AssignableJob = 'farmer' | 'lumberjack' | 'miner' | 'fisherman' | 'c
 
 export type WeaponType = 'sword' | 'spear' | 'bow';
 
+/** ver.0.30：剣と槍を1兵科（sword）へ統合しつつ、旧セーブ互換で spear を受理 */
+export function normalizeWeaponType(w: WeaponType): 'sword' | 'bow' {
+  return w === 'bow' ? 'bow' : 'sword';
+}
+
+export type WeaponVisualKind = 'sword' | 'spear' | 'bow' | 'gun';
+
 export type FormationType = 'line' | 'wedge' | 'crane';
 
 export type MarchStyle =
@@ -167,7 +174,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.29',
+  version: '0.30',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -287,13 +294,16 @@ export const GAME_CONFIG = {
     rockMineHours: 1.0, // 旧互換既定値（種類1）
     rockRegrowthDays: 20, // 旧互換（指示書17で再生廃止）
     rockRegrowthHours: 20 * 24,
-    rockWaterCap: 200, // 指示書17：水源性の岩の上限
-    rockMountainCap: 100, // 指示書17：山性の岩の上限
-    rockWaterInitial: 66, // 指示書17：初期配置（上限の1/3）
-    rockMountainInitial: 33, // 指示書17：初期配置（上限の1/3）
-    rockWaterDailySpawn: 15, // 指示書17：1日ごとの生成数
-    rockMountainDailySpawn: 8, // 指示書17：1日ごとの生成数
-    rockWaterRiverRadius: 6, // 指示書17：川から6マス以内
+    rockWaterCap: 300, // ver.0.30：水源性の岩の上限300
+    rockMountainCap: 300, // ver.0.30：山性の岩の上限300
+    rockWaterInitial: 100, // ver.0.30：初期配置（上限の1/3）
+    rockMountainInitial: 100, // ver.0.30：初期配置（上限の1/3）
+    rockWaterSpawnPer2Days: 60, // ver.0.30：2日に60個生成
+    rockMountainSpawnPer2Days: 50, // ver.0.30：2日に50個生成
+    rockWaterDailySpawn: 30, // 互換用（1日あたり平均）
+    rockMountainDailySpawn: 25, // 互換用（1日あたり平均）
+    rockWaterRiverRadius: 7, // ver.0.30：川から7マス以内
+    rockMountainBaseRadius: 6, // ver.0.30：山の麓から6マス以内
     rockCarryMax: 20, // 指示書17：1回の携行上限
     rockTypes: {
       1: { w: 1, d: 1, stone: 10, mineHours: 1.0 },
@@ -446,64 +456,206 @@ export const GAME_CONFIG = {
 
   assignableJobOrder: ['farmer', 'lumberjack', 'miner', 'fisherman', 'carrier', 'merchant', 'soldier'] as AssignableJob[],
 
-  // === 武器スペック ===
+  // === 武器スペック（ver.0.30：剣・槍を1兵科へ統合し3段階の時代進化） ===
   weapons: {
     sword: {
       type: 'sword',
-      name: '剣',
+      name: '剣・槍兵',
       range: 1.5,
       arcDeg: 120,
       cooldownSecAt1x: 1.0,
-      damage: 10,
+      damage: 12,
     },
     spear: {
       type: 'spear',
-      name: '槍',
-      range: 2.5,
-      arcDeg: 45,
-      cooldownSecAt1x: 1.5,
-      damage: 14,
+      name: '剣・槍兵',
+      range: 1.5,
+      arcDeg: 120,
+      cooldownSecAt1x: 1.0,
+      damage: 12,
     },
     bow: {
       type: 'bow',
-      name: '弓',
+      name: '弓兵',
       range: 6.0,
       arcDeg: 30,
       cooldownSecAt1x: 2.0,
-      damage: 8,
+      damage: 10,
     },
   } as Record<WeaponType, WeaponConfig>,
 
-  weaponOrder: ['sword', 'spear', 'bow'] as WeaponType[],
+  weaponOrder: ['sword', 'bow'] as WeaponType[],
 
-  // === 鍛冶屋：武器研究・レベルアップ（ver.0.29 / DomiNations風） ===
+  // === 鍛冶屋：武器研究・レベルアップ（ver.0.30：平安→江戸→明治初期） ===
   weaponResearch: {
     maxLevel: 3,
-    // 基準：槍Lv1研究 = 食糧100・12時間。他武器・上位Lvは性能・時代に応じた費用と時間
     tiers: {
-      spear: [
-        { level: 1, cost: { food: 100 }, hours: 12, atkBonus: 0, label: '槍術解放' },
-        { level: 2, cost: { food: 140, wood: 40 }, hours: 16, atkBonus: 4, label: '鍛造槍 I' },
-        { level: 3, cost: { food: 200, stone: 40 }, hours: 22, atkBonus: 9, label: '精鋭長槍 II' },
-      ],
       sword: [
-        { level: 1, cost: { food: 120, stone: 20 }, hours: 14, atkBonus: 0, label: '刀鍛冶解放' },
-        { level: 2, cost: { food: 160, stone: 40 }, hours: 18, atkBonus: 4, label: '業物打刀 I' },
-        { level: 3, cost: { food: 220, stone: 70 }, hours: 24, atkBonus: 8, label: '名刀鍛錬 II' },
+        {
+          level: 1,
+          era: '平安時代',
+          unitName: '直刀武士',
+          className: '近接兵科（剣）',
+          visualKind: 'sword',
+          cost: { food: 100 },
+          hours: 12,
+          atkBonus: 0,
+          rangeMult: 1.0,
+          visionMult: 1.0,
+          cooldownMult: 1.0,
+          label: '平安・剣術解放',
+          flavorDesc:
+            '平安の世より受け継がれた鍛冶の技で打ち上げた刀剣を携え、戦列の先頭に立つ武者。',
+        },
+        {
+          level: 2,
+          era: '江戸時代',
+          unitName: '長槍足軽',
+          className: '近接兵科（槍）',
+          visualKind: 'spear',
+          cost: { food: 150, wood: 40, stone: 20 },
+          hours: 16,
+          atkBonus: 6,
+          rangeMult: 1.45,
+          visionMult: 1.0,
+          cooldownMult: 1.1,
+          label: '江戸・長槍隊',
+          flavorDesc:
+            '太平の世に整えられた集団戦法を身につけ、揃いの長槍を掲げて陣を守る精鋭足軽。',
+        },
+        {
+          level: 3,
+          era: '明治時代初期',
+          unitName: '歩兵銃手',
+          className: '近接兵科（銃）',
+          visualKind: 'gun',
+          cost: { food: 220, stone: 80 },
+          hours: 22,
+          atkBonus: 16,
+          rangeMult: 3.0,
+          visionMult: 1.0,
+          cooldownMult: 1.0,
+          label: '明治・近代歩兵銃',
+          flavorDesc:
+            '文明開化の波とともに刀槍を置き、西洋式の新鋭小銃を手にして新時代を切り拓く歩兵。',
+        },
+      ],
+      spear: [
+        {
+          level: 1,
+          era: '平安時代',
+          unitName: '直刀武士',
+          className: '近接兵科（剣）',
+          visualKind: 'sword',
+          cost: { food: 100 },
+          hours: 12,
+          atkBonus: 0,
+          rangeMult: 1.0,
+          visionMult: 1.0,
+          cooldownMult: 1.0,
+          label: '平安・剣術解放',
+          flavorDesc:
+            '平安の世より受け継がれた鍛冶の技で打ち上げた刀剣を携え、戦列の先頭に立つ武者。',
+        },
+        {
+          level: 2,
+          era: '江戸時代',
+          unitName: '長槍足軽',
+          className: '近接兵科（槍）',
+          visualKind: 'spear',
+          cost: { food: 150, wood: 40, stone: 20 },
+          hours: 16,
+          atkBonus: 6,
+          rangeMult: 1.45,
+          visionMult: 1.0,
+          cooldownMult: 1.1,
+          label: '江戸・長槍隊',
+          flavorDesc:
+            '太平の世に整えられた集団戦法を身につけ、揃いの長槍を掲げて陣を守る精鋭足軽。',
+        },
+        {
+          level: 3,
+          era: '明治時代初期',
+          unitName: '歩兵銃手',
+          className: '近接兵科（銃）',
+          visualKind: 'gun',
+          cost: { food: 220, stone: 80 },
+          hours: 22,
+          atkBonus: 16,
+          rangeMult: 3.0,
+          visionMult: 1.0,
+          cooldownMult: 1.0,
+          label: '明治・近代歩兵銃',
+          flavorDesc:
+            '文明開化の波とともに刀槍を置き、西洋式の新鋭小銃を手にして新時代を切り拓く歩兵。',
+        },
       ],
       bow: [
-        { level: 1, cost: { food: 140, wood: 60 }, hours: 16, atkBonus: 0, label: '弓術解放' },
-        { level: 2, cost: { food: 180, wood: 90 }, hours: 20, atkBonus: 3, label: '強弓改良 I' },
-        { level: 3, cost: { food: 240, wood: 130, stone: 30 }, hours: 26, atkBonus: 7, label: '重藤弓術 II' },
+        {
+          level: 1,
+          era: '平安時代',
+          unitName: '和弓射手',
+          className: '遠距離兵科（弓）',
+          visualKind: 'bow',
+          cost: { food: 130, wood: 55 },
+          hours: 14,
+          atkBonus: 0,
+          rangeMult: 1.0,
+          visionMult: 1.0,
+          cooldownMult: 1.0,
+          label: '平安・弓術解放',
+          flavorDesc:
+            'しなる竹木の和弓を引き絞り、遠く離れた敵を静かに見定めて矢を放つ射手。',
+        },
+        {
+          level: 2,
+          era: '江戸時代',
+          unitName: '重藤弓隊',
+          className: '遠距離兵科（弓）',
+          visualKind: 'bow',
+          cost: { food: 180, wood: 90 },
+          hours: 18,
+          atkBonus: 5,
+          rangeMult: 1.15,
+          visionMult: 1.1,
+          cooldownMult: 1.0,
+          label: '江戸・強弓改良',
+          flavorDesc:
+            '幾重にも漆と籐を巻き重ねた強弓を操り、城壁の上からも戦況を支える熟練の弓隊。',
+        },
+        {
+          level: 3,
+          era: '明治時代初期',
+          unitName: '狙撃銃兵',
+          className: '遠距離兵科（銃）',
+          visualKind: 'gun',
+          cost: { food: 240, wood: 110, stone: 50 },
+          hours: 24,
+          atkBonus: 28,
+          rangeMult: 2.0,
+          visionMult: 2.0,
+          cooldownMult: 1.65,
+          label: '明治・長身狙撃銃',
+          flavorDesc:
+            '一発の精度にすべてを託し、遥かな水平線の彼方から的確に戦場を制する近代狙撃手。',
+        },
       ],
     } as Record<
       WeaponType,
       Array<{
         level: number;
+        era: string;
+        unitName: string;
+        className: string;
+        visualKind: WeaponVisualKind;
         cost: Partial<ResourceAmount>;
         hours: number;
         atkBonus: number;
+        rangeMult: number;
+        visionMult: number;
+        cooldownMult: number;
         label: string;
+        flavorDesc: string;
       }>
     >,
   },
@@ -663,7 +815,7 @@ export const GAME_CONFIG = {
     historyMaxEntries: 50, // 直近50件の呼び出し履歴を保持・保存
     playerSoldierSpikeDelta: 5, // 最近の出来事記録用のしきい値
     rallyCooldownHours: 24, // AI召集の最短間隔（ゲーム内1日）
-    actionIntervalHours: 1.0, // ゲーム内1時間ごとに1つ判断・実行
+    actionIntervalHours: 25 / 60, // ver.0.30：ゲーム内25分ごとに1回判断・実行
     initialSoldierTarget: 5, // 兵の目標数は5人から
     soldierTargetPerDay: 1, // ゲーム内1日ごとに+1人
     peaceDays: 3, // 開始から3日間はどの国も開戦・侵攻できない

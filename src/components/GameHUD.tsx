@@ -63,6 +63,7 @@ import { MuromachiClock } from './MuromachiClock';
 import { SaveLoadModal } from './SaveLoadModal';
 import { TopUtilityControls } from './TopUtilityModals';
 import { OpeningGuide, type GuideUiHighlight } from './OpeningGuide';
+import { ResearchModal, ResearchRevealModal } from './ResearchModal';
 import type { GameEngine } from '../game/engine';
 
 type DockTab = 'build' | 'jobs' | 'military' | 'research' | 'report' | null;
@@ -700,6 +701,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [guideHighlight, setGuideHighlight] = useState<GuideUiHighlight | null>(null);
   const [topModalPaused, setTopModalPaused] = useState(false);
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
+  const [researchModalOpen, setResearchModalOpen] = useState(false);
   const [perfCollapsed, setPerfCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('fs_perf_collapsed') === '1';
@@ -1654,7 +1656,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           weaponResearch={snap.weaponResearch}
           immigrantQueue={snap.immigrantQueue}
           onTrainSoldier={onTrainSoldier}
-          onStartWeaponResearch={onStartWeaponResearch}
+          onOpenResearchModal={() => setResearchModalOpen(true)}
           onRallyBarracks={onRallyBarracks}
           onInviteImmigrant={onInviteImmigrant}
           onDemolish={onDemolishBuilding}
@@ -3419,6 +3421,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           }}
         />
       )}
+
+      {/* ver.0.30：鍛冶屋「研究」画面（縦長3D兵士カード・タッチ＆キーボード両対応） */}
+      <ResearchModal
+        open={researchModalOpen}
+        weaponResearch={snap.weaponResearch}
+        resources={snap.resources}
+        onStartResearch={onStartWeaponResearch}
+        onClose={() => setResearchModalOpen(false)}
+      />
+
+      {/* ver.0.30：研究完了の黄色アイコン付き鍛冶屋を開いたときの祝福モーダル */}
+      <ResearchRevealModal
+        reveal={snap.researchRevealModal ?? null}
+        onClose={() => engineRef.current?.closeResearchRevealModal()}
+      />
     </div>
   );
 };
