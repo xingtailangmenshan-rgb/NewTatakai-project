@@ -64,6 +64,14 @@
   background: rgba(212, 175, 106, 0.65);
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Minecraft-inspired bevel button aesthetic blended with lacquer & stone */
 .mc-btn {
   background: linear-gradient(180deg, #4b4740 0%, #3a3731 55%, #2f2c27 100%);

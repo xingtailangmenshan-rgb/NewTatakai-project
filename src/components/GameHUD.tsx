@@ -1186,7 +1186,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         onTouchStart={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 overflow-x-auto">
+        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 sm:gap-3 overflow-x-auto">
           <div data-guide-id="guide-date" className="flex shrink-0 flex-col leading-tight">
             <span className="whitespace-nowrap text-xs font-bold tracking-wide text-[#f7f1e3] tabular-nums">
               {snap.year}年 {snap.month}月 {snap.day}日
@@ -3337,6 +3337,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </div>
 
                 {/* 各国カード一覧 */}
+                {(snap.diplomacy ?? []).length === 0 ? (
+                  <div className="border border-[#433b2e] bg-[#1b1814]/80 px-4 py-5 text-center text-[11px] text-[#cfc7b8]">
+                    首都（宮廷）を配置すると周辺諸国が出現し、交易協定・即時取引・贈物・不可侵・同盟・朝貢要求および開戦事由の確認ができるようになります。
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
                   {(snap.diplomacy ?? []).map((row) => {
                     const stanceColor =
@@ -3544,6 +3549,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     );
                   })}
                 </div>
+                )}
               </div>
             )}
 
