@@ -1,5 +1,5 @@
 import { getBuildingWorldSpan, getFisheryTileRoles } from './buildingFootprints';
-import { GAME_CONFIG, type BuildingType } from './config';
+import { GAME_CONFIG, type BuildingType, type EraIndex, type RulePersonality } from './config';
 import type {
   BuildingInstance,
   MapData,
@@ -11,12 +11,72 @@ import type {
   TownPlanWallTile,
 } from './types';
 
+/**
+ * Ver.0.34：地形適応型・非テンプレート都市計画エンジン
+ * - 周囲の地形（海・川・山・崖・湿地・森・岩脈）と敵国の方位・武将性格・シードを総合診断
+ * - 4つの都市形態（山城背水型 / 水郷湊町型 / 多郭要塞型 / 街道軍道型）を動的に選択・変形
+ * - 目的を持った階層道路網（幹線街道 → 街区通り → 資源搬出支線）を等高線に沿って敷設
+ * - 川・海・山・崖を天然の要害として接続し、城門・物見櫓・大弩砲が合理的射界を持つ城郭を設計
+ */
+
+export type TownMorphology =
+  | 'mountain_citadel'
+  | 'port_waterfront'
+  | 'bastion_ring'
+  | 'highway_hub';
+
+interface CardinalSurvey {
+  dx: number;
+  dz: number;
+  sea: number;
+  river: number;
+  mountain: number;
+  swamp: number;
+  forest: number;
+  flat: number;
+  openRun: number;
+}
+
+interface CapitalTerrainProfile {
+  sectors: CardinalSurvey[];
+  bestOpenSector: CardinalSurvey;
+  seaSector: CardinalSurvey | null;
+  riverSector: CardinalSurvey | null;
+  mountainSector: CardinalSurvey | null;
+  threatDx: number;
+  threatDz: number;
+  morphology: TownMorphology;
+  seedHash: number;
+}
+
 function idx(x: number, z: number, size: number): number {
   return z * size + x;
 }
 
 function inMap(x: number, z: number, size: number): boolean {
   return x >= 2 && z >= 2 && x < size - 2 && z < size - 2;
+}
+
+function seededRand(seed: number): () => number {
+  let s = (seed >>> 0) || 1;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 0xffffffff;
+  };
+}
+
+function isNaturalBarrierTile(map: MapData, tx: number, tz: number): boolean {
+  if (!inMap(tx, tz, map.size)) return true;
+  const t = map.tiles[idx(tx, tz, map.size)];
+  return (
+    t.biome === 'water' ||
+    t.isRiver ||
+    t.biome === 'snow' ||
+    t.surface === 'snow' ||
+    t.biome === 'mountain' ||
+    t.surface === 'rock' ||
+    t.slope > 0.52
+  );
 }
 
 function canBuildOnTile(
@@ -189,9 +249,132 @@ function rotationFacingRoad(
 }
 
 /**
- * 朱雀大路・大手筋・横大路の直交軸を敷く（斜めを使わず厳密に直角で美しい城下町グリッドを形成）
+ * 首都周囲4方位の地形を徹底調査し、その国ならではの都市形態を決定する
  */
-function traceOrthogonalAxis(
+function analyzeCapitalTerrain(
+  map: MapData,
+  nationId: number,
+  cx: number,
+  cz: number,
+  enemyCenters: Array<{ id: number; cx: number; cz: number }>,
+  personality?: RulePersonality
+): CapitalTerrainProfile {
+  const dirs: Array<[number, number]> = [
+    [0, 1],
+    [1, 0],
+    [0, -1],
+    [-1, 0],
+  ];
+  const sectors: CardinalSurvey[] = dirs.map(([dx, dz]) => {
+    let sea = 0;
+    let river = 0;
+    let mountain = 0;
+    let swamp = 0;
+    let forest = 0;
+    let flat = 0;
+    const crossX = dz !== 0 ? 1 : 0;
+    const crossZ = dx !== 0 ? 1 : 0;
+    for (let dist = 4; dist <= 26; dist += 2) {
+      for (let side = -10; side <= 10; side += 2) {
+        const tx = cx + dx * dist + crossX * side;
+        const tz = cz + dz * dist + crossZ * side;
+        if (!inMap(tx, tz, map.size)) continue;
+        const t = map.tiles[idx(tx, tz, map.size)];
+        if (t.isRiver) river++;
+        else if (t.biome === 'water') sea++;
+        else if (t.biome === 'mountain' || t.biome === 'snow' || t.surface === 'rock') mountain++;
+        else if (t.biome === 'swamp') swamp++;
+        else if (t.biome === 'forest') {
+          forest++;
+          if (t.slope <= 0.5) flat++;
+        } else if (t.slope <= 0.5) {
+          flat++;
+        }
+      }
+    }
+    let openRun = 0;
+    let prevH = map.tiles[idx(cx, cz, map.size)].height;
+    for (let step = 3; step <= 26; step++) {
+      const tx = cx + dx * step;
+      const tz = cz + dz * step;
+      if (!inMap(tx, tz, map.size)) break;
+      const t = map.tiles[idx(tx, tz, map.size)];
+      if (t.biome === 'water' || t.isRiver || t.biome === 'mountain' || t.biome === 'snow') break;
+      if (Math.abs(t.height - prevH) > 0.55) break;
+      prevH = t.height;
+      openRun++;
+    }
+    return { dx, dz, sea, river, mountain, swamp, forest, flat, openRun };
+  });
+
+  const bestOpenSector = sectors.slice().sort((a, b) => b.openRun + b.flat * 0.25 - (a.openRun + a.flat * 0.25))[0];
+  const seaSorted = sectors.slice().sort((a, b) => b.sea - a.sea);
+  const riverSorted = sectors.slice().sort((a, b) => b.river - a.river);
+  const mtnSorted = sectors.slice().sort((a, b) => b.mountain - a.mountain);
+  const seaSector = seaSorted[0].sea >= 10 ? seaSorted[0] : null;
+  const riverSector = riverSorted[0].river >= 6 ? riverSorted[0] : null;
+  const mountainSector = mtnSorted[0].mountain >= 10 ? mtnSorted[0] : null;
+
+  let threatDx = bestOpenSector.dx;
+  let threatDz = bestOpenSector.dz;
+  if (enemyCenters.length > 0) {
+    let bestE = enemyCenters[0];
+    let bestD = Infinity;
+    for (const e of enemyCenters) {
+      const d = Math.hypot(e.cx - cx, e.cz - cz);
+      if (d < bestD) {
+        bestD = d;
+        bestE = e;
+      }
+    }
+    const ddx = bestE.cx - cx;
+    const ddz = bestE.cz - cz;
+    if (Math.abs(ddx) >= Math.abs(ddz)) {
+      threatDx = ddx >= 0 ? 1 : -1;
+      threatDz = 0;
+    } else {
+      threatDx = 0;
+      threatDz = ddz >= 0 ? 1 : -1;
+    }
+  }
+
+  const seedHash = ((map.numericSeed ^ Math.imul(nationId + 17, 2654435761)) >>> 0);
+  // 地形特徴＋武将性格＋国固有シードで4形態を自然に振り分け（同じ見た目にならない）
+  let morphology: TownMorphology;
+  if (seaSector && (seaSector.sea >= 18 || personality === '知将' || (seedHash % 3 === 0))) {
+    morphology = 'port_waterfront';
+  } else if (mountainSector && (mountainSector.mountain >= 16 || personality === '守将')) {
+    morphology = 'mountain_citadel';
+  } else if (personality === '守将') {
+    morphology = 'bastion_ring';
+  } else if (personality === '猛将' || personality === '謀将') {
+    morphology = seedHash % 2 === 0 ? 'highway_hub' : 'bastion_ring';
+  } else if (riverSector && riverSector.river >= 10) {
+    morphology = 'port_waterfront';
+  } else {
+    const pool: TownMorphology[] = ['highway_hub', 'bastion_ring', 'mountain_citadel', 'port_waterfront'];
+    morphology = pool[(nationId + (seedHash % 4)) % pool.length];
+  }
+
+  return {
+    sectors,
+    bestOpenSector,
+    seaSector,
+    riverSector,
+    mountainSector,
+    threatDx,
+    threatDz,
+    morphology,
+    seedHash,
+  };
+}
+
+/**
+ * 等高線・障害物を賢く避けて自然かつ直線美を保つ幹線街道・街区通りを引く
+ * - 急崖・岩山・既存建物にぶつかったら左右へ1マスずつ迂回して伸びる（無意味な行き止まりを防ぐ）
+ * - 幅の広い海へ無駄な橋は架けず、狭い川（幅3マス以下）のみ橋を架ける
+ */
+function traceContourRoad(
   map: MapData,
   startX: number,
   startZ: number,
@@ -200,21 +383,73 @@ function traceOrthogonalAxis(
   length: number,
   isMain: boolean,
   roadKeys: Set<string>,
-  out: TownPlanRoadTile[]
-): void {
+  out: TownPlanRoadTile[],
+  allowGentleShift = true
+): { endX: number; endZ: number } {
   let x = startX;
   let z = startZ;
-  if (!inMap(x, z, map.size)) return;
+  if (!inMap(x, z, map.size)) return { endX: x, endZ: z };
   let prevH = map.tiles[idx(x, z, map.size)].height;
+  const sideDx = dirZ !== 0 ? 1 : 0;
+  const sideDz = dirX !== 0 ? 1 : 0;
+  let waterStreak = 0;
+
+  const isTileAcceptableForRoad = (tx: number, tz: number, fromH: number, curWaterStreak: number): boolean => {
+    if (!inMap(tx, tz, map.size)) return false;
+    const t = map.tiles[idx(tx, tz, map.size)];
+    if (t.biome === 'snow' || t.surface === 'snow' || t.biome === 'mountain' || t.surface === 'rock') return false;
+    if (t.buildingId !== null) return false;
+    const isWater = t.biome === 'water' || t.isRiver;
+    if (isWater) {
+      // 海への無意味な長大橋は作らない（幅3マス以下の川・水路のみ渡河）
+      if (!t.isRiver && t.biome === 'water') return false;
+      if (curWaterStreak >= 3) return false;
+      return Math.abs(t.height - fromH) <= 1.05;
+    }
+    return Math.abs(t.height - fromH) <= 0.55;
+  };
 
   for (let step = 0; step < length; step++) {
     if (!inMap(x, z, map.size)) break;
+    if (!isTileAcceptableForRoad(x, z, prevH, waterStreak)) {
+      if (!allowGentleShift) break;
+      // 1マス左右に緩やかに迂回して等高線を辿る
+      const leftX = x + sideDx;
+      const leftZ = z + sideDz;
+      const rightX = x - sideDx;
+      const rightZ = z - sideDz;
+      const prevStepX = x - dirX;
+      const prevStepZ = z - dirZ;
+      let shifted = false;
+      for (const [sx, sz] of [
+        [leftX, leftZ],
+        [rightX, rightZ],
+      ]) {
+        const cornerX = prevStepX + (sx - x);
+        const cornerZ = prevStepZ + (sz - z);
+        if (
+          isTileAcceptableForRoad(cornerX, cornerZ, prevH, waterStreak) &&
+          isTileAcceptableForRoad(sx, sz, map.tiles[idx(cornerX, cornerZ, map.size)].height, waterStreak)
+        ) {
+          const cKey = `${cornerX},${cornerZ}`;
+          if (!roadKeys.has(cKey)) {
+            const ct = map.tiles[idx(cornerX, cornerZ, map.size)];
+            roadKeys.add(cKey);
+            out.push({ tx: cornerX, tz: cornerZ, isMain, isBridge: ct.biome === 'water' || ct.isRiver });
+          }
+          x = sx;
+          z = sz;
+          prevH = map.tiles[idx(cornerX, cornerZ, map.size)].height;
+          shifted = true;
+          break;
+        }
+      }
+      if (!shifted) break;
+    }
+
     const t = map.tiles[idx(x, z, map.size)];
-    if (t.biome === 'snow' || t.surface === 'snow' || t.biome === 'mountain' || t.surface === 'rock') break;
     const isWater = t.biome === 'water' || t.isRiver;
-    const maxDiff = isWater ? 1.0 : 0.55;
-    if (Math.abs(t.height - prevH) > maxDiff) break;
-    if (t.buildingId !== null) break;
+    waterStreak = isWater ? waterStreak + 1 : 0;
 
     const key = `${x},${z}`;
     if (!roadKeys.has(key)) {
@@ -230,40 +465,53 @@ function traceOrthogonalAxis(
     x += dirX;
     z += dirZ;
   }
+  return { endX: x - dirX, endZ: z - dirZ };
 }
 
 /**
- * 既存建物・道路の周囲から直角（カギ括弧/L字型）で主軸へ接続する
+ * 既存建物や計画スロットの出入口から最寄りの道路タイルへ、無駄のない直角（L字）支線を引く
  */
-function addOrthogonalBranchToAxis(
+function addPurposefulSpurToRoad(
   map: MapData,
   sx: number,
   sz: number,
   gx: number,
   gz: number,
   roadKeys: Set<string>,
-  out: TownPlanRoadTile[]
+  out: TownPlanRoadTile[],
+  xFirst = true
 ): void {
-  const stepTo = (x0: number, z0: number, x1: number, z1: number) => {
+  const traceLeg = (x0: number, z0: number, x1: number, z1: number): boolean => {
     let x = x0;
     let z = z0;
     const dx = Math.sign(x1 - x0);
     const dz = Math.sign(z1 - z0);
-    while (x !== x1 || z !== z1) {
-      if (!inMap(x, z, map.size)) break;
+    let waterCount = 0;
+    let guard = 0;
+    while ((x !== x1 || z !== z1) && guard++ < 48) {
+      if (!inMap(x, z, map.size)) return false;
       const t = map.tiles[idx(x, z, map.size)];
-      if (t.biome === 'snow' || t.biome === 'mountain' || t.surface === 'rock') break;
+      if (t.biome === 'snow' || t.biome === 'mountain' || t.surface === 'rock') return false;
+      const isWater = t.biome === 'water' || t.isRiver;
+      if (isWater && (!t.isRiver || waterCount >= 3)) return false;
+      if (isWater) waterCount++;
       const key = `${x},${z}`;
       if (!roadKeys.has(key) && t.buildingId === null) {
         roadKeys.add(key);
-        out.push({ tx: x, tz: z, isMain: false, isBridge: t.biome === 'water' || t.isRiver });
+        out.push({ tx: x, tz: z, isMain: false, isBridge: isWater });
       }
       if (x !== x1) x += dx;
       else z += dz;
     }
+    return true;
   };
-  stepTo(sx, sz, gx, sz);
-  stepTo(gx, sz, gx, gz);
+  if (xFirst) {
+    traceLeg(sx, sz, gx, sz);
+    traceLeg(gx, sz, gx, gz);
+  } else {
+    traceLeg(sx, sz, sx, gz);
+    traceLeg(sx, gz, gx, gz);
+  }
 }
 
 export interface TownPlanHelpers {
@@ -274,8 +522,10 @@ export interface TownPlanHelpers {
 }
 
 /**
- * 本丸・二の丸・城下町の中枢建物群（および既存建物）を美しく囲む矩形城郭を算出
- * 河川・水域・岩山・雪山は自然の堀・要害として活用する
+ * Ver.0.34：地形要害（川・海・山・崖）に端部を接続する合理的な城郭・城門・櫓・大弩砲配置
+ * - 無意味な四角い浮き城壁ではなく、自然障害物にぶつかったら要害として活用して閉じる
+ * - 城門（大城門/小城門）は必ず幹線街道・街区通りの交点にのみ配置
+ * - 城門の左右・敵方面に物見櫓・大弩砲を配置し、十字砲火（キルゾーン）を形成
  */
 export function computeWallRingForPlan(
   map: MapData,
@@ -283,7 +533,8 @@ export function computeWallRingForPlan(
   enemyCenters: Array<{ id: number; cx: number; cz: number }>,
   includeAgriculture = false,
   existingBuildings?: BuildingInstance[],
-  nationId?: number
+  nationId?: number,
+  nationEra: EraIndex = 1
 ): { walls: TownPlanWallTile[]; totalStone: number } {
   const coreKinds = new Set<TownDistrictKind>(
     includeAgriculture
@@ -309,11 +560,21 @@ export function computeWallRingForPlan(
     maxX = Math.max(maxX, d.maxX);
     maxZ = Math.max(maxZ, d.maxZ);
   }
-  // 既存の重要建物（宮廷・倉庫・兵舎・民家・見張り台）を城壁内にフル活用して組み込む
   if (existingBuildings && nationId !== undefined) {
-    const wallInnerTypes = new Set<BuildingType>(['capital', 'warehouse', 'barracks', 'house', 'office', 'watchtower', 'ballista']);
+    const wallInnerTypes = new Set<BuildingType>([
+      'capital',
+      'warehouse',
+      'barracks',
+      'house',
+      'market',
+      'blacksmith',
+      'watchtower',
+      'ballista',
+    ]);
     for (const b of existingBuildings) {
       if (b.nationId !== nationId || !wallInnerTypes.has(b.type)) continue;
+      // 遠方の前線役所や飛び地は本城城壁に含めない（城壁の過剰肥大を防ぐ）
+      if (Math.hypot(b.originX - plan.capitalCenterX, b.originZ - plan.capitalCenterZ) > 22) continue;
       const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
       minX = Math.min(minX, b.originX);
       minZ = Math.min(minZ, b.originZ);
@@ -322,12 +583,12 @@ export function computeWallRingForPlan(
     }
   }
 
-  // 外郭に2マスの武者走り余白（過度な肥大は抑えて端正な郭に）
+  // 外郭に2マスの武者走り余白（コンパクトで威厳ある城郭に）
   const margin = 2;
-  minX = Math.max(2, Math.max(plan.capitalCenterX - 24, minX - margin));
-  minZ = Math.max(2, Math.max(plan.capitalCenterZ - 24, minZ - margin));
-  maxX = Math.min(map.size - 3, Math.min(plan.capitalCenterX + 24, maxX + margin));
-  maxZ = Math.min(map.size - 3, Math.min(plan.capitalCenterZ + 24, maxZ + margin));
+  minX = Math.max(2, Math.max(plan.capitalCenterX - 21, minX - margin));
+  minZ = Math.max(2, Math.max(plan.capitalCenterZ - 21, minZ - margin));
+  maxX = Math.min(map.size - 3, Math.min(plan.capitalCenterX + 21, maxX + margin));
+  maxZ = Math.min(map.size - 3, Math.min(plan.capitalCenterZ + 21, maxZ + margin));
 
   const roadSet = new Set(plan.roads.map((r) => `${r.tx},${r.tz}`));
   const mainRoadSet = new Set(plan.roads.filter((r) => r.isMain).map((r) => `${r.tx},${r.tz}`));
@@ -341,65 +602,130 @@ export function computeWallRingForPlan(
     return best;
   };
 
+  // 自然要害の近く（1マス隣に海・川・岩山・急崖がある面）は壁を削って地形に噛み合わせる
+  const hasAdjacentNaturalCover = (tx: number, tz: number, outDx: number, outDz: number): boolean => {
+    const nx1 = tx + outDx;
+    const nz1 = tz + outDz;
+    const nx2 = tx + outDx * 2;
+    const nz2 = tz + outDz * 2;
+    return isNaturalBarrierTile(map, nx1, nz1) || isNaturalBarrierTile(map, nx2, nz2);
+  };
+
   const walls: TownPlanWallTile[] = [];
   const added = new Set<string>();
+  const gateTiles: Array<{ tx: number; tz: number; rot: number; isMain: boolean }> = [];
   let totalStone = 0;
 
-  const tryAddWall = (tx: number, tz: number, rot: number) => {
+  const tryAddWall = (tx: number, tz: number, rot: number, outDx: number, outDz: number) => {
     const key = `${tx},${tz}`;
     if (added.has(key) || !inMap(tx, tz, map.size)) return;
     added.add(key);
     const t = map.tiles[idx(tx, tz, map.size)];
-    // 自然の堀・崖・山を天然の防壁として活用
-    if (
-      t.biome === 'water' ||
-      t.isRiver ||
-      t.biome === 'swamp' ||
-      t.biome === 'snow' ||
-      t.surface === 'snow' ||
-      t.biome === 'mountain' ||
-      t.surface === 'rock' ||
-      t.slope > 0.5
-    ) {
+    if (isNaturalBarrierTile(map, tx, tz) || t.biome === 'swamp' || t.buildingId !== null) {
       return;
     }
-    if (t.buildingId !== null) return;
 
-    const isOnRoad = mainRoadSet.has(key) || roadSet.has(key) || t.road === 'road';
-    const kind: 'wall' | 'gate_small' = isOnRoad ? 'gate_small' : 'wall';
+    const isMainRoad = mainRoadSet.has(key);
+    const isOnRoad = isMainRoad || roadSet.has(key) || t.road === 'road';
+
+    // 道路の交点でない＆すぐ外側が完全な自然要害（崖・海・川）なら壁を省略して天然の堀として活かす
+    if (!isOnRoad && hasAdjacentNaturalCover(tx, tz, outDx, outDz)) {
+      return;
+    }
+
+    if (isOnRoad) {
+      // 既にすぐ隣に門を置いていれば連続門は避けて城壁にする
+      const nearExistingGate = gateTiles.some((g) => Math.abs(g.tx - tx) + Math.abs(g.tz - tz) <= 2);
+      if (!nearExistingGate) {
+        // 時代4以上かつ幹線街道で2マス取れるなら大城門（gate_large）、それ以外は小城門
+        const canLargeGate = nationEra >= 4 && isMainRoad;
+        if (canLargeGate) {
+          const sideDx = rot === 0 || rot === 2 ? 1 : 0;
+          const sideDz = rot === 1 || rot === 3 ? 1 : 0;
+          const nx = tx + sideDx;
+          const nz = tz + sideDz;
+          const nKey = `${nx},${nz}`;
+          if (
+            inMap(nx, nz, map.size) &&
+            !added.has(nKey) &&
+            !isNaturalBarrierTile(map, nx, nz) &&
+            map.tiles[idx(nx, nz, map.size)].buildingId === null &&
+            Math.abs(map.tiles[idx(nx, nz, map.size)].height - t.height) <= 0.01
+          ) {
+            added.add(nKey);
+            walls.push({
+              tx,
+              tz,
+              kind: 'gate_large',
+              rotation: rot,
+              built: false,
+              distToEnemy: nearestEnemy(tx, tz),
+            });
+            gateTiles.push({ tx, tz, rot, isMain: true });
+            totalStone += GAME_CONFIG.buildings.gate_large.cost.stone ?? 80;
+            return;
+          }
+        }
+        walls.push({
+          tx,
+          tz,
+          kind: 'gate_small',
+          rotation: rot,
+          built: false,
+          distToEnemy: nearestEnemy(tx, tz),
+        });
+        gateTiles.push({ tx, tz, rot, isMain: isMainRoad });
+        totalStone += GAME_CONFIG.buildings.gate_small.cost.stone ?? 40;
+        return;
+      }
+    }
+
     walls.push({
       tx,
       tz,
-      kind,
+      kind: 'wall',
       rotation: rot,
       built: false,
       distToEnemy: nearestEnemy(tx, tz),
     });
-    totalStone +=
-      kind === 'gate_small'
-        ? GAME_CONFIG.buildings.gate_small.cost.stone ?? 40
-        : GAME_CONFIG.buildings.wall.cost.stone ?? 10;
+    totalStone += GAME_CONFIG.buildings.wall.cost.stone ?? 10;
   };
 
-  for (let x = minX; x <= maxX; x++) {
-    tryAddWall(x, minZ, 2);
-    tryAddWall(x, maxZ, 0);
+  // 北・南・西・東の4辺（角は1マス面取りして無骨な真四角を避ける＝八角形風の優雅な城郭！）
+  for (let x = minX + 1; x <= maxX - 1; x++) {
+    tryAddWall(x, minZ, 2, 0, -1);
+    tryAddWall(x, maxZ, 0, 0, 1);
   }
-  for (let z = minZ + 1; z < maxZ; z++) {
-    tryAddWall(minX, z, 3);
-    tryAddWall(maxX, z, 1);
+  for (let z = minZ + 1; z <= maxZ - 1; z++) {
+    tryAddWall(minX, z, 3, -1, 0);
+    tryAddWall(maxX, z, 1, 1, 0);
+  }
+  // 面取り隅（斜め角を1段繋いで城壁が途切れないようにする）
+  tryAddWall(minX + 1, minZ + 1, 2, -1, -1);
+  tryAddWall(maxX - 1, minZ + 1, 2, 1, -1);
+  tryAddWall(minX + 1, maxZ - 1, 0, -1, 1);
+  tryAddWall(maxX - 1, maxZ - 1, 0, 1, 1);
+
+  // 門が1つも無ければ、最も敵または主軸に近い壁1マスを城門へ昇格（孤立・封鎖防止）
+  if (gateTiles.length === 0 && walls.length > 0) {
+    walls.sort((a, b) => (a.distToEnemy ?? 999) - (b.distToEnemy ?? 999));
+    walls[0].kind = 'gate_small';
+    gateTiles.push({ tx: walls[0].tx, tz: walls[0].tz, rot: walls[0].rotation, isMain: true });
+    totalStone += 30;
   }
 
-  // 敵に近い正面大手門方面から優先して築城
-  walls.sort((a, b) => (a.distToEnemy ?? 999) - (b.distToEnemy ?? 999));
+  // 敵に近い正面大手門方面から優先して築城（門→隣接壁→外周）
+  walls.sort((a, b) => {
+    const aGateBonus = a.kind === 'gate_large' || a.kind === 'gate_small' ? -6 : 0;
+    const bGateBonus = b.kind === 'gate_large' || b.kind === 'gate_small' ? -6 : 0;
+    return (a.distToEnemy ?? 999) + aGateBonus - ((b.distToEnemy ?? 999) + bGateBonus);
+  });
 
   return { walls, totalStone };
 }
 
 /**
- * 日本・中国の城下町（朱雀大路・本丸・二の丸・町人碁盤目・外郭資源区）にならった端正な都市計画を生成
- * - 既存建物をすべて尊重し、空地を丁寧に評価して軸線に揃えて配置
- * - 保留中の建物（市場・木材置き場・石材置き場）はフラグがtrueの時のみ予約
+ * Ver.0.34：地形と国家個性を活かした非テンプレート都市計画を生成
  */
 export function generateTownPlan(
   map: MapData,
@@ -408,64 +734,45 @@ export function generateTownPlan(
   enemyCenters: Array<{ id: number; cx: number; cz: number }>,
   helpers: TownPlanHelpers,
   currentHour: number,
-  existingBuildings: BuildingInstance[] = []
+  existingBuildings: BuildingInstance[] = [],
+  personality?: RulePersonality
 ): TownPlan {
   const cx = capital.originX + Math.floor(capital.size / 2);
   const cz = capital.originZ + Math.floor(capital.size / 2);
 
-  // 朱雀大路（中軸）の向き：敵宮廷の方向または平地の広い方向を厳密に4方位から選択
-  let mainDx = 0;
-  let mainDz = 1;
-  if (enemyCenters.length > 0) {
-    let bestE = enemyCenters[0];
-    let bestD = Infinity;
-    for (const e of enemyCenters) {
-      const d = Math.hypot(e.cx - cx, e.cz - cz);
-      if (d < bestD) {
-        bestD = d;
-        bestE = e;
-      }
-    }
-    const ddx = bestE.cx - cx;
-    const ddz = bestE.cz - cz;
-    if (Math.abs(ddx) > Math.abs(ddz)) {
-      mainDx = ddx >= 0 ? 1 : -1;
-      mainDz = 0;
-    } else {
-      mainDx = 0;
-      mainDz = ddz >= 0 ? 1 : -1;
-    }
-  } else {
-    // 敵がいない場合は最も平坦で伸びる方位を選択
-    let bestLen = -1;
-    for (const [dx, dz] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
-      let len = 0;
-      let prevH = map.tiles[idx(cx, cz, map.size)].height;
-      for (let step = 3; step <= 26; step++) {
-        const tx = cx + dx * step;
-        const tz = cz + dz * step;
-        if (!inMap(tx, tz, map.size)) break;
-        const t = map.tiles[idx(tx, tz, map.size)];
-        if (t.biome === 'water' || t.isRiver || t.biome === 'mountain' || t.biome === 'snow') break;
-        if (Math.abs(t.height - prevH) > 0.55) break;
-        prevH = t.height;
-        len++;
-      }
-      if (len > bestLen) {
-        bestLen = len;
-        mainDx = dx;
-        mainDz = dz;
-      }
+  const profile = analyzeCapitalTerrain(map, nationId, cx, cz, enemyCenters, personality);
+  const rand = seededRand(profile.seedHash);
+
+  // 主軸（大手筋）の方位決定：形態ごとに理にかなった軸を選ぶ
+  let mainDx = profile.threatDx;
+  let mainDz = profile.threatDz;
+  if (profile.morphology === 'mountain_citadel' && profile.mountainSector) {
+    // 背山臨平：山の反対側（平地側）を大手正面にする
+    mainDx = -profile.mountainSector.dx;
+    mainDz = -profile.mountainSector.dz;
+  } else if (profile.morphology === 'port_waterfront' && (profile.seaSector || profile.riverSector)) {
+    const waterSec = profile.seaSector ?? profile.riverSector!;
+    // 湊町は海・川を正面または側面に活かした大通りを展開
+    mainDx = waterSec.dx;
+    mainDz = waterSec.dz;
+  } else if (profile.bestOpenSector.openRun >= 12) {
+    // 敵方面が崖・海で塞がれているなら平地が開けた方位へ振る
+    const threatSec = profile.sectors.find((s) => s.dx === mainDx && s.dz === mainDz);
+    if (!threatSec || threatSec.openRun < 6) {
+      mainDx = profile.bestOpenSector.dx;
+      mainDz = profile.bestOpenSector.dz;
     }
   }
 
   const crossDx = mainDz !== 0 ? 1 : 0;
   const crossDz = mainDx !== 0 ? 1 : 0;
+  // 非対称の左右偏り（国ごとに左寄り・右寄りの個性を作る）
+  const handedness = rand() < 0.5 ? 1 : -1;
 
   const roads: TownPlanRoadTile[] = [];
   const roadKeys = new Set<string>();
 
-  // 既存の道タイルを先に登録して重複させない
+  // 既存の道タイルを先に登録
   for (let z = Math.max(2, cz - 30); z <= Math.min(map.size - 3, cz + 30); z++) {
     for (let x = Math.max(2, cx - 30); x <= Math.min(map.size - 3, cx + 30); x++) {
       const t = map.tiles[idx(x, z, map.size)];
@@ -475,46 +782,147 @@ export function generateTownPlan(
     }
   }
 
-  // 1. 中軸大道（朱雀大路 / 大手筋）と背後の中軸線
-  traceOrthogonalAxis(map, cx + mainDx * 3, cz + mainDz * 3, mainDx, mainDz, 24, true, roadKeys, roads);
-  traceOrthogonalAxis(map, cx - mainDx * 3, cz - mainDz * 3, -mainDx, -mainDz, 18, true, roadKeys, roads);
+  // === 形態別の「目的ある階層道路網」を敷設 ===
+  if (profile.morphology === 'port_waterfront') {
+    // 1) 宮廷から湊（水辺）へ抜ける湊大通り
+    const portEnd = traceContourRoad(map, cx + mainDx * 3, cz + mainDz * 3, mainDx, mainDz, 16, true, roadKeys, roads);
+    // 2) 水辺に沿う横長の「湊浜通り」（商業・市場・漁港を結ぶ）
+    const dockMidX = Math.round((cx + portEnd.endX) / 2);
+    const dockMidZ = Math.round((cz + portEnd.endZ) / 2);
+    traceContourRoad(map, dockMidX + crossDx, dockMidZ + crossDz, crossDx, crossDz, 16, true, roadKeys, roads);
+    traceContourRoad(map, dockMidX - crossDx, dockMidZ - crossDz, -crossDx, -crossDz, 14, true, roadKeys, roads);
+    // 3) 内陸・敵方面へ向かう軍道
+    traceContourRoad(map, cx - mainDx * 3, cz - mainDz * 3, -mainDx, -mainDz, 20, true, roadKeys, roads);
+    // 4) 内陸町屋の片側通り（非対称）
+    traceContourRoad(
+      map,
+      cx - mainDx * 8 + crossDx * handedness,
+      cz - mainDz * 8 + crossDz * handedness,
+      crossDx * handedness,
+      crossDz * handedness,
+      14,
+      false,
+      roadKeys,
+      roads
+    );
+  } else if (profile.morphology === 'mountain_citadel') {
+    // 1) 山を背にして麓へ下る大手登城道（正面へ長く伸ばす）
+    traceContourRoad(map, cx + mainDx * 3, cz + mainDz * 3, mainDx, mainDz, 24, true, roadKeys, roads);
+    // 2) 山裾の等高線に沿う帯状の「曲輪横道」（2段の段丘構造）
+    traceContourRoad(map, cx + mainDx * 7 + crossDx, cz + mainDz * 7 + crossDz, crossDx, crossDz, 15, false, roadKeys, roads);
+    traceContourRoad(map, cx + mainDx * 7 - crossDx, cz + mainDz * 7 - crossDz, -crossDx, -crossDz, 11, false, roadKeys, roads);
+    traceContourRoad(map, cx + mainDx * 14 + crossDx * handedness, cz + mainDz * 14 + crossDz * handedness, crossDx * handedness, crossDz * handedness, 14, false, roadKeys, roads);
+    // 3) 本丸脇の隠し裏道（短く山側へ）
+    traceContourRoad(map, cx + crossDx * handedness * 3, cz + crossDz * handedness * 3, crossDx * handedness, crossDz * handedness, 11, false, roadKeys, roads);
+  } else if (profile.morphology === 'bastion_ring') {
+    // 多郭要塞型：虎口（食い違い屈折大手道）で敵の直進を防ぐ！
+    const firstLeg = traceContourRoad(map, cx + mainDx * 3, cz + mainDz * 3, mainDx, mainDz, 7, true, roadKeys, roads);
+    const jogLeg = traceContourRoad(
+      map,
+      firstLeg.endX + crossDx * handedness,
+      firstLeg.endZ + crossDz * handedness,
+      crossDx * handedness,
+      crossDz * handedness,
+      5,
+      true,
+      roadKeys,
+      roads
+    );
+    traceContourRoad(map, jogLeg.endX + mainDx, jogLeg.endZ + mainDz, mainDx, mainDz, 14, true, roadKeys, roads);
+    // 内郭の環状連絡路（兵士と荷運びの高速移動用）
+    traceContourRoad(map, cx - mainDx * 3, cz - mainDz * 3, -mainDx, -mainDz, 12, false, roadKeys, roads);
+    traceContourRoad(map, cx + crossDx * 3, cz + crossDz * 3, crossDx, crossDz, 13, false, roadKeys, roads);
+    traceContourRoad(map, cx - crossDx * 3, cz - crossDz * 3, -crossDx, -crossDz, 13, false, roadKeys, roads);
+    traceContourRoad(
+      map,
+      cx - mainDx * 8 + crossDx * -handedness,
+      cz - mainDz * 8 + crossDz * -handedness,
+      crossDx * -handedness,
+      crossDz * -handedness,
+      12,
+      false,
+      roadKeys,
+      roads
+    );
+  } else {
+    // 街道軍道型：敵方面へ貫く大街道＋片側に広がる城下町区画＋逆側の農地・兵站支線
+    traceContourRoad(map, cx + mainDx * 3, cz + mainDz * 3, mainDx, mainDz, 26, true, roadKeys, roads);
+    traceContourRoad(map, cx - mainDx * 3, cz - mainDz * 3, -mainDx, -mainDz, 16, true, roadKeys, roads);
+    // 街道中腹から商業・町屋街へ伸びるL字通り
+    const plazaDist = 8 + Math.floor(rand() * 3);
+    const branchEnd = traceContourRoad(
+      map,
+      cx + mainDx * plazaDist + crossDx * handedness,
+      cz + mainDz * plazaDist + crossDz * handedness,
+      crossDx * handedness,
+      crossDz * handedness,
+      15,
+      false,
+      roadKeys,
+      roads
+    );
+    traceContourRoad(map, branchEnd.endX - mainDx, branchEnd.endZ - mainDz, -mainDx, -mainDz, 11, false, roadKeys, roads);
+    // 反対側には兵舎・鍛冶場への短い軍用支線
+    traceContourRoad(
+      map,
+      cx + mainDx * 5 - crossDx * handedness,
+      cz + mainDz * 5 - crossDz * handedness,
+      -crossDx * handedness,
+      -crossDz * handedness,
+      11,
+      false,
+      roadKeys,
+      roads
+    );
+    // 背後居住区への横丁
+    traceContourRoad(
+      map,
+      cx - mainDx * 8 - crossDx * handedness,
+      cz - mainDz * 8 - crossDz * handedness,
+      -crossDx * handedness,
+      -crossDz * handedness,
+      12,
+      false,
+      roadKeys,
+      roads
+    );
+  }
 
-  // 2. 本丸横大路（宮廷前・左右対称の直交軸）
-  traceOrthogonalAxis(map, cx + crossDx * 3, cz + crossDz * 3, crossDx, crossDz, 18, false, roadKeys, roads);
-  traceOrthogonalAxis(map, cx - crossDx * 3, cz - crossDz * 3, -crossDx, -crossDz, 18, false, roadKeys, roads);
-
-  // 3. 二の丸・大手前横丁（主軸+10マス地点から左右へ対称に展開）
-  traceOrthogonalAxis(map, cx + mainDx * 10 + crossDx * 1, cz + mainDz * 10 + crossDz * 1, crossDx, crossDz, 14, false, roadKeys, roads);
-  traceOrthogonalAxis(map, cx + mainDx * 10 - crossDx * 1, cz + mainDz * 10 - crossDz * 1, -crossDx, -crossDz, 14, false, roadKeys, roads);
-
-  // 4. 城下町・町人区横丁（背後-9マス地点から左右へ対称に展開）
-  traceOrthogonalAxis(map, cx - mainDx * 9 + crossDx * 1, cz - mainDz * 9 + crossDz * 1, crossDx, crossDz, 14, false, roadKeys, roads);
-  traceOrthogonalAxis(map, cx - mainDx * 9 - crossDx * 1, cz - mainDz * 9 - crossDz * 1, -crossDx, -crossDz, 14, false, roadKeys, roads);
-
-  // 既存建物を occupiedKeys にフル登録＆中軸へ直角支線でつなぐ
+  // 既存建物を登録＆最寄りの計画道路へ直角支線でつなぐ
   const occupiedKeys = new Set<string>();
   markSlotOccupied(capital.originX, capital.originZ, capital.size, capital.size, occupiedKeys);
   for (const b of existingBuildings) {
     if (b.nationId !== nationId || b.id === capital.id) continue;
     const span = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
     markSlotOccupied(b.originX, b.originZ, span.spanX, span.spanZ, occupiedKeys);
-    if (b.type === 'lumber' || b.type === 'farm' || b.type === 'quarry' || b.type === 'warehouse' || b.type === 'barracks') {
+    if (
+      b.type === 'lumber' ||
+      b.type === 'farm' ||
+      b.type === 'quarry' ||
+      b.type === 'warehouse' ||
+      b.type === 'barracks'
+    ) {
       const bx = b.originX + Math.floor(span.spanX / 2);
       const bz = b.originZ + Math.floor(span.spanZ / 2);
-      // 最も近い主軸点へ直角支線
-      const projMain = (bx - cx) * mainDx + (bz - cz) * mainDz;
-      const ax = cx + mainDx * Math.max(-16, Math.min(20, projMain));
-      const az = cz + mainDz * Math.max(-16, Math.min(20, projMain));
-      addOrthogonalBranchToAxis(map, bx, bz, ax, az, roadKeys, roads);
+      let nearestRoad = roads[0] ?? { tx: cx, tz: cz, isMain: true };
+      let bestD = Infinity;
+      for (const r of roads) {
+        const d = Math.hypot(r.tx - bx, r.tz - bz);
+        if (d < bestD) {
+          bestD = d;
+          nearestRoad = r;
+        }
+      }
+      addPurposefulSpurToRoad(map, bx, bz, nearestRoad.tx, nearestRoad.tz, roadKeys, roads, handedness > 0);
     }
   }
 
   const slots: TownPlanSlot[] = [];
 
   /**
-   * 軸線への近さ・左右対称性・土地の平坦さ・道路との隣接を評価して慎重に区画スロットを決定
+   * 道路隣接・地形適合・自然なゆらぎを考慮して区画スロットを選定
    */
-  const placeBestAligned = (
+  const placeDistrictSlot = (
     kind: TownDistrictKind,
     buildingType: BuildingType,
     targetX: number,
@@ -532,7 +940,7 @@ export function generateTownPlan(
     for (let k = 0; k < maxCount; k++) {
       let best: { ox: number; oz: number; rot: number; score: number } | null = null;
       for (let r = 0; r <= maxR; r++) {
-        if (best && r > 6 && best.score >= 12) break; // 十分に整った位置が見つかれば早期確定
+        if (best && r > 7 && best.score >= 11) break;
         for (let dz = -r; dz <= r; dz++) {
           for (let dx = -r; dx <= r; dx++) {
             if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
@@ -543,7 +951,6 @@ export function generateTownPlan(
             }
             if (extraCheck && !extraCheck(ox, oz, Math.max(sx, sz))) continue;
 
-            // 道沿い隣接チェック（中軸や横丁に面した美しい軒並みを高く評価）
             let roadAdj = false;
             if (preferRoadAdj) {
               outerAdj: for (let bz = oz - 1; bz <= oz + sz; bz++) {
@@ -556,13 +963,11 @@ export function generateTownPlan(
                 }
               }
             }
-            // 主軸・横大路との直交軸整列ボーナス
             const centerX = ox + sx / 2;
             const centerZ = oz + sz / 2;
             const distTarget = Math.hypot(centerX - (targetX + 0.5), centerZ - (targetZ + 0.5));
-            const offMain = Math.abs((centerX - cx) * crossDx + (centerZ - cz) * crossDz);
-            const symmetryBonus = Math.abs(offMain - 4) <= 2 || Math.abs(offMain - 8) <= 2 ? 3.5 : 0;
-            const score = (roadAdj ? 8 : 0) + symmetryBonus - distTarget * 0.9;
+            const jitter = ((ox * 31 + oz * 17 + profile.seedHash) % 7) * 0.18;
+            const score = (roadAdj ? 9.5 : 0) - distTarget * 0.85 + jitter;
             if (!best || score > best.score) {
               best = {
                 ox,
@@ -591,62 +996,100 @@ export function generateTownPlan(
     return placed;
   };
 
-  // === 1. 本丸・内郭（倉庫は本丸横大路沿いに左右対称配置。市場・置き場は有効時のみ） ===
-  if (GAME_CONFIG.ai.aiBuildWoodYardEnabled) {
-    placeBestAligned('central', 'wood_yard', cx + crossDx * 5, cz + crossDz * 5, 10, 1, true);
-  }
-  if (GAME_CONFIG.ai.aiBuildStoneYardEnabled) {
-    placeBestAligned('central', 'stone_yard', cx - crossDx * 5, cz - crossDz * 5, 10, 1, true);
-  }
-  if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
-    placeBestAligned('central', 'market', cx + crossDx * 8, cz + crossDz * 8, 12, 1, true);
-  }
-  placeBestAligned('central', 'warehouse', cx + crossDx * 6 - mainDx * 2, cz + crossDz * 6 - mainDz * 2, 10, 1, true);
-  placeBestAligned('central', 'warehouse', cx - crossDx * 6 - mainDx * 2, cz - crossDz * 6 - mainDz * 2, 10, 1, true);
+  // === 形態ごとの区画配置（4か国すべてが違う街並み・軍事配置になる） ===
+  const h = handedness;
+  const jitterA = Math.round((rand() - 0.5) * 4);
+  const jitterB = Math.round((rand() - 0.5) * 4);
 
-  // === 2. 二の丸・武家屋敷/兵舎区画（大手筋正面・左右対称の防衛陣容） ===
-  placeBestAligned(
-    'military',
-    'barracks',
-    cx + mainDx * 12 + crossDx * 5,
-    cz + mainDz * 12 + crossDz * 5,
-    12,
-    1,
-    true
-  );
-  placeBestAligned(
-    'military',
-    'barracks',
-    cx + mainDx * 12 - crossDx * 5,
-    cz + mainDz * 12 - crossDz * 5,
-    12,
-    1,
-    true
-  );
-  // 鍛冶屋（兵舎の脇・二の丸内）
-  placeBestAligned(
-    'military',
-    'blacksmith',
-    cx + mainDx * 8 + crossDx * 8,
-    cz + mainDz * 8 + crossDz * 8,
-    14,
-    1,
-    true
-  );
-  // 大手門左右の対称物見櫓・バリスタ
-  placeBestAligned('military', 'watchtower', cx + mainDx * 10 + crossDx * 4, cz + mainDz * 10 + crossDz * 4, 12, 1, true);
-  placeBestAligned('military', 'watchtower', cx + mainDx * 10 - crossDx * 4, cz + mainDz * 10 - crossDz * 4, 12, 1, true);
-  placeBestAligned('military', 'watchtower', cx - mainDx * 10, cz - mainDz * 10, 12, 1, true);
-  placeBestAligned('military', 'ballista', cx + mainDx * 7 + crossDx * 4, cz + mainDz * 7 + crossDz * 4, 10, 1, true);
-  placeBestAligned('military', 'ballista', cx + mainDx * 7 - crossDx * 4, cz + mainDz * 7 - crossDz * 4, 10, 1, true);
+  if (profile.morphology === 'port_waterfront') {
+    // 湊町：水辺大通りに市場・倉庫を集中、内陸側に兵舎・町屋
+    if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+      placeDistrictSlot('central', 'market', cx + mainDx * 7 + crossDx * 4 * h, cz + mainDz * 7 + crossDz * 4 * h, 12, 1, true);
+    }
+    placeDistrictSlot('central', 'warehouse', cx + mainDx * 6 - crossDx * 4 * h, cz + mainDz * 6 - crossDz * 4 * h, 12, 2, true);
+    if (GAME_CONFIG.ai.aiBuildWoodYardEnabled) {
+      placeDistrictSlot('central', 'wood_yard', cx + crossDx * 6 * h, cz + crossDz * 6 * h, 11, 1, true);
+    }
+    if (GAME_CONFIG.ai.aiBuildStoneYardEnabled) {
+      placeDistrictSlot('central', 'stone_yard', cx - crossDx * 6 * h, cz - crossDz * 6 * h, 11, 1, true);
+    }
+    // 軍事は内陸口（敵側）を防衛
+    placeDistrictSlot('military', 'barracks', cx - mainDx * 10 + crossDx * 4 * h, cz - mainDz * 10 + crossDz * 4 * h, 13, 2, true);
+    placeDistrictSlot('military', 'blacksmith', cx - mainDx * 6 - crossDx * 5 * h, cz - mainDz * 6 - crossDz * 5 * h, 13, 1, true);
+    placeDistrictSlot('military', 'watchtower', cx - mainDx * 12 + crossDx * 3 * h, cz - mainDz * 12 + crossDz * 3 * h, 12, 2, true);
+    placeDistrictSlot('military', 'ballista', cx - mainDx * 9 - crossDx * 3 * h, cz - mainDz * 9 - crossDz * 3 * h, 12, 2, true);
+    // 湊沿いと内陸に段状の町屋
+    placeDistrictSlot('residential', 'house', cx + mainDx * 5 + crossDx * 9 * h, cz + mainDz * 5 + crossDz * 9 * h, 12, 4, true);
+    placeDistrictSlot('residential', 'house', cx - mainDx * 7 + crossDx * 8 * h, cz - mainDz * 7 + crossDz * 8 * h, 12, 4, true);
+  } else if (profile.morphology === 'mountain_citadel') {
+    // 山城背水型：山裾に倉庫・本丸機能、中腹に居住区、麓の大手前面に強固な軍事帯
+    placeDistrictSlot('central', 'warehouse', cx + crossDx * 5 * h, cz + crossDz * 5 * h, 10, 2, true);
+    if (GAME_CONFIG.ai.aiBuildWoodYardEnabled) {
+      placeDistrictSlot('central', 'wood_yard', cx + mainDx * 5 + crossDx * 7 * h, cz + mainDz * 5 + crossDz * 7 * h, 11, 1, true);
+    }
+    if (GAME_CONFIG.ai.aiBuildStoneYardEnabled) {
+      placeDistrictSlot('central', 'stone_yard', cx + mainDx * 4 - crossDx * 6 * h, cz + mainDz * 4 - crossDz * 6 * h, 11, 1, true);
+    }
+    if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+      placeDistrictSlot('central', 'market', cx + mainDx * 9 + crossDx * 6 * h, cz + mainDz * 9 + crossDz * 6 * h, 12, 1, true);
+    }
+    // 麓の大手帯に兵舎・鍛冶屋・物見櫓・大弩砲を密集させて要塞化
+    placeDistrictSlot('military', 'barracks', cx + mainDx * 14 + crossDx * 4 * h, cz + mainDz * 14 + crossDz * 4 * h, 13, 1, true);
+    placeDistrictSlot('military', 'barracks', cx + mainDx * 13 - crossDx * 5 * h, cz + mainDz * 13 - crossDz * 5 * h, 13, 1, true);
+    placeDistrictSlot('military', 'blacksmith', cx + mainDx * 10 - crossDx * 7 * h, cz + mainDz * 10 - crossDz * 7 * h, 13, 1, true);
+    placeDistrictSlot('military', 'watchtower', cx + mainDx * 15 + crossDx * 3 * h, cz + mainDz * 15 + crossDz * 3 * h, 12, 2, true);
+    placeDistrictSlot('military', 'watchtower', cx + mainDx * 8 - crossDx * 8 * h, cz + mainDz * 8 - crossDz * 8 * h, 12, 1, true);
+    placeDistrictSlot('military', 'ballista', cx + mainDx * 12 + crossDx * 2 * h, cz + mainDz * 12 + crossDz * 2 * h, 11, 2, true);
+    // 中腹曲輪の居住区
+    placeDistrictSlot('residential', 'house', cx + mainDx * 6 + crossDx * 10 * h, cz + mainDz * 6 + crossDz * 10 * h, 12, 4, true);
+    placeDistrictSlot('residential', 'house', cx + mainDx * 6 - crossDx * 9 * h, cz + mainDz * 6 - crossDz * 9 * h, 12, 4, true);
+  } else if (profile.morphology === 'bastion_ring') {
+    // 多郭要塞型：虎口（屈折大手）を挟む十字砲火とコンパクトな内郭
+    placeDistrictSlot('central', 'warehouse', cx - mainDx * 4 + crossDx * 5 * h, cz - mainDz * 4 + crossDz * 5 * h, 10, 2, true);
+    if (GAME_CONFIG.ai.aiBuildWoodYardEnabled) {
+      placeDistrictSlot('central', 'wood_yard', cx - crossDx * 6 * h, cz - crossDz * 6 * h, 10, 1, true);
+    }
+    if (GAME_CONFIG.ai.aiBuildStoneYardEnabled) {
+      placeDistrictSlot('central', 'stone_yard', cx + crossDx * 6 * h, cz + crossDz * 6 * h, 10, 1, true);
+    }
+    if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+      placeDistrictSlot('central', 'market', cx - mainDx * 6 - crossDx * 5 * h, cz - mainDz * 6 - crossDz * 5 * h, 12, 1, true);
+    }
+    // 虎口の屈折点を取り囲む防衛施設
+    placeDistrictSlot('military', 'barracks', cx + mainDx * 9 + crossDx * 7 * h, cz + mainDz * 9 + crossDz * 7 * h, 12, 1, true);
+    placeDistrictSlot('military', 'barracks', cx + mainDx * 11 - crossDx * 4 * h, cz + mainDz * 11 - crossDz * 4 * h, 12, 1, true);
+    placeDistrictSlot('military', 'blacksmith', cx + mainDx * 5 + crossDx * 8 * h, cz + mainDz * 5 + crossDz * 8 * h, 12, 1, true);
+    placeDistrictSlot('military', 'watchtower', cx + mainDx * 8 + crossDx * 3 * h, cz + mainDz * 8 + crossDz * 3 * h, 10, 1, true);
+    placeDistrictSlot('military', 'watchtower', cx + mainDx * 10 - crossDx * 2 * h, cz + mainDz * 10 - crossDz * 2 * h, 10, 1, true);
+    placeDistrictSlot('military', 'watchtower', cx - mainDx * 9 + crossDx * 3 * h, cz - mainDz * 9 + crossDz * 3 * h, 12, 1, true);
+    placeDistrictSlot('military', 'ballista', cx + mainDx * 6 + crossDx * 4 * h, cz + mainDz * 6 + crossDz * 4 * h, 10, 2, true);
+    // 背後・側面に詰めた町屋
+    placeDistrictSlot('residential', 'house', cx - mainDx * 7 + crossDx * 4 * h, cz - mainDz * 7 + crossDz * 4 * h, 11, 4, true);
+    placeDistrictSlot('residential', 'house', cx - mainDx * 9 - crossDx * 5 * h, cz - mainDz * 9 - crossDz * 5 * h, 12, 4, true);
+  } else {
+    // 街道軍道型：大街道沿いに市場・兵舎・鍛冶屋が並ぶ賑やかな宿場城下町
+    if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+      placeDistrictSlot('central', 'market', cx + mainDx * (8 + jitterA) + crossDx * 4 * h, cz + mainDz * (8 + jitterA) + crossDz * 4 * h, 12, 1, true);
+    }
+    placeDistrictSlot('central', 'warehouse', cx + mainDx * 3 + crossDx * 6 * h, cz + mainDz * 3 + crossDz * 6 * h, 10, 1, true);
+    placeDistrictSlot('central', 'warehouse', cx - mainDx * 4 - crossDx * 5 * h, cz - mainDz * 4 - crossDz * 5 * h, 11, 1, true);
+    if (GAME_CONFIG.ai.aiBuildWoodYardEnabled) {
+      placeDistrictSlot('central', 'wood_yard', cx - mainDx * 3 + crossDx * 6 * h, cz - mainDz * 3 + crossDz * 6 * h, 11, 1, true);
+    }
+    if (GAME_CONFIG.ai.aiBuildStoneYardEnabled) {
+      placeDistrictSlot('central', 'stone_yard', cx + mainDx * 4 - crossDx * 6 * h, cz + mainDz * 4 - crossDz * 6 * h, 11, 1, true);
+    }
+    placeDistrictSlot('military', 'barracks', cx + mainDx * (12 + jitterB) - crossDx * 4 * h, cz + mainDz * (12 + jitterB) - crossDz * 4 * h, 13, 2, true);
+    placeDistrictSlot('military', 'blacksmith', cx + mainDx * 6 - crossDx * 7 * h, cz + mainDz * 6 - crossDz * 7 * h, 12, 1, true);
+    placeDistrictSlot('military', 'watchtower', cx + mainDx * 14 + crossDx * 3 * h, cz + mainDz * 14 + crossDz * 3 * h, 12, 2, true);
+    placeDistrictSlot('military', 'watchtower', cx - mainDx * 10 - crossDx * 2 * h, cz - mainDz * 10 - crossDz * 2 * h, 12, 1, true);
+    placeDistrictSlot('military', 'ballista', cx + mainDx * 10 + crossDx * 3 * h, cz + mainDz * 10 + crossDz * 3 * h, 11, 2, true);
+    // 片側に広がるL字の町屋街
+    placeDistrictSlot('residential', 'house', cx + mainDx * 6 + crossDx * 10 * h, cz + mainDz * 6 + crossDz * 10 * h, 12, 4, true);
+    placeDistrictSlot('residential', 'house', cx - mainDx * 7 - crossDx * 7 * h, cz - mainDz * 7 - crossDz * 7 * h, 12, 4, true);
+  }
 
-  // === 3. 城下町・町人居住区（背後・左右の碁盤目街区に整然と民家を配置） ===
-  placeBestAligned('residential', 'house', cx - mainDx * 7 + crossDx * 5, cz - mainDz * 7 + crossDz * 5, 10, 2, true);
-  placeBestAligned('residential', 'house', cx - mainDx * 7 - crossDx * 5, cz - mainDz * 7 - crossDz * 5, 10, 2, true);
-  placeBestAligned('residential', 'house', cx - mainDx * 12 + crossDx * 5, cz - mainDz * 12 + crossDz * 5, 12, 2, true);
-  placeBestAligned('residential', 'house', cx - mainDx * 12 - crossDx * 5, cz - mainDz * 12 - crossDz * 5, 12, 2, true);
-
-  // === 4. 外郭・資源区（木・岩・海岸の地形を活かす） ===
+  // === 外郭・資源区（森林・岩脈・海岸の実地形に吸着配置） ===
   const hasTrees = helpers.hasTreesInRadius
     ? helpers.hasTreesInRadius
     : (ox: number, oz: number, sz: number, r: number) => helpers.countTreesInRadius(ox, oz, sz, r) > 0;
@@ -654,10 +1097,10 @@ export function generateTownPlan(
     ? helpers.hasRocksInRadius
     : (ox: number, oz: number, sz: number, r: number) => helpers.countRocksInRadius(ox, oz, sz, r) > 0;
 
-  placeBestAligned('resource', 'lumber', cx, cz, 24, 2, false, (ox, oz, sz) =>
+  placeDistrictSlot('resource', 'lumber', cx, cz, 24, 2, false, (ox, oz, sz) =>
     hasTrees(ox, oz, sz, GAME_CONFIG.economy.lumberChopRadius)
   );
-  placeBestAligned('resource', 'quarry', cx, cz, 26, 2, false, (ox, oz, sz) =>
+  placeDistrictSlot('resource', 'quarry', cx, cz, 26, 2, false, (ox, oz, sz) =>
     hasRocks(ox, oz, sz, GAME_CONFIG.economy.quarryRadius)
   );
   {
@@ -690,19 +1133,21 @@ export function generateTownPlan(
     }
   }
 
-  // === 5. 外郭・農村区（水田沼地を優先して整然と配置） ===
-  let farmsPlaced = placeBestAligned(
+  // === 外郭・農村区（湿地・水田適地を優先、なければ開けた平地へ） ===
+  const farmBaseX = cx - crossDx * 14 * h - mainDx * 4;
+  const farmBaseZ = cz - crossDz * 14 * h - mainDz * 4;
+  let farmsPlaced = placeDistrictSlot(
     'agriculture',
     'farm',
-    cx - crossDx * 14,
-    cz - crossDz * 14,
+    farmBaseX,
+    farmBaseZ,
     24,
     3,
     false,
     (ox, oz) => map.tiles[idx(ox + 1, oz + 1, map.size)].biome === 'swamp'
   );
   if (farmsPlaced < 3) {
-    farmsPlaced += placeBestAligned('agriculture', 'farm', cx - crossDx * 14, cz - crossDz * 14, 22, 3 - farmsPlaced, false);
+    farmsPlaced += placeDistrictSlot('agriculture', 'farm', farmBaseX, farmBaseZ, 22, 3 - farmsPlaced, false);
   }
 
   // 街区矩形を算出（調査表示用）
@@ -747,7 +1192,7 @@ export function generateTownPlan(
     lastWallEnemyId: enemyCenters[0]?.id ?? null,
   };
 
-  const ring = computeWallRingForPlan(map, plan, enemyCenters, false, existingBuildings, nationId);
+  const ring = computeWallRingForPlan(map, plan, enemyCenters, false, existingBuildings, nationId, 1);
   plan.walls = ring.walls;
   plan.wallStoneRequired = ring.totalStone;
 
@@ -770,8 +1215,17 @@ export function extendTownPlanFromOffice(
   }
   markSlotOccupied(office.originX, office.originZ, office.size, office.size, occupiedKeys);
 
-  // 役所と宮廷を直角（L字）の街道で端正に結ぶ
-  addOrthogonalBranchToAxis(map, ox, oz, plan.capitalCenterX, plan.capitalCenterZ, roadKeys, plan.roads);
+  // 役所と最寄りの幹線道路（なければ宮廷）を直角の連絡街道で結ぶ
+  let nearestRoad = plan.roads[0] ?? { tx: plan.capitalCenterX, tz: plan.capitalCenterZ, isMain: true };
+  let bestD = Infinity;
+  for (const r of plan.roads) {
+    const d = Math.hypot(r.tx - ox, r.tz - oz);
+    if (d < bestD) {
+      bestD = d;
+      nearestRoad = r;
+    }
+  }
+  addPurposefulSpurToRoad(map, ox, oz, nearestRoad.tx, nearestRoad.tz, roadKeys, plan.roads);
 
   const hasTrees = helpers.hasTreesInRadius
     ? helpers.hasTreesInRadius

@@ -5962,7 +5962,8 @@ export class GameEngine {
               this.terrainVisuals?.countRocksInRadius(ox, oz, sz, r) ?? 0,
           },
           this.totalGameHours,
-          this.buildings
+          this.buildings,
+          nat.rulePersonality
         );
       }
     }
@@ -10213,7 +10214,7 @@ export class GameEngine {
     return true;
   }
 
-  /** ver.0.31：建物を宮廷または最寄りの完成済み役所へ、できる限り直線的な4方向ステップで道・橋を敷設 */
+  /** Ver.0.34：都市計画の幹線・街区道路を優先敷設し、新設建物の入口から最寄りの道路/拠点へ端正な直角L字支線で接続 */
   private planStraightRoadToNearestHub(
     nation: NationState,
     building: BuildingInstance,
@@ -10245,8 +10246,10 @@ export class GameEngine {
       building.sizeX,
       building.sizeZ
     );
-    const tx0 = building.originX + Math.floor(bSpan.spanX / 2);
-    const tz0 = building.originZ + Math.floor(bSpan.spanZ / 2);
+    const ent = getBuildingEntranceWorld(building, this.map.size);
+    const tx0 = Math.max(2, Math.min(this.map.size - 3, Math.floor(ent.outsideWx + this.map.size / 2)));
+    const tz0 = Math.max(2, Math.min(this.map.size - 3, Math.floor(ent.outsideWz + this.map.size / 2)));
+
     let bestHub = hubs[0];
     let bestDist = Infinity;
     let hxBest = tx0;
@@ -10263,47 +10266,76 @@ export class GameEngine {
         hzBest = hz;
       }
     }
-    if (this.areBuildingsConnectedByRoad(bestHub, building)) return false;
 
     const size = this.map.size;
     const roadCost = GAME_CONFIG.buildings.road.cost.wood ?? 6;
     const bridgeCost = GAME_CONFIG.buildings.bridge.cost.wood ?? 12;
-    let cx = tx0;
-    let cz = tz0;
-    let dx = Math.abs(hxBest - cx);
-    let dz = Math.abs(hzBest - cz);
-    const sx = cx < hxBest ? 1 : cx > hxBest ? -1 : 0;
-    const sz = cz < hzBest ? 1 : cz > hzBest ? -1 : 0;
-    let err = dx - dz;
     let builtAny = false;
     let builtBridge = false;
-    const maxSteps = dx + dz + 2;
-    for (let step = 0; step < maxSteps && (cx !== hxBest || cz !== hzBest); step++) {
-      // ブレゼンハム風の4方向ステップで、斜めでも最も直線に近い折れ線を作る
-      if (err >= 0 && cx !== hxBest) {
-        cx += sx;
-        err -= dz;
-      } else if (cz !== hzBest) {
-        cz += sz;
-        err += dx;
-      } else if (cx !== hxBest) {
-        cx += sx;
+
+    // 1. 都市計画の幹線・街区道路（townPlan.roads）から、本建物または首都に近い未舗装タイルを最大14マス計画通り整備
+    if (nation.townPlan && nation.townPlan.roads.length > 0) {
+      const planRoads = nation.townPlan.roads
+        .filter((r) => {
+          if (!inBounds(r.tx, r.tz, size)) return false;
+          const t = this.map!.tiles[getTileIndex(r.tx, r.tz, size)];
+          if (t.road !== 'none' || t.buildingId !== null || this.isMountainOrSnowTile(t)) return false;
+          const dBld = Math.hypot(r.tx - tx0, r.tz - tz0);
+          const dHub = Math.hypot(r.tx - hxBest, r.tz - hzBest);
+          return dBld <= Math.max(12, bestDist + 4) && dHub <= Math.max(18, bestDist + 6);
+        })
+        .sort((a, b) => {
+          const aMain = a.isMain ? -8 : 0;
+          const bMain = b.isMain ? -8 : 0;
+          const da = Math.hypot(a.tx - tx0, a.tz - tz0) + aMain;
+          const db = Math.hypot(b.tx - tx0, b.tz - tz0) + bMain;
+          return da - db;
+        });
+
+      let laid = 0;
+      for (const pr of planRoads) {
+        if (laid >= 14) break;
+        const t = this.map.tiles[getTileIndex(pr.tx, pr.tz, size)];
+        const isWater = t.biome === 'water' || t.isRiver;
+        if (isWater && !t.isRiver) continue; // 海への無駄な橋は禁止
+        const cost = isWater ? bridgeCost : roadCost;
+        if (!freeCost && nation.resources.wood < cost) break;
+        if (!freeCost) this.deductFromNationStorage(nation.id, 'wood', cost);
+        t.road = isWater ? 'bridge' : 'road';
+        if (isWater) builtBridge = true;
+        t.roadNationId = nation.id;
+        this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
+        builtAny = true;
+        laid++;
       }
-      if (!inBounds(cx, cz, size)) continue;
-      const t = this.map.tiles[getTileIndex(cx, cz, size)];
-      if (t.buildingId !== null || t.road !== 'none' || this.isMountainOrSnowTile(t)) continue;
-      const isWater = t.biome === 'water' || t.isRiver;
-      const cost = isWater ? bridgeCost : roadCost;
-      if (!freeCost && nation.resources.wood < cost) break;
-      if (!freeCost) {
-        this.deductFromNationStorage(nation.id, 'wood', cost);
-      }
-      t.road = isWater ? 'bridge' : 'road';
-      if (isWater) builtBridge = true;
-      t.roadNationId = nation.id;
-      this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
-      builtAny = true;
     }
+
+    // 2. 新設建物の入口から最寄りの既存道路タイル（なければ最寄り拠点）へ端正な直角L字支線で接続
+    if (!this.areBuildingsConnectedByRoad(bestHub, building)) {
+      let targetX = hxBest;
+      let targetZ = hzBest;
+      let nearestRoadDist = bestDist;
+      const searchR = Math.min(20, Math.ceil(bestDist));
+      for (let dz = -searchR; dz <= searchR; dz++) {
+        for (let dx = -searchR; dx <= searchR; dx++) {
+          const rx = tx0 + dx;
+          const rz = tz0 + dz;
+          if (!inBounds(rx, rz, size)) continue;
+          const rt = this.map.tiles[getTileIndex(rx, rz, size)];
+          if (rt.road === 'none' || rt.roadNationId !== nation.id) continue;
+          const d = Math.hypot(dx, dz);
+          if (d < nearestRoadDist) {
+            nearestRoadDist = d;
+            targetX = rx;
+            targetZ = rz;
+          }
+        }
+      }
+      const spurOk = this.buildLShapedRoadBetween(tx0, tz0, targetX, targetZ, nation.id, freeCost);
+      if (spurOk) builtAny = true;
+    }
+
+    void bSpan;
     if (builtAny) {
       this.terrainVisuals?.rebuildRoads();
       this.recomputeTileDevelopment();
@@ -15649,13 +15681,13 @@ export class GameEngine {
         nation.foodFullSinceHour = null;
       }
 
-      // ver.0.28：市場・商人は保留フラグがtrueの時のみ運用
-      if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+      // ver.0.34：青銅器時代(Era 2)以降で市場・商人を積極運用（交易・金貨収入の基盤）
+      if (GAME_CONFIG.ai.aiBuildMarketEnabled && isBuildingUnlockedInEra('market', this.getNationEra(nation.id))) {
         const markets = myBlds.filter((b) => b.type === 'market');
         const completedMarkets = markets.filter((b) => b.completed);
         if ((farms.length >= 1 || fisheries.length >= 1) && markets.length === 0) {
           if (this.tryAiBuildStructure(nation, 'market')) {
-            this.pushEnemyActionLog(nation, '内政', '市場を建設。');
+            this.pushEnemyActionLog(nation, '内政', '交易と商いのため市場を建設。');
             continue;
           }
         }
@@ -15802,8 +15834,8 @@ export class GameEngine {
           }
         }
 
-        // 城壁・城門リングの建設（石があれば順次着工）
-        if (nation.townPlan) {
+        // 城壁・城門リングの建設（石器時代[Era 1]以降・地形要害に噛み合わせた合理的な築城）
+        if (nation.townPlan && isBuildingUnlockedInEra('wall', natEraNow)) {
           const plan = nation.townPlan;
           const unbuiltWalls = plan.walls.filter((w) => !w.built);
           if (unbuiltWalls.length > 0) {
@@ -15816,46 +15848,93 @@ export class GameEngine {
                   return ec ? { id: n.id, cx: ec.originX + 2, cz: ec.originZ + 2 } : null;
                 })
                 .filter((x): x is { id: number; cx: number; cz: number } => x !== null);
-              const ring = computeWallRingForPlan(this.map, plan, enemies, false, this.buildings, nation.id);
+              const ring = computeWallRingForPlan(
+                this.map,
+                plan,
+                enemies,
+                false,
+                this.buildings,
+                nation.id,
+                natEraNow
+              );
               plan.walls = ring.walls;
               plan.wallStoneRequired = ring.totalStone;
-              this.pushEnemyActionLog(nation, '内政', '城壁・城門の防衛線構築を敵側から着工。');
+              this.pushEnemyActionLog(nation, '内政', '天然の要害を活かしつつ敵正面から城壁・城門の防衛線を着工。');
             }
             if (plan.wallActive) {
               const nextW = plan.walls.find((w) => !w.built);
               if (nextW) {
-                const wCost = getEraInitialBuildCost(nextW.kind, natEraNow);
+                const effKind: BuildingType =
+                  nextW.kind === 'gate_large' && !isBuildingUnlockedInEra('gate_large', natEraNow)
+                    ? 'gate_small'
+                    : nextW.kind;
+                const wCfg = GAME_CONFIG.buildings[effKind];
+                const wSizeX = wCfg.sizeX ?? wCfg.size;
+                const wSizeZ = wCfg.sizeZ ?? wCfg.size;
+                const wSpan = getBuildingWorldSpan(effKind, wCfg.size, nextW.rotation, wSizeX, wSizeZ);
+                const wCost = getEraInitialBuildCost(effKind, natEraNow);
                 const costS = wCost.stone ?? 10;
-                const tile = this.map.tiles[getTileIndex(nextW.tx, nextW.tz, this.map.size)];
+                const costW = wCost.wood ?? 0;
+
+                let footprintClear = true;
+                let baseH = -1;
+                for (let dz = 0; dz < wSpan.spanZ && footprintClear; dz++) {
+                  for (let dx = 0; dx < wSpan.spanX && footprintClear; dx++) {
+                    const bx = nextW.tx + dx;
+                    const bz = nextW.tz + dz;
+                    if (!inBounds(bx, bz, this.map.size)) {
+                      footprintClear = false;
+                      break;
+                    }
+                    const t = this.map.tiles[getTileIndex(bx, bz, this.map.size)];
+                    if (
+                      t.buildingId !== null ||
+                      t.biome === 'water' ||
+                      t.isRiver ||
+                      t.biome === 'swamp' ||
+                      this.isMountainOrSnowTile(t)
+                    ) {
+                      footprintClear = false;
+                      break;
+                    }
+                    if (baseH < 0) baseH = t.height;
+                    else if (Math.abs(t.height - baseH) > 0.05) footprintClear = false;
+                  }
+                }
+
                 if (
+                  footprintClear &&
                   nation.resources.stone >= costS &&
-                  tile.buildingId === null &&
-                  tile.biome !== 'water' &&
-                  !tile.isRiver &&
-                  tile.biome !== 'swamp' &&
-                  !this.isMountainOrSnowTile(tile)
+                  nation.resources.wood >= costW
                 ) {
-                  this.deductFromNationStorage(nation.id, 'stone', costS);
-                  const wid = `ai_${nation.id}_${nextW.kind}_${this.buildingSeq++}`;
-                  tile.buildingId = wid;
-                  const wStats = getEraBuildingStats(nextW.kind, natEraNow);
+                  if (costS > 0) this.deductFromNationStorage(nation.id, 'stone', costS);
+                  if (costW > 0) this.deductFromNationStorage(nation.id, 'wood', costW);
+                  const wid = `ai_${nation.id}_${effKind}_${this.buildingSeq++}`;
+                  for (let dz = 0; dz < wSpan.spanZ; dz++) {
+                    for (let dx = 0; dx < wSpan.spanX; dx++) {
+                      const t = this.map.tiles[getTileIndex(nextW.tx + dx, nextW.tz + dz, this.map.size)];
+                      t.buildingId = wid;
+                    }
+                  }
+                  this.terrainVisuals?.clearDecorInRect(nextW.tx, nextW.tz, Math.max(wSpan.spanX, wSpan.spanZ));
+                  const wStats = getEraBuildingStats(effKind, natEraNow);
                   const eraBonusW = this.getNationEraBonus(nation.id);
                   const effMaxHpW = Math.round(wStats.maxHp * eraBonusW.buildingHpMult);
-                  const effBuildHoursW = Number((getEraInitialBuildHours(nextW.kind, natEraNow) * eraBonusW.buildTimeMult).toFixed(2));
+                  const effBuildHoursW = Number((getEraInitialBuildHours(effKind, natEraNow) * eraBonusW.buildTimeMult).toFixed(2));
                   const halfMap = this.map.size / 2;
                   const wallMask =
-                    nextW.kind === 'wall' ? this.computeWallMaskAt(nextW.tx, nextW.tz, nation.id) : 0;
+                    effKind === 'wall' ? this.computeWallMaskAt(nextW.tx, nextW.tz, nation.id) : 0;
                   const inst: BuildingInstance = {
                     id: wid,
-                    type: nextW.kind,
+                    type: effKind,
                     nationId: nation.id,
                     originX: nextW.tx,
                     originZ: nextW.tz,
-                    size: 1,
-                    sizeX: 1,
-                    sizeZ: 1,
+                    size: wCfg.size,
+                    sizeX: wSizeX,
+                    sizeZ: wSizeZ,
                     rotation: nextW.rotation,
-                    baseHeight: Math.max(GAME_CONFIG.map.seaLevel, tile.height),
+                    baseHeight: Math.max(GAME_CONFIG.map.seaLevel, baseH),
                     hp: effMaxHpW,
                     maxHp: effMaxHpW,
                     progressHours: 0,
@@ -15872,8 +15951,12 @@ export class GameEngine {
                     suppliedResources: { wood: 0, stone: 0 },
                     supplyExempt: true,
                   };
-                  const scaffold = buildScaffolding(1, this.sharedMats, undefined, natEraNow);
-                  scaffold.position.set(nextW.tx + 0.5 - halfMap, inst.baseHeight, nextW.tz + 0.5 - halfMap);
+                  const scaffold = buildScaffolding(wSpan.spanX, this.sharedMats, wSpan.spanZ, natEraNow);
+                  scaffold.position.set(
+                    nextW.tx + wSpan.spanX / 2 - halfMap,
+                    inst.baseHeight,
+                    nextW.tz + wSpan.spanZ / 2 - halfMap
+                  );
                   this.tagBuildingMeshes(scaffold, wid);
                   this.buildingGroup.add(scaffold);
                   this.buildingMeshes.set(wid, scaffold);
@@ -15881,13 +15964,7 @@ export class GameEngine {
                   this.buildingByIdMap.set(wid, inst);
                   nextW.built = true;
                   continue;
-                } else if (
-                  tile.buildingId !== null ||
-                  tile.biome === 'water' ||
-                  tile.isRiver ||
-                  tile.biome === 'swamp' ||
-                  this.isMountainOrSnowTile(tile)
-                ) {
+                } else if (!footprintClear) {
                   nextW.built = true;
                 }
               }
