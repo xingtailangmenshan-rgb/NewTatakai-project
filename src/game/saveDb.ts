@@ -1,5 +1,6 @@
 import { GAME_CONFIG, type BiomeType, type BuildingType, type EraIndex, type FormationType, type HumanJob, type MarchStyle, type ResourceAmount, type ResourceKey, type SurfaceType, type WaterKind, type WeaponType, type CitizenStatus } from './config';
 import type { PeaceProposal, SquadState, TruceState, WarState } from './commanderAi';
+import type { DiplomaticRelation } from './diplomacy';
 import type { AiCallHistoryEntry, DailyResourceNetEntry, EnemyActionLogEntry, FishingBoatState, ImmigrantQueueItem, NationState, TrainingItem, WarChronicleEntry } from './types';
 
 /**
@@ -225,6 +226,7 @@ export interface SavedGameData {
   wars?: WarState[];
   truces?: TruceState[];
   peaceProposals?: PeaceProposal[];
+  diplomaticRelations?: DiplomaticRelation[];
   squads?: SquadState[];
   chronicle?: WarChronicleEntry[];
   enemyActionLogs?: EnemyActionLogEntry[];

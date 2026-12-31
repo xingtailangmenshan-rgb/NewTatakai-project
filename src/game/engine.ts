@@ -63,6 +63,19 @@ import {
   isBuildingTileWalkable,
 } from './buildingFootprints';
 import {
+  clampRelationScore,
+  computeDiplomaticStance,
+  computeNationSpecialty,
+  computeSpotTradeDeal,
+  evaluateCasusBelli,
+  makeDiplomaticPairKey,
+  type DiplomaticRelation,
+  type DiplomaticSnapshotRow,
+  type NationSpecialtyProfile,
+  type WarReasonEntry,
+  type WorldEventDispatch,
+} from './diplomacy';
+import {
   BUILDING_JP_TO_TYPE,
   clampRetreatAt,
   clampTruceDays,
@@ -368,6 +381,29 @@ function normalizeAngle(rad: number): number {
 
 type WorkPhase = 'idle' | 'to_site' | 'working' | 'returning';
 
+interface TradeCaravanActor {
+  id: string;
+  fromNationId: number;
+  toNationId: number;
+  rig: HumanRig;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  phase: number;
+  path: PathNode[];
+  pathIndex: number;
+  returning: boolean;
+  destWx: number;
+  destWz: number;
+  homeWx: number;
+  homeWz: number;
+  goodsResource: ResourceKey;
+  goodsAmount: number;
+  goldValue: number;
+  stalledHours: number;
+}
+
 interface CitizenActor {
   id: string;
   name: string;
@@ -587,6 +623,16 @@ export class GameEngine {
   private wars: WarState[] = [];
   private truces: TruceState[] = [];
   private peaceProposals: PeaceProposal[] = [];
+  private diplomaticRelations = new Map<string, DiplomaticRelation>();
+  private nationSpecialties = new Map<number, NationSpecialtyProfile>();
+  private tradeCaravans: TradeCaravanActor[] = [];
+  private caravanSeq = 1;
+  private caravanSpawnAccumHours = 0;
+  private activeWorldEvent: WorldEventDispatch | null = null;
+  private worldEventSeq = 1;
+  private nextWorldEventHour = 36;
+  private lastDiplomaticDailyDay = -1;
+  private domesticMarketGoldAccum = 0;
   private squads: SquadState[] = [];
   private chronicle: WarChronicleEntry[] = [];
   private warUpdateInFlight = false;
@@ -3429,6 +3475,11 @@ export class GameEngine {
       wars: this.wars.map((w) => ({ ...w })),
       truces: this.truces.map((t) => ({ ...t })),
       peaceProposals: this.peaceProposals.map((p) => ({ ...p, terms: { ...p.terms } })),
+      diplomaticRelations: Array.from(this.diplomaticRelations.values()).map((r) => ({
+        ...r,
+        tributeRefusedBy: r.tributeRefusedBy ? { ...r.tributeRefusedBy } : undefined,
+        caravanRaidedBy: r.caravanRaidedBy ? { ...r.caravanRaidedBy } : undefined,
+      })),
       squads: this.squads.map((s) => ({ ...s, memberIds: [...s.memberIds] })),
       chronicle: this.chronicle.slice(0, 60),
       enemyActionLogs: this.enemyActionLogs.slice(0, 200),
@@ -3606,6 +3657,20 @@ export class GameEngine {
     this.peaceProposals = Array.isArray(data.peaceProposals)
       ? data.peaceProposals.map((p) => ({ ...p, terms: { ...p.terms } }))
       : [];
+    this.diplomaticRelations.clear();
+    if (Array.isArray(data.diplomaticRelations)) {
+      for (const r of data.diplomaticRelations) {
+        this.diplomaticRelations.set(r.pairKey, {
+          ...r,
+          tributeRefusedBy: r.tributeRefusedBy ? { ...r.tributeRefusedBy } : undefined,
+          caravanRaidedBy: r.caravanRaidedBy ? { ...r.caravanRaidedBy } : undefined,
+        });
+      }
+    }
+    this.nationSpecialties.clear();
+    this.activeWorldEvent = null;
+    this.lastDiplomaticDailyDay = Math.floor(this.totalGameHours / 24);
+    this.nextWorldEventHour = this.totalGameHours + 28;
     this.squads = Array.isArray(data.squads)
       ? data.squads.map((s) => ({ ...s, memberIds: [...s.memberIds] }))
       : [];
@@ -4049,6 +4114,17 @@ export class GameEngine {
       if (c.spotFrameMesh) this.actorGroup.remove(c.spotFrameMesh);
       c.rig.dispose();
     }
+    for (const car of this.tradeCaravans) {
+      car.rig.dispose();
+    }
+    this.tradeCaravans = [];
+    this.diplomaticRelations.clear();
+    this.nationSpecialties.clear();
+    this.activeWorldEvent = null;
+    this.caravanSpawnAccumHours = 0;
+    this.lastDiplomaticDailyDay = -1;
+    this.nextWorldEventHour = 36;
+    this.domesticMarketGoldAccum = 0;
     while (this.actorGroup.children.length > 0) {
       this.actorGroup.remove(this.actorGroup.children[0]);
     }
@@ -5895,6 +5971,7 @@ export class GameEngine {
 
     this.syncCitizenHomesAndJobs();
     this.rescueTrappedCitizens();
+    this.initDiplomaticStateForCurrentNations();
     this.terrainVisuals?.rebuildTerrain(this.getSeasonName());
   }
 
@@ -8573,12 +8650,51 @@ export class GameEngine {
       });
     }
 
-    // ver.0.28：市場での食糧販売・金銭収入は保留
-    b.gold.sources.push({
-      label: '市場取引（保留中）',
-      amountPerDay: 0,
-      detail: '食糧販売・金銭収入は停止しています',
-    });
+    // ver.0.34：市場の国内商い＋他国との交易協定（商隊）収入
+    const playerEra = this.getNationEra(0);
+    const completedMarkets = this.buildings.filter(
+      (bld) => bld.nationId === 0 && bld.completed && bld.type === 'market'
+    );
+    if (completedMarkets.length > 0) {
+      const merchants = this.citizens.filter((c) => c.nationId === 0 && c.job === 'merchant').length;
+      const effStalls = Math.max(completedMarkets.length, merchants);
+      let connectedMarkets = 0;
+      for (const mk of completedMarkets) {
+        if (this.isBuildingRoadConnected(mk)) connectedMarkets++;
+      }
+      const roadAvgMult = 1 + (connectedMarkets / completedMarkets.length) * 0.15;
+      const marketGoldDay = Math.round(effStalls * (12 + playerEra * 5) * roadAvgMult);
+      b.gold.incomePerDay += marketGoldDay;
+      b.gold.sources.push({
+        label: `市場の商い（市場${completedMarkets.length}軒・商人${merchants}人）`,
+        amountPerDay: marketGoldDay,
+        detail: `1軒・1人ごとに金貨+${12 + playerEra * 5}/日（街道接続で+15%）`,
+      });
+    }
+    let activeTradePartners = 0;
+    for (const nat of this.nations) {
+      if (nat.id === 0 || nat.defeated) continue;
+      const rel = this.ensureDiplomaticRelation(0, nat.id);
+      if (rel.tradeActive && !findActiveWar(this.wars, 0, nat.id)) {
+        activeTradePartners++;
+      }
+    }
+    if (activeTradePartners > 0) {
+      const caravanGoldDay = activeTradePartners * (24 + playerEra * 8);
+      b.gold.incomePerDay += caravanGoldDay;
+      b.gold.sources.push({
+        label: `交易協定・商隊往来（${activeTradePartners}か国）`,
+        amountPerDay: caravanGoldDay,
+        detail: '商隊が相手国と往来し、金貨と相手国の特産資源をもたらします',
+      });
+    }
+    if (completedMarkets.length === 0 && activeTradePartners === 0) {
+      b.gold.sources.push({
+        label: '市場・交易（未開始）',
+        amountPerDay: 0,
+        detail: '市場を建てるか外交タブで交易協定を結ぶと金貨と特産品が得られます',
+      });
+    }
 
     (Object.keys(b) as ResourceKey[]).forEach((k) => {
       b[k].netPerDay = b[k].incomePerDay - b[k].expensePerDay;
@@ -10487,10 +10603,19 @@ export class GameEngine {
     const surplus = mySoldiers.length - rTable.garrisonKeep;
     if (surplus <= 0) return false;
 
-    const candidates: Array<{ targetNation: NationState; targetCap: BuildingInstance; dist: number; seen: number }> = [];
+    const candidates: Array<{
+      targetNation: NationState;
+      targetCap: BuildingInstance;
+      dist: number;
+      seen: number;
+      topReason: WarReasonEntry | null;
+      cbScore: number;
+    }> = [];
     for (const other of this.nations) {
       if (other.id === nation.id || other.defeated) continue;
       if (hasTrucePair(this.truces, nation.id, other.id, this.totalGameHours)) continue;
+      const rel = this.ensureDiplomaticRelation(nation.id, other.id);
+      if (rel.allianceActive || rel.nonAggressionUntilHours > this.totalGameHours) continue;
       const oCap = this.buildings.find((b) => b.nationId === other.id && b.type === 'capital');
       if (!oCap) continue;
       const oc = this.getBuildingWorldCenter(oCap);
@@ -10502,18 +10627,41 @@ export class GameEngine {
           : Boolean(other.invasionActive);
       const ratio = targetDeployed ? rTable.ratioWhenTargetDeployed : rTable.ratio;
       if (surplus < Math.ceil(seenCount * ratio)) continue;
-      candidates.push({ targetNation: other, targetCap: oCap, dist, seen: seenCount });
+      const reasons = this.computeNationCasusBelli(nation.id, other.id, dayIndex);
+      const topReason = reasons[0] ?? null;
+      const cbScore = topReason?.score ?? 0;
+      // 友好・交易中で大義が乏しい相手には無闇に攻め込まない
+      if (!forceAttempt && rel.score >= 25 && cbScore < 72) continue;
+      if (!forceAttempt && cbScore < 24 && rel.score > -20) continue;
+      candidates.push({
+        targetNation: other,
+        targetCap: oCap,
+        dist,
+        seen: seenCount,
+        topReason,
+        cbScore,
+      });
     }
     if (candidates.length === 0) return false;
     const targetPref = preferredTargetId ?? nation.stoneTargetNationId ?? null;
     candidates.sort((a, b) => {
       const aPref = targetPref !== null && a.targetNation.id === targetPref ? -10000 : 0;
       const bPref = targetPref !== null && b.targetNation.id === targetPref ? -10000 : 0;
-      return (aPref + a.dist + a.seen * 6) - (bPref + b.dist + b.seen * 6);
+      // 大義・開戦理由スコアが強い相手ほど優先的に狙う
+      const aScore = aPref + a.dist + a.seen * 5 - a.cbScore * 1.4;
+      const bScore = bPref + b.dist + b.seen * 5 - b.cbScore * 1.4;
+      return aScore - bScore;
     });
 
     const spotFrom = getCapitalGateExteriorSpots(myCap, this.map.size)[0];
-    let chosen: { targetNation: NationState; targetCap: BuildingInstance; dist: number; seen: number } | null = null;
+    let chosen: {
+      targetNation: NationState;
+      targetCap: BuildingInstance;
+      dist: number;
+      seen: number;
+      topReason: WarReasonEntry | null;
+      cbScore: number;
+    } | null = null;
     for (const cand of candidates) {
       const route = findAttackRouteToBuilding(
         this.map,
@@ -10586,7 +10734,10 @@ export class GameEngine {
     nation.attackFormation = atkForm;
     nation.attackMarchStyle = atkMarchStyle;
 
-    this.declareWar(nation.id, chosen.targetNation.id);
+    const casusLabel = chosen.topReason
+      ? `【${chosen.topReason.severityLabel}】${chosen.topReason.label}`
+      : undefined;
+    this.declareWar(nation.id, chosen.targetNation.id, casusLabel);
     const activeW = findActiveWar(this.wars, nation.id, chosen.targetNation.id);
     if (activeW) {
       activeW.startedByNationId = nation.id;
@@ -10608,7 +10759,8 @@ export class GameEngine {
     });
 
     const styleName = GAME_CONFIG.marchStyles[atkMarchStyle].name;
-    const reasonText = `兵力${mySoldiers.length}名（余剰${sendCount}名）で「${styleName}」を編成し、${chosen.targetNation.name}の${GAME_CONFIG.buildings[firstBld.type].shortName}へ侵攻。`;
+    const cbPrefix = casusLabel ? `大義「${casusLabel}」を掲げ、` : '';
+    const reasonText = `${cbPrefix}兵力${mySoldiers.length}名（余剰${sendCount}名）で「${styleName}」を編成し、${chosen.targetNation.name}の${GAME_CONFIG.buildings[firstBld.type].shortName}へ侵攻。`;
     this.pushEnemyActionLog(
       nation,
       '侵攻',
@@ -11227,7 +11379,7 @@ export class GameEngine {
     }
   }
 
-  private declareWar(a: number, b: number): WarState | null {
+  private declareWar(a: number, b: number, reasonLabel?: string): WarState | null {
     if (a === b) return null;
     if (hasTrucePair(this.truces, a, b, this.totalGameHours)) return null;
     const existing = findActiveWar(this.wars, a, b);
@@ -11244,12 +11396,23 @@ export class GameEngine {
       plunderedTotal: 0,
     };
     this.wars.push(war);
+    // 外交関係の破棄・悪化
+    const rel = this.ensureDiplomaticRelation(a, b);
+    rel.tradeActive = false;
+    rel.allianceActive = false;
+    rel.nonAggressionUntilHours = 0;
+    rel.score = clampRelationScore(rel.score - 45);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    // 両国間の商隊を即時撤収
+    this.removeCaravansBetween(a, b);
+
     const natA = this.nations.find((n) => n.id === a);
     const natB = this.nations.find((n) => n.id === b);
-    const msg = `${natA?.name ?? '国'}が${natB?.name ?? '国'}に開戦を布告！`;
+    const reasonSuffix = reasonLabel ? `（理由：${reasonLabel}）` : '';
+    const msg = `${natA?.name ?? '国'}が${natB?.name ?? '国'}に開戦を布告！${reasonSuffix}`;
     this.addChronicle('開戦', msg, '#ef4444');
-    if (natA) this.recordNationEvent(natA, `${natB?.name ?? '相手国'}と開戦`);
-    if (natB) this.recordNationEvent(natB, `${natA?.name ?? '相手国'}から開戦された`);
+    if (natA) this.recordNationEvent(natA, `${natB?.name ?? '相手国'}と開戦${reasonSuffix}`);
+    if (natB) this.recordNationEvent(natB, `${natA?.name ?? '相手国'}から開戦された${reasonSuffix}`);
     // 開戦時は相手の宮廷情報だけ更新し、当事国の兵士のみ経路を再評価（全住民の経路破棄によるスパイクを解消）
     this.refreshIntelForPair(a, b, '開戦');
     this.refreshIntelForPair(b, a, '開戦');
@@ -11259,6 +11422,56 @@ export class GameEngine {
       }
     }
     this.queueWarUpdateEvent(msg);
+
+    // 同盟救援の発動（防衛側bに同盟国がいれば参戦またはプレイヤーへ救援要請使者）
+    for (const ally of this.nations) {
+      if (ally.defeated || ally.id === a || ally.id === b) continue;
+      const allyRel = this.ensureDiplomaticRelation(ally.id, b);
+      if (!allyRel.allianceActive) continue;
+      if (findActiveWar(this.wars, ally.id, a) || hasTrucePair(this.truces, ally.id, a, this.totalGameHours)) {
+        continue;
+      }
+      if (ally.id === 0) {
+        if (!this.activeWorldEvent) {
+          this.activeWorldEvent = {
+            id: `ev_${this.worldEventSeq++}`,
+            kind: 'envoy',
+            title: `同盟国・${natB?.name ?? '同盟国'}からの救援要請`,
+            senderName: natB?.name ?? '同盟国',
+            senderColor: natB?.borderColor ?? '#38bdf8',
+            fromNationId: b,
+            reasonTag: '同盟義理・必然',
+            body: `${natA?.name ?? '敵国'}が我が同盟国${natB?.name ?? ''}へ侵攻しました！同盟の誓いに従い参戦しますか？`,
+            createdAtHours: this.totalGameHours,
+            expiresAtHours: this.totalGameHours + 48,
+            payload: { targetNationId: a, allyNationId: b },
+            choices: [
+              {
+                id: 'honor_alliance',
+                label: `${natA?.name ?? '敵国'}へ参戦する`,
+                hint: '同盟を堅持し友好+20・義戦として開戦',
+                tone: 'military',
+              },
+              {
+                id: 'send_aid_only',
+                label: '兵糧60のみ援軍送付（不参戦）',
+                hint: '戦争を回避し友好維持（同盟は維持）',
+                tone: 'economic',
+              },
+              {
+                id: 'break_alliance',
+                label: '参戦を断り同盟を破棄する',
+                hint: '安全確保・相手との同盟解消・友好-35',
+                tone: 'neutral',
+              },
+            ],
+          };
+        }
+      } else {
+        this.declareWar(ally.id, a, `同盟国${natB?.name ?? ''}への救援大義`);
+      }
+    }
+
     this.snapshotDirty = true;
     return war;
   }
@@ -11677,17 +11890,19 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
-  public declarePlayerWar(targetNationId: number): void {
+  public declarePlayerWar(targetNationId: number, reasonLabel?: string): void {
     if (targetNationId === 0) return;
     if (hasTrucePair(this.truces, 0, targetNationId, this.totalGameHours)) {
       this.showToast('停戦期間中のため開戦できません。', 'error');
       gameAudio.play('ui_invalid', 'GameEngine.declarePlayerWar(停戦中)');
       return;
     }
-    const w = this.declareWar(0, targetNationId);
+    const reasons = this.computeNationCasusBelli(0, targetNationId, Math.floor(this.totalGameHours / 24));
+    const chosenReason = reasonLabel || (reasons[0] ? `【${reasons[0].severityLabel}】${reasons[0].label}` : '覇権争い');
+    const w = this.declareWar(0, targetNationId, chosenReason);
     if (w) {
       gameAudio.play('mil_deploy', 'GameEngine.declarePlayerWar');
-      this.showToast(`${this.nationNameById(targetNationId)}へ開戦を布告しました！`, 'info');
+      this.showToast(`${this.nationNameById(targetNationId)}へ開戦を布告しました！（${chosenReason}）`, 'info');
     }
     this.emitSnapshot(true);
   }
@@ -11710,6 +11925,985 @@ export class GameEngine {
     if (accept) this.acceptPeaceProposal(proposalId);
     else this.rejectPeaceProposal(proposalId);
     this.emitSnapshot(true);
+  }
+
+  // === Ver.0.34：外交・交易・商隊・開戦事由・天下出来事 ===
+
+  private initDiplomaticStateForCurrentNations(): void {
+    this.nationSpecialties.clear();
+    for (const n of this.nations) {
+      this.nationSpecialties.set(n.id, computeNationSpecialty(this.map, n));
+    }
+    for (let i = 0; i < this.nations.length; i++) {
+      for (let j = i + 1; j < this.nations.length; j++) {
+        this.ensureDiplomaticRelation(this.nations[i].id, this.nations[j].id);
+      }
+    }
+  }
+
+  private ensureNationSpecialty(nation: NationState): NationSpecialtyProfile {
+    let sp = this.nationSpecialties.get(nation.id);
+    if (!sp) {
+      sp = computeNationSpecialty(this.map, nation);
+      this.nationSpecialties.set(nation.id, sp);
+    }
+    return sp;
+  }
+
+  private ensureDiplomaticRelation(a: number, b: number): DiplomaticRelation {
+    const key = makeDiplomaticPairKey(a, b);
+    let rel = this.diplomaticRelations.get(key);
+    if (!rel) {
+      const natA = this.nations.find((n) => n.id === a);
+      const natB = this.nations.find((n) => n.id === b);
+      // 初期好感度：性格相性で少し個性を出す（猛将はやや強硬、守将・知将は穏健）
+      let initScore = 0;
+      const pA = natA?.rulePersonality;
+      const pB = natB?.rulePersonality;
+      if (pA === '猛将' || pB === '猛将') initScore -= 8;
+      if (pA === '謀将' || pB === '謀将') initScore -= 5;
+      if (pA === '守将' || pB === '守将') initScore += 8;
+      if (pA === '知将' || pB === '知将') initScore += 5;
+      rel = {
+        pairKey: key,
+        nationA: Math.min(a, b),
+        nationB: Math.max(a, b),
+        score: initScore,
+        tradeActive: false,
+        tradeStartedAtHours: 0,
+        allianceActive: false,
+        nonAggressionUntilHours: 0,
+        lastDiplomacyHours: 0,
+      };
+      this.diplomaticRelations.set(key, rel);
+    }
+    return rel;
+  }
+
+  private getNationResourcesMap(nationId: number): Record<ResourceKey, number> {
+    if (nationId === 0) return this.resources;
+    const nat = this.nations.find((n) => n.id === nationId);
+    return nat?.resources ?? { gold: 0, food: 0, wood: 0, stone: 0 };
+  }
+
+  private computeNationCivScoreQuick(nationId: number): number {
+    const era = this.getNationEra(nationId);
+    const pop = this.citizens.filter((c) => c.nationId === nationId).length;
+    const sol = this.citizens.filter((c) => c.nationId === nationId && c.job === 'soldier').length;
+    const bld = this.buildings.filter((b) => b.nationId === nationId && b.completed).length;
+    return era * 120 + pop * 10 + sol * 18 + bld * 25;
+  }
+
+  private computeNationCasusBelli(
+    actorId: number,
+    targetId: number,
+    dayIndex = Math.floor(this.totalGameHours / 24)
+  ): WarReasonEntry[] {
+    const actor = this.nations.find((n) => n.id === actorId);
+    const target = this.nations.find((n) => n.id === targetId);
+    if (!actor || !target || actor.defeated || target.defeated) return [];
+    const rel = this.ensureDiplomaticRelation(actorId, targetId);
+    const actorBlds = this.buildings.filter((b) => b.nationId === actorId && b.completed);
+    const targetBlds = this.buildings.filter((b) => b.nationId === targetId && b.completed);
+    const actorSoldiers = this.citizens.filter((c) => c.nationId === actorId && c.job === 'soldier').length;
+    const targetSoldiers = this.citizens.filter((c) => c.nationId === targetId && c.job === 'soldier').length;
+    const targetDeployed =
+      targetId === 0
+        ? this.citizens.some((c) => c.nationId === 0 && c.job === 'soldier' && c.isDeployed)
+        : Boolean(target.invasionActive);
+    let targetAttackingAlly = false;
+    for (const other of this.nations) {
+      if (other.id === actorId || other.id === targetId || other.defeated) continue;
+      if (
+        this.ensureDiplomaticRelation(actorId, other.id).allianceActive &&
+        Boolean(findActiveWar(this.wars, targetId, other.id))
+      ) {
+        targetAttackingAlly = true;
+        break;
+      }
+    }
+    return evaluateCasusBelli({
+      actor,
+      target,
+      actorEra: this.getNationEra(actorId),
+      targetEra: this.getNationEra(targetId),
+      actorResources: this.getNationResourcesMap(actorId),
+      targetResources: this.getNationResourcesMap(targetId),
+      actorSoldiers,
+      targetSoldiers,
+      targetDeployed,
+      actorCivScore: this.computeNationCivScoreQuick(actorId),
+      targetCivScore: this.computeNationCivScoreQuick(targetId),
+      actorBuildings: actorBlds,
+      targetBuildings: targetBlds,
+      relation: rel,
+      actorSpecialty: this.ensureNationSpecialty(actor),
+      targetSpecialty: this.ensureNationSpecialty(target),
+      nowHours: this.totalGameHours,
+      dayIndex,
+      targetAttackingAlly,
+    });
+  }
+
+  public toggleTradePact(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.tradeActive) {
+      rel.tradeActive = false;
+      rel.score = clampRelationScore(rel.score - 6);
+      this.removeCaravansBetween(0, targetNationId);
+      gameAudio.play('ui_cancel', 'GameEngine.toggleTradePact(解約)');
+      this.showToast(`${target.name}との交易協定を終了しました。`, 'info');
+      this.snapshotDirty = true;
+      this.emitSnapshot(true);
+      return true;
+    }
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      gameAudio.play('ui_invalid', 'GameEngine.toggleTradePact(交戦中)');
+      this.showToast('交戦中の相手とは交易協定を結べません。', 'error');
+      return false;
+    }
+    if (rel.score < -15) {
+      gameAudio.play('ui_invalid', 'GameEngine.toggleTradePact(関係悪化)');
+      this.showToast(`${target.name}との関係が悪く断られました（まず贈り物で関係を改善してください）。`, 'error');
+      return false;
+    }
+    rel.tradeActive = true;
+    rel.tradeStartedAtHours = this.totalGameHours;
+    rel.score = clampRelationScore(rel.score + 8);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    this.addChronicle('外交', `自国と${target.name}が交易協定を締結し、商隊の往来が始まった。`, '#eab308');
+    gameAudio.play('ui_confirm', 'GameEngine.toggleTradePact(締結)');
+    this.showToast(`${target.name}と交易協定を結びました！商隊が街道を往来します。`, 'success');
+    this.trySpawnTradeCaravan(0, targetNationId);
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public executeSpotTrade(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    const player = this.nations.find((n) => n.id === 0);
+    if (!target || !player) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      gameAudio.play('ui_invalid', 'GameEngine.executeSpotTrade(交戦中)');
+      this.showToast('交戦中は交易できません。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.score < -30) {
+      gameAudio.play('ui_invalid', 'GameEngine.executeSpotTrade(敵対)');
+      this.showToast(`${target.name}は敵対しており取引を拒みました。`, 'error');
+      return false;
+    }
+    const deal = computeSpotTradeDeal(
+      this.ensureNationSpecialty(player),
+      this.ensureNationSpecialty(target),
+      rel.score,
+      this.getNationEra(targetNationId)
+    );
+    if ((this.resources[deal.offerResource] ?? 0) < deal.offerAmount) {
+      gameAudio.play('ui_invalid', 'GameEngine.executeSpotTrade(資源不足)');
+      this.showToast(
+        `${RESOURCE_KEY_JP[deal.offerResource]}が不足しています（必要：${deal.offerAmount}）。`,
+        'error'
+      );
+      return false;
+    }
+    this.deductFromNationStorage(0, deal.offerResource, deal.offerAmount);
+    this.depositToNationStorage(targetNationId, deal.offerResource, deal.offerAmount);
+    this.depositToNationStorage(0, deal.receiveResource, deal.receiveAmount);
+    rel.score = clampRelationScore(rel.score + 5);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    const pCap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
+    if (pCap) {
+      const c = this.getBuildingWorldCenter(pCap);
+      this.spawnWorldPopup(
+        c.wx,
+        pCap.baseHeight + 2.4,
+        c.wz,
+        `交易 +${deal.receiveAmount}${RESOURCE_KEY_JP[deal.receiveResource]}`,
+        '#fde047',
+        deal.receiveResource === 'gold' ? 'gold' : deal.receiveResource === 'food' ? 'food' : deal.receiveResource === 'stone' ? 'stone' : 'wood'
+      );
+    }
+    gameAudio.play('ui_confirm', 'GameEngine.executeSpotTrade');
+    this.showToast(
+      `${target.name}と即時交易：${RESOURCE_KEY_JP[deal.offerResource]}${deal.offerAmount} → ${RESOURCE_KEY_JP[deal.receiveResource]}${deal.receiveAmount}（友好+5）`,
+      'success'
+    );
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public sendDiplomaticGift(targetNationId: number, res: ResourceKey): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    const giftAmt = 40;
+    if ((this.resources[res] ?? 0) < giftAmt) {
+      gameAudio.play('ui_invalid', 'GameEngine.sendDiplomaticGift(資源不足)');
+      this.showToast(`${RESOURCE_KEY_JP[res]}が${giftAmt}必要です。`, 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    const sp = this.ensureNationSpecialty(target);
+    const bonus = sp.scarceResource === res ? 22 : 14;
+    this.deductFromNationStorage(0, res, giftAmt);
+    this.depositToNationStorage(targetNationId, res, giftAmt);
+    rel.score = clampRelationScore(rel.score + bonus);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    gameAudio.play('ui_confirm', 'GameEngine.sendDiplomaticGift');
+    this.showToast(
+      `${target.name}へ${RESOURCE_KEY_JP[res]}${giftAmt}を贈呈しました（友好+${bonus}${sp.scarceResource === res ? '・好物!' : ''}）。`,
+      'success'
+    );
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public proposeNonAggression(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      this.showToast('交戦中は不可侵条約を結べません。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.score < 5) {
+      gameAudio.play('ui_invalid', 'GameEngine.proposeNonAggression');
+      this.showToast(`不可侵条約には友好度+5以上が必要です（現在 ${rel.score}）。`, 'error');
+      return false;
+    }
+    rel.nonAggressionUntilHours = Math.max(rel.nonAggressionUntilHours, this.totalGameHours + 12 * 24);
+    rel.score = clampRelationScore(rel.score + 8);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    this.addChronicle('外交', `自国と${target.name}が12日間の不可侵条約を締結した。`, '#38bdf8');
+    gameAudio.play('ui_confirm', 'GameEngine.proposeNonAggression');
+    this.showToast(`${target.name}と12日間の不可侵条約を締結しました！`, 'success');
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public proposeAlliance(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      this.showToast('交戦中は同盟を結べません。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.allianceActive) {
+      rel.allianceActive = false;
+      rel.score = clampRelationScore(rel.score - 25);
+      this.addChronicle('外交', `自国が${target.name}との同盟を解消した。`, '#f59e0b');
+      gameAudio.play('ui_cancel', 'GameEngine.proposeAlliance(解消)');
+      this.showToast(`${target.name}との同盟を解消しました。`, 'info');
+      this.snapshotDirty = true;
+      this.emitSnapshot(true);
+      return true;
+    }
+    if (rel.score < 35) {
+      gameAudio.play('ui_invalid', 'GameEngine.proposeAlliance');
+      this.showToast(`同盟締結には友好度+35以上が必要です（現在 ${rel.score}）。`, 'error');
+      return false;
+    }
+    rel.allianceActive = true;
+    rel.tradeActive = true;
+    rel.score = clampRelationScore(rel.score + 12);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    this.addChronicle('外交', `自国と${target.name}が軍事同盟を締結！相互防衛と交易を誓った。`, '#22c55e');
+    gameAudio.play('ui_confirm', 'GameEngine.proposeAlliance');
+    this.showToast(`${target.name}と同盟を締結しました！（相互防衛＆交易）`, 'success');
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public demandTribute(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      this.showToast('すでに交戦中です。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    const mySol = this.getPlayerSoldiersCount();
+    const targetSol = this.citizens.filter((c) => c.nationId === targetNationId && c.job === 'soldier').length;
+    const sp = this.ensureNationSpecialty(target);
+    const res = sp.surplusResource;
+    // 軍事力で圧倒していれば朝貢を受け入れることがある
+    if (mySol >= Math.max(6, Math.ceil(targetSol * 1.65)) && target.rulePersonality !== '猛将') {
+      const amt = 60;
+      const taken = this.deductFromNationStorage(targetNationId, res, amt);
+      const gain = Math.max(35, taken);
+      this.depositToNationStorage(0, res, gain);
+      rel.score = clampRelationScore(rel.score - 14);
+      rel.lastDiplomacyHours = this.totalGameHours;
+      this.addChronicle('外交', `${target.name}が自国の武威に屈し、${RESOURCE_KEY_JP[res]}${gain}を朝貢した。`, '#f59e0b');
+      gameAudio.play('ui_confirm', 'GameEngine.demandTribute(成功)');
+      this.showToast(`${target.name}が威圧に屈し、${RESOURCE_KEY_JP[res]}${gain}を献上しました！`, 'success');
+    } else {
+      rel.score = clampRelationScore(rel.score - 22);
+      rel.tributeRefusedBy = { ...(rel.tributeRefusedBy ?? {}), [targetNationId]: this.totalGameHours + 8 * 24 };
+      rel.lastDiplomacyHours = this.totalGameHours;
+      this.addChronicle('外交', `${target.name}が自国の朝貢要求を撥ねつけた！懲罰開戦の名分が成立。`, '#f97316');
+      gameAudio.play('ui_invalid', 'GameEngine.demandTribute(拒絶)');
+      this.showToast(`${target.name}が朝貢を拒絶！関係悪化（-22）＋開戦名分「朝貢拒絶の懲罰」を獲得。`, 'info');
+    }
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public resolveWorldEvent(eventId: string, choiceId: string): void {
+    const ev = this.activeWorldEvent;
+    if (!ev || ev.id !== eventId) return;
+    this.activeWorldEvent = null;
+    const fromId = ev.fromNationId;
+    const fromNat = fromId !== undefined ? this.nations.find((n) => n.id === fromId) : undefined;
+
+    if (choiceId === 'honor_alliance' && ev.payload?.targetNationId !== undefined) {
+      const targetId = ev.payload.targetNationId;
+      if (fromId !== undefined) {
+        const rel = this.ensureDiplomaticRelation(0, fromId);
+        rel.score = clampRelationScore(rel.score + 20);
+      }
+      this.declareWar(0, targetId, `同盟国${fromNat?.name ?? ''}への救援大義`);
+      this.showToast(`同盟の義を守り、${this.nationNameById(targetId)}へ参戦しました！`, 'info');
+    } else if (choiceId === 'send_aid_only') {
+      const take = Math.min(60, Math.floor(this.resources.food));
+      if (take > 0) {
+        this.deductFromNationStorage(0, 'food', take);
+        if (fromId !== undefined) this.depositToNationStorage(fromId, 'food', take);
+      }
+      this.showToast(`同盟国へ兵糧${take}を援軍送付し、開戦を回避しました。`, 'info');
+    } else if (choiceId === 'break_alliance' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.allianceActive = false;
+      rel.score = clampRelationScore(rel.score - 35);
+      this.addChronicle('外交', `自国が${fromNat?.name ?? ''}の救援要請を断り同盟を破棄した。`, '#f97316');
+      this.showToast(`${fromNat?.name ?? '同盟国'}との同盟を破棄しました。`, 'info');
+    } else if (choiceId === 'accept_envoy_trade' && fromId !== undefined) {
+      this.toggleTradePact(fromId);
+    } else if (choiceId === 'accept_envoy_tribute' && fromId !== undefined && ev.payload?.resource && ev.payload.amount) {
+      const res = ev.payload.resource;
+      const amt = ev.payload.amount;
+      if (this.resources[res] >= amt) {
+        this.deductFromNationStorage(0, res, amt);
+        this.depositToNationStorage(fromId, res, amt);
+        const rel = this.ensureDiplomaticRelation(0, fromId);
+        rel.score = clampRelationScore(rel.score + 16);
+        rel.nonAggressionUntilHours = Math.max(rel.nonAggressionUntilHours, this.totalGameHours + 8 * 24);
+        this.showToast(`${fromNat?.name ?? '相手国'}へ${RESOURCE_KEY_JP[res]}${amt}を贈り、8日間の不可侵を得ました。`, 'info');
+      } else {
+        this.showToast(`${RESOURCE_KEY_JP[res]}が足りず要求に応じられませんでした。`, 'error');
+      }
+    } else if (choiceId === 'refuse_envoy_tribute' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.score = clampRelationScore(rel.score - 20);
+      rel.tributeRefusedBy = { ...(rel.tributeRefusedBy ?? {}), [0]: this.totalGameHours + 8 * 24 };
+      this.addChronicle('外交', `自国が${fromNat?.name ?? ''}からの貢物要求を撥ねつけた！緊張が高まっている。`, '#ef4444');
+      this.showToast(`${fromNat?.name ?? '相手国'}の要求を拒絶しました（関係-20・侵攻警戒）。`, 'info');
+    } else if (choiceId === 'accept_refugees') {
+      const costFood = Math.min(35, Math.floor(this.resources.food));
+      this.deductFromNationStorage(0, 'food', costFood);
+      const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
+      if (cap) {
+        const c = this.getBuildingWorldCenter(cap);
+        this.spawnCivilianActor(c.wx, cap.baseHeight, c.wz + 2.2, 0);
+        this.spawnCivilianActor(c.wx + 0.6, cap.baseHeight, c.wz + 2.6, 0);
+        this.syncCitizenHomesAndJobs();
+      }
+      this.addChronicle('内政', '流民を受け入れ、新たな領民2名が加わった。', '#22c55e');
+      this.showToast('流民を受け入れました！（人口+2・食糧消費）', 'success');
+    } else if (choiceId === 'turn_away_refugees') {
+      this.depositToNationStorage(0, 'gold', 30);
+      this.showToast('通行税のみ徴収し見送りました（金貨+30）。', 'info');
+    } else if (choiceId === 'hire_craftsman') {
+      if (this.resources.gold >= 50) {
+        this.deductFromNationStorage(0, 'gold', 50);
+        this.depositToNationStorage(0, 'wood', 65);
+        this.depositToNationStorage(0, 'stone', 55);
+        this.showToast('渡り棟梁の指導で資材備蓄が飛躍！（木材+65・石材+55）', 'success');
+      } else {
+        this.showToast('金貨50が不足していたため、見送りとなりました。', 'error');
+      }
+    } else if (choiceId === 'festival_feast') {
+      if (this.resources.food >= 40) {
+        this.deductFromNationStorage(0, 'food', 40);
+        for (const c of this.citizens) {
+          if (c.nationId === 0) {
+            c.fullness = 100;
+            if (c.job === 'soldier') this.awardCitizenXp(c, 20);
+          }
+        }
+        this.showToast('豊年祝宴を開催！全領民の満腹度が回復し兵士の士気・経験値が向上！', 'success');
+      } else {
+        this.showToast('食糧40が不足していました。', 'error');
+      }
+    } else if (choiceId === 'sell_surplus_harvest') {
+      this.depositToNationStorage(0, 'gold', 65);
+      this.depositToNationStorage(0, 'food', 35);
+      this.showToast('豊作の一部を換金しました（金貨+65・食糧+35）。', 'success');
+    } else if (choiceId === 'border_protest' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.score = clampRelationScore(rel.score - 12);
+      rel.tributeRefusedBy = { ...(rel.tributeRefusedBy ?? {}), [fromId]: this.totalGameHours + 8 * 24 };
+      this.showToast(`${fromNat?.name ?? '隣国'}へ厳重抗議し、開戦の名分を確保しました。`, 'info');
+    } else if (choiceId === 'border_deescalate' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.score = clampRelationScore(rel.score + 12);
+      this.showToast(`${fromNat?.name ?? '隣国'}と国境線を調整し緊張を和らげました（友好+12）。`, 'success');
+    } else {
+      this.showToast('使者を見送りました。', 'info');
+    }
+
+    gameAudio.play('ui_confirm', 'GameEngine.resolveWorldEvent');
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  private removeCaravansBetween(a: number, b: number): void {
+    for (let i = this.tradeCaravans.length - 1; i >= 0; i--) {
+      const car = this.tradeCaravans[i];
+      if (
+        (car.fromNationId === a && car.toNationId === b) ||
+        (car.fromNationId === b && car.toNationId === a)
+      ) {
+        this.actorGroup.remove(car.rig.root);
+        car.rig.dispose();
+        this.tradeCaravans.splice(i, 1);
+      }
+    }
+  }
+
+  private getNationTradeHubWorld(nationId: number): { wx: number; wz: number; y: number } | null {
+    const market = this.buildings.find((b) => b.nationId === nationId && b.completed && b.type === 'market');
+    const hub = market ?? this.buildings.find((b) => b.nationId === nationId && b.type === 'capital');
+    if (!hub || !this.map) return null;
+    const ent = getBuildingEntranceWorld(hub, this.map.size);
+    return { wx: ent.outsideWx, wz: ent.outsideWz, y: hub.baseHeight };
+  }
+
+  private trySpawnTradeCaravan(fromNationId: number, toNationId: number): boolean {
+    if (!this.map || this.tradeCaravans.length >= 10) return false;
+    if (findActiveWar(this.wars, fromNationId, toNationId)) return false;
+    const existing = this.tradeCaravans.filter(
+      (c) =>
+        (c.fromNationId === fromNationId && c.toNationId === toNationId) ||
+        (c.fromNationId === toNationId && c.toNationId === fromNationId)
+    );
+    if (existing.length >= 1) return false;
+
+    const fromHub = this.getNationTradeHubWorld(fromNationId);
+    const toHub = this.getNationTradeHubWorld(toNationId);
+    if (!fromHub || !toHub) return false;
+
+    const pathRes = findPathWorld(this.map, fromHub.wx, fromHub.wz, toHub.wx, toHub.wz, {
+      maxRange: 210,
+      isGateBuilding: (bid) => {
+        const b = this.buildingByIdMap.get(bid);
+        return Boolean(b && (b.type === 'gate_small' || b.type === 'gate_large'));
+      },
+      canEnterBuildingTile: (bid, tx, tz) => {
+        const b = this.buildingByIdMap.get(bid);
+        if (!b || !this.map) return false;
+        return this.canEnterBuildingTile(bid, tx, tz);
+      },
+    });
+    if (!pathRes.reachable || pathRes.path.length < 2) return false;
+
+    const fromNat = this.nations.find((n) => n.id === fromNationId);
+    const toNat = this.nations.find((n) => n.id === toNationId);
+    if (!fromNat || !toNat) return false;
+    const palette = GAME_CONFIG.nations[fromNationId] ?? GAME_CONFIG.nations[0];
+    const rig = createHumanRig('merchant', palette.bannerHex, 'sword', 1, this.getNationEra(fromNationId));
+    rig.setCarrying(true);
+    rig.root.position.set(fromHub.wx, fromHub.y, fromHub.wz);
+    this.actorGroup.add(rig.root);
+
+    const toSpec = this.ensureNationSpecialty(toNat);
+    const eraBonus = Math.max(this.getNationEra(fromNationId), this.getNationEra(toNationId));
+    this.tradeCaravans.push({
+      id: `caravan_${this.caravanSeq++}`,
+      fromNationId,
+      toNationId,
+      rig,
+      x: fromHub.wx,
+      y: fromHub.y,
+      z: fromHub.wz,
+      rotY: 0,
+      phase: Math.random() * Math.PI * 2,
+      path: pathRes.path,
+      pathIndex: 0,
+      returning: false,
+      homeWx: fromHub.wx,
+      homeWz: fromHub.wz,
+      destWx: toHub.wx,
+      destWz: toHub.wz,
+      goodsResource: toSpec.surplusResource,
+      goodsAmount: 18 + eraBonus * 6,
+      goldValue: 22 + eraBonus * 8,
+      stalledHours: 0,
+    });
+    return true;
+  }
+
+  private stepDomesticMarketCommerce(dtHours: number): void {
+    this.domesticMarketGoldAccum += dtHours;
+    if (this.domesticMarketGoldAccum < 1.0) return;
+    const hours = this.domesticMarketGoldAccum;
+    this.domesticMarketGoldAccum = 0;
+
+    for (const nat of this.nations) {
+      if (nat.defeated) continue;
+      const markets = this.buildings.filter(
+        (b) => b.nationId === nat.id && b.completed && b.type === 'market'
+      );
+      if (markets.length === 0) continue;
+      const era = this.getNationEra(nat.id);
+      const merchants = this.citizens.filter((c) => c.nationId === nat.id && c.job === 'merchant').length;
+      const effStalls = Math.max(markets.length, merchants);
+      let connected = 0;
+      for (const mk of markets) {
+        if (this.isBuildingRoadConnected(mk)) connected++;
+      }
+      const roadMult = 1 + (connected / markets.length) * 0.15;
+      const goldEarned = (effStalls * (12 + era * 5) * roadMult * hours) / 24;
+      if (goldEarned > 0.05) {
+        this.depositToNationStorage(nat.id, 'gold', goldEarned, markets[0].id);
+      }
+    }
+  }
+
+  private stepTradeCaravans(dtSim: number, dtHours: number): void {
+    if (!this.map) return;
+    // 定期商隊出立（約8ゲーム時間ごと）
+    this.caravanSpawnAccumHours += dtHours;
+    if (this.caravanSpawnAccumHours >= 8) {
+      this.caravanSpawnAccumHours = 0;
+      for (const rel of this.diplomaticRelations.values()) {
+        if (!rel.tradeActive) continue;
+        const nA = this.nations.find((n) => n.id === rel.nationA && !n.defeated);
+        const nB = this.nations.find((n) => n.id === rel.nationB && !n.defeated);
+        if (!nA || !nB) continue;
+        if (findActiveWar(this.wars, nA.id, nB.id)) continue;
+        this.trySpawnTradeCaravan(nA.id, nB.id);
+      }
+    }
+
+    const speedPerSec = 2.65;
+    for (let i = this.tradeCaravans.length - 1; i >= 0; i--) {
+      const car = this.tradeCaravans[i];
+      // 戦争中の敵兵による商隊襲撃チェック
+      let raidedBy: CitizenActor | null = null;
+      for (const s of this.scratchSoldiers) {
+        if (s.nationId === car.fromNationId || s.nationId === car.toNationId) continue;
+        const warFrom = findActiveWar(this.wars, s.nationId, car.fromNationId);
+        const warTo = findActiveWar(this.wars, s.nationId, car.toNationId);
+        if (!warFrom && !warTo) continue;
+        if (Math.hypot(s.rig.root.position.x - car.x, s.rig.root.position.z - car.z) <= 2.4) {
+          raidedBy = s;
+          break;
+        }
+      }
+      if (raidedBy) {
+        const raiderId = raidedBy.nationId;
+        this.depositToNationStorage(raiderId, 'gold', car.goldValue);
+        this.depositToNationStorage(raiderId, car.goodsResource, car.goodsAmount);
+        this.awardCitizenXp(raidedBy, 15);
+        this.spawnWorldPopup(
+          car.x,
+          car.y + 1.4,
+          car.z,
+          `商隊略奪 +${car.goldValue}金`,
+          '#f97316',
+          'loot'
+        );
+        // 被害国に報復開戦事由を付与
+        for (const victimId of [car.fromNationId, car.toNationId]) {
+          if (victimId === raiderId) continue;
+          const rel = this.ensureDiplomaticRelation(victimId, raiderId);
+          rel.score = clampRelationScore(rel.score - 20);
+          rel.caravanRaidedBy = {
+            ...(rel.caravanRaidedBy ?? {}),
+            [raiderId]: this.totalGameHours + 10 * 24,
+          };
+        }
+        this.addChronicle(
+          '略奪',
+          `${this.nationNameById(raiderId)}の軍勢が${this.nationNameById(car.fromNationId)}・${this.nationNameById(car.toNationId)}間の交易商隊を襲撃！`,
+          '#f97316'
+        );
+        this.actorGroup.remove(car.rig.root);
+        car.rig.dispose();
+        this.tradeCaravans.splice(i, 1);
+        this.snapshotDirty = true;
+        continue;
+      }
+
+      const targetNode = car.path[car.pathIndex];
+      if (!targetNode) {
+        // 到着処理
+        if (!car.returning) {
+          // 相手国へ到着 → 双方に利益＆帰路へ
+          this.depositToNationStorage(car.toNationId, 'gold', Math.round(car.goldValue * 0.8));
+          const revPath = car.path.slice().reverse();
+          car.path = revPath;
+          car.pathIndex = 0;
+          car.returning = true;
+          if (car.toNationId === 0) {
+            this.spawnWorldPopup(
+              car.x,
+              car.y + 1.6,
+              car.z,
+              `商隊到着 +${Math.round(car.goldValue * 0.8)}金`,
+              '#fde047',
+              'gold'
+            );
+          }
+        } else {
+          // 本国帰還 → 金貨＋相手特産品＋友好度+2
+          this.depositToNationStorage(car.fromNationId, 'gold', car.goldValue);
+          this.depositToNationStorage(car.fromNationId, car.goodsResource, car.goodsAmount);
+          const rel = this.ensureDiplomaticRelation(car.fromNationId, car.toNationId);
+          rel.score = clampRelationScore(rel.score + 2);
+          if (car.fromNationId === 0) {
+            this.spawnWorldPopup(
+              car.x,
+              car.y + 1.6,
+              car.z,
+              `交易帰還 +${car.goldValue}金 / +${car.goodsAmount}${RESOURCE_KEY_JP[car.goodsResource]}`,
+              '#fde047',
+              'gold'
+            );
+          }
+          this.actorGroup.remove(car.rig.root);
+          car.rig.dispose();
+          this.tradeCaravans.splice(i, 1);
+          this.snapshotDirty = true;
+        }
+        continue;
+      }
+
+      const dx = targetNode.wx - car.x;
+      const dz = targetNode.wz - car.z;
+      const dist = Math.hypot(dx, dz);
+      // 道路・橋の上なら商隊は1.35倍速で滑らかに移動
+      const tx = Math.floor(car.x + this.map.size / 2);
+      const tz = Math.floor(car.z + this.map.size / 2);
+      const onRoad =
+        inBounds(tx, tz, this.map.size) &&
+        (this.map.tiles[getTileIndex(tx, tz, this.map.size)].road === 'road' ||
+          this.map.tiles[getTileIndex(tx, tz, this.map.size)].road === 'bridge');
+      const step = speedPerSec * (onRoad ? 1.35 : 0.9) * dtSim;
+      if (dist <= step + 0.08) {
+        car.x = targetNode.wx;
+        car.z = targetNode.wz;
+        car.pathIndex++;
+      } else {
+        car.x += (dx / dist) * step;
+        car.z += (dz / dist) * step;
+        car.rotY = Math.atan2(dx, dz);
+      }
+      car.y = this.getGroundHeightAtWorld(car.x, car.z, car.y);
+      car.phase += dtSim * 7.5;
+      car.rig.root.position.set(car.x, car.y, car.z);
+      car.rig.root.rotation.y = car.rotY;
+      car.rig.updateMotion(dtSim, 'walk', car.phase);
+    }
+  }
+
+  private stepAiDiplomacy(dayIndex: number): void {
+    // 1. AI同士の交易協定・同盟形成（自然な合従連衡）
+    const aliveAi = this.nations.filter((n) => !n.isPlayer && !n.defeated);
+    for (let i = 0; i < aliveAi.length; i++) {
+      for (let j = i + 1; j < aliveAi.length; j++) {
+        const a = aliveAi[i];
+        const b = aliveAi[j];
+        if (findActiveWar(this.wars, a.id, b.id)) continue;
+        const rel = this.ensureDiplomaticRelation(a.id, b.id);
+        const spA = this.ensureNationSpecialty(a);
+        const spB = this.ensureNationSpecialty(b);
+        // 特産資源が補完関係にあるAI同士は交易しやすい
+        const complementary =
+          spA.surplusResource === spB.scarceResource || spB.surplusResource === spA.scarceResource;
+        if (!rel.tradeActive && dayIndex >= 2 && rel.score >= -5 && (complementary || Math.random() < 0.14)) {
+          rel.tradeActive = true;
+          rel.tradeStartedAtHours = this.totalGameHours;
+          rel.score = clampRelationScore(rel.score + 8);
+          this.addChronicle('外交', `${a.name}と${b.name}が交易協定を結んだ。`, '#eab308');
+        } else if (rel.tradeActive && !rel.allianceActive && rel.score >= 38 && Math.random() < 0.12) {
+          rel.allianceActive = true;
+          this.addChronicle('外交', `${a.name}と${b.name}が軍事同盟を締結！勢力図が動き始めた。`, '#22c55e');
+        }
+      }
+    }
+
+    // 2. AIからプレイヤーへの使者・天下出来事イベント（期限切れ自動消去＋定期発生）
+    if (this.activeWorldEvent && this.totalGameHours >= this.activeWorldEvent.expiresAtHours) {
+      this.activeWorldEvent = null;
+      this.snapshotDirty = true;
+    }
+    if (!this.activeWorldEvent && this.totalGameHours >= this.nextWorldEventHour && dayIndex >= 2) {
+      this.nextWorldEventHour = this.totalGameHours + 34 + Math.floor(Math.random() * 20);
+      this.dispatchDynamicWorldEvent(dayIndex);
+    }
+  }
+
+  private dispatchDynamicWorldEvent(dayIndex: number): void {
+    const aliveAi = this.nations.filter((n) => !n.isPlayer && !n.defeated);
+    const roll = Math.random();
+
+    // 55%: 他国からの外交使者（交易打診・貢物要求・国境摩擦）
+    if (aliveAi.length > 0 && roll < 0.58) {
+      const sender = aliveAi[Math.floor(Math.random() * aliveAi.length)];
+      const rel = this.ensureDiplomaticRelation(0, sender.id);
+      const sp = this.ensureNationSpecialty(sender);
+      const atWar = Boolean(findActiveWar(this.wars, 0, sender.id));
+      if (!atWar) {
+        if (!rel.tradeActive && rel.score >= -10 && (sender.rulePersonality === '知将' || sender.rulePersonality === '守将' || Math.random() < 0.55)) {
+          this.activeWorldEvent = {
+            id: `ev_${this.worldEventSeq++}`,
+            kind: 'envoy',
+            title: `${sender.name}より通商使節が来訪`,
+            senderName: sender.name,
+            senderColor: sender.borderColor,
+            fromNationId: sender.id,
+            reasonTag: `特産：${sp.title}`,
+            body: `${sender.name}の使者が拝謁を求めています。「我が国は${RESOURCE_KEY_JP[sp.surplusResource]}に恵まれております。交易協定を結び、商隊を往来させませんか？」`,
+            createdAtHours: this.totalGameHours,
+            expiresAtHours: this.totalGameHours + 36,
+            choices: [
+              {
+                id: 'accept_envoy_trade',
+                label: '交易協定を結ぶ',
+                hint: `商隊が往来し金貨と${RESOURCE_KEY_JP[sp.surplusResource]}を獲得・友好+8`,
+                tone: 'economic',
+              },
+              {
+                id: 'dismiss_envoy',
+                label: '丁重に辞退する',
+                hint: '現状維持',
+                tone: 'neutral',
+              },
+            ],
+          };
+          this.snapshotDirty = true;
+          return;
+        }
+        if ((sender.rulePersonality === '猛将' || sender.rulePersonality === '謀将' || rel.score <= -5) && dayIndex >= 3) {
+          const reqRes: ResourceKey = sp.scarceResource;
+          const reqAmt = 45 + this.getNationEra(0) * 10;
+          this.activeWorldEvent = {
+            id: `ev_${this.worldEventSeq++}`,
+            kind: 'envoy',
+            title: `${sender.name}からの強硬な貢物要求`,
+            senderName: sender.name,
+            senderColor: sender.borderColor,
+            fromNationId: sender.id,
+            reasonTag: '危機・朝貢要求',
+            body: `${sender.name}の使者が傲慢な口調で迫っています。「${RESOURCE_KEY_JP[reqRes]}${reqAmt}を献上せよ。さすれば当面は兵を動かさぬ。」`,
+            createdAtHours: this.totalGameHours,
+            expiresAtHours: this.totalGameHours + 36,
+            payload: { resource: reqRes, amount: reqAmt },
+            choices: [
+              {
+                id: 'accept_envoy_tribute',
+                label: `${RESOURCE_KEY_JP[reqRes]}${reqAmt}を贈り和を保つ`,
+                hint: '8日間の不可侵を獲得・友好+16',
+                tone: 'diplomatic',
+              },
+              {
+                id: 'refuse_envoy_tribute',
+                label: '要求を撥ねつける',
+                hint: '資源を温存・関係-20（開戦リスク増）',
+                tone: 'military',
+              },
+            ],
+          };
+          this.snapshotDirty = true;
+          return;
+        }
+        this.activeWorldEvent = {
+          id: `ev_${this.worldEventSeq++}`,
+          kind: 'border',
+          title: `${sender.name}との国境小競り合い`,
+          senderName: sender.name,
+          senderColor: sender.borderColor,
+          fromNationId: sender.id,
+          reasonTag: '国境摩擦',
+          body: `${sender.name}との境界付近で猟師と樵が揉め事を起こしました。この一件をどう扱いますか？`,
+          createdAtHours: this.totalGameHours,
+          expiresAtHours: this.totalGameHours + 36,
+          choices: [
+            {
+              id: 'border_protest',
+              label: '厳重に抗議し名分を作る',
+              hint: '友好-12・相手への開戦事由を獲得',
+              tone: 'military',
+            },
+            {
+              id: 'border_deescalate',
+              label: '穏便に境界を調停する',
+              hint: '友好+12・平和を維持',
+              tone: 'diplomatic',
+            },
+          ],
+        };
+        this.snapshotDirty = true;
+        return;
+      }
+    }
+
+    // 42%: 内政・季節の天下出来事（間接的選択肢）
+    const domesticPick = Math.floor(Math.random() * 3);
+    if (domesticPick === 0) {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'domestic',
+        title: '戦乱を避けた流民の一団が来訪',
+        senderName: '領内報告',
+        senderColor: '#22c55e',
+        reasonTag: '内政選択',
+        body: '遠方から移住を望む流民が国境へ辿り着きました。食糧を分け与えて迎え入れれば労働力が増えます。',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'accept_refugees',
+            label: '食糧35を分け迎え入れる',
+            hint: '人口+2（人手不足の解消に有効）',
+            tone: 'economic',
+          },
+          {
+            id: 'turn_away_refugees',
+            label: '通行税のみ徴収し見送る',
+            hint: '金貨+30・食糧消費なし',
+            tone: 'neutral',
+          },
+        ],
+      };
+    } else if (domesticPick === 1) {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'domestic',
+        title: '渡りの名棟梁が技術指南を申し出',
+        senderName: '工匠ギルド',
+        senderColor: '#eab308',
+        reasonTag: '普請好機',
+        body: '諸国を巡る熟練の棟梁が、金貨50で伐採・採石の効率化と資材調達を請け負うと申し出ています。',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'hire_craftsman',
+            label: '金貨50で棟梁を雇う',
+            hint: '木材+65・石材+55を即時確保',
+            tone: 'economic',
+          },
+          {
+            id: 'dismiss_envoy',
+            label: '今回は見送る',
+            hint: '金貨を温存',
+            tone: 'neutral',
+          },
+        ],
+      };
+    } else {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'season',
+        title: '豊穣の兆し・収穫の使い道',
+        senderName: '郡代報告',
+        senderColor: '#f59e0b',
+        reasonTag: '季節の恵み',
+        body: '天候に恵まれ、田畑と里山に豊かな恵みがありました。民と祝宴を開くか、余剰を市場へ回しますか？',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'festival_feast',
+            label: '食糧40で祝宴を開く',
+            hint: '全領民の満腹度100%＋兵士の熟練度UP',
+            tone: 'military',
+          },
+          {
+            id: 'sell_surplus_harvest',
+            label: '余剰を換金・備蓄する',
+            hint: '金貨+65・食糧+35',
+            tone: 'economic',
+          },
+        ],
+      };
+    }
+    this.snapshotDirty = true;
+  }
+
+  private buildDiplomaticSnapshotRows(): DiplomaticSnapshotRow[] {
+    const player = this.nations.find((n) => n.id === 0);
+    if (!player) return [];
+    const playerSpec = this.ensureNationSpecialty(player);
+    const dayIndex = Math.floor(this.totalGameHours / 24);
+    const rows: DiplomaticSnapshotRow[] = [];
+
+    for (const nat of this.nations) {
+      if (nat.isPlayer) continue;
+      const rel = this.ensureDiplomaticRelation(0, nat.id);
+      const spec = this.ensureNationSpecialty(nat);
+      const atWar = Boolean(findActiveWar(this.wars, 0, nat.id));
+      const truce = this.truces.find(
+        (t) =>
+          ((t.nationA === 0 && t.nationB === nat.id) || (t.nationA === nat.id && t.nationB === 0)) &&
+          t.untilHours > this.totalGameHours
+      );
+      const truceRemDays = truce ? Math.max(1, Math.ceil((truce.untilHours - this.totalGameHours) / 24)) : 0;
+      const nonAggressionRemDays =
+        rel.nonAggressionUntilHours > this.totalGameHours
+          ? Math.max(1, Math.ceil((rel.nonAggressionUntilHours - this.totalGameHours) / 24))
+          : 0;
+      const deal = computeSpotTradeDeal(playerSpec, spec, rel.score, this.getNationEra(nat.id));
+      const activeCaravans = this.tradeCaravans.filter(
+        (c) => (c.fromNationId === 0 && c.toNationId === nat.id) || (c.fromNationId === nat.id && c.toNationId === 0)
+      ).length;
+
+      rows.push({
+        nationId: nat.id,
+        name: nat.name,
+        borderColor: nat.borderColor,
+        defeated: Boolean(nat.defeated),
+        era: this.getNationEra(nat.id),
+        personality: nat.rulePersonality ?? '知将',
+        commanderName: nat.commanderName ?? nat.name,
+        score: rel.score,
+        stance: computeDiplomaticStance(rel, atWar),
+        atWar,
+        atTruce: Boolean(truce),
+        truceRemDays,
+        tradeActive: rel.tradeActive && !atWar,
+        allianceActive: rel.allianceActive && !atWar,
+        nonAggressionRemDays,
+        specialty: spec,
+        theirReasonsAgainstPlayer: nat.defeated ? [] : this.computeNationCasusBelli(nat.id, 0, dayIndex),
+        playerReasonsAgainstThem: nat.defeated ? [] : this.computeNationCasusBelli(0, nat.id, dayIndex),
+        spotTradeOfferResource: deal.offerResource,
+        spotTradeOfferAmount: deal.offerAmount,
+        spotTradeReceiveResource: deal.receiveResource,
+        spotTradeReceiveAmount: deal.receiveAmount,
+        activeCaravanCount: activeCaravans,
+      });
+    }
+    return rows;
   }
 
   // === 仕様書9：情報（視界10マス＆偵察） ===
@@ -15154,7 +16348,13 @@ export class GameEngine {
       this.measurePerf('aiNations', () => {
         this.stepAiNations(dtHours, dayIndex);
       });
+      if (dayIndex > this.lastDiplomaticDailyDay) {
+        this.lastDiplomaticDailyDay = dayIndex;
+        this.stepAiDiplomacy(dayIndex);
+      }
     }
+    this.stepDomesticMarketCommerce(dtHours);
+    this.stepTradeCaravans(dtSim, dtHours);
     this.stepActiveBattle(dtHours);
     this.stepBallistas(dtSim, dtHours);
     this.measurePerf('development', () => {
@@ -19186,6 +20386,13 @@ export class GameEngine {
       pendingPolicyChoiceEra: this.pendingPolicyChoiceEra,
       boostCooldownRemainingHours: Number(this.boostCooldownHours.toFixed(1)),
       nextActionHint: this.getNextActionSuggestion().label,
+      diplomacy: this.buildDiplomaticSnapshotRows(),
+      playerSpecialty: (() => {
+        const p = this.nations.find((n) => n.id === 0);
+        return p ? this.ensureNationSpecialty(p) : undefined;
+      })(),
+      activeWorldEvent: this.activeWorldEvent ? { ...this.activeWorldEvent } : null,
+      activeCaravanCount: this.tradeCaravans.length,
       achievementBanner: this.achievementBanner ? { ...this.achievementBanner } : null,
       year: cal.year,
       month: cal.month,
