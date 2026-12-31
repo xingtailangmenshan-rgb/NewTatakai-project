@@ -153,7 +153,7 @@ export const AiBehaviorDiagramModal: React.FC<AiBehaviorDiagramModalProps> = ({ 
             <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
               <div className="rounded border border-[#785c29] bg-[#1d170d] p-2 text-center">
                 <div className="font-bold text-[#fde68a]">防衛</div>
-                <div className="mt-0.5 text-[10px] text-[#cbb894]">訓練・見張り台・バリスタ</div>
+                <div className="mt-0.5 text-[10px] text-[#cbb894]">訓練・見張り台・大弩砲</div>
               </div>
               <div className="rounded border border-[#785c29] bg-[#1d170d] p-2 text-center">
                 <div className="font-bold text-[#fde68a]">不足資源の生産</div>

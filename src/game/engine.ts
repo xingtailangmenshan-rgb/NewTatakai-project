@@ -3,7 +3,6 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { gameAudio } from './audio';
 import { computeFormationSlots } from './battleFormations';
 import {
-  CIV_MISSIONS,
   CIV_POLICIES,
   ERAS,
   GAME_CONFIG,
@@ -13,6 +12,7 @@ import {
   getBuildingUpgradeEffectsList,
   getBuildingUpgradeSpec,
   getEraBuildingStats,
+  getEraCitizenGearLabels,
   getEraDef,
   getEraInitialBuildCost,
   getEraInitialBuildHours,
@@ -722,14 +722,10 @@ export class GameEngine {
   private lastAutosaveGameHours = 0;
   private autosaving = false;
 
-  // ver.0.33：時代政策・黄金時代・課題・即時ブースト・ワールド演出ポップアップ
+  // ver.0.33〜0.34：時代政策・即時ブースト・ワールド演出ポップアップ
   private eraPolicies: Record<number, Record<number, string>> = {};
   private pendingPolicyChoiceEra: EraIndex | null = null;
-  private goldenAgeProgress = 0;
-  private goldenAgeRemainingHours = 0;
-  private goldenAgeCount = 0;
   private boostCooldownHours = 0;
-  private claimedMissionIds = new Set<string>();
   private civStats = {
     upgradesDone: 0,
     buildingsBuilt: 0,
@@ -1999,7 +1995,7 @@ export class GameEngine {
     }
     const barrackStats = getEraBuildingStats('barracks', (barrack.era ?? this.getNationEra(0)) as EraIndex);
     const eraBonus = this.getNationEraBonus(0);
-    const trainSpeed = Math.max(0.25, barrackStats.trainSpeedMult * eraBonus.trainSpeedMult * this.getGoldenAgeMult(0));
+    const trainSpeed = Math.max(0.25, barrackStats.trainSpeedMult * eraBonus.trainSpeedMult);
     const trainHours = Math.max(0.01, Number((this.numCheat('trainHours', GAME_CONFIG.military.trainHours, 0) / trainSpeed).toFixed(2)));
     if (this.cheatActive && this.cheatFlags.instantTrain && this.map) {
       const spots = getCapitalGateExteriorSpots(barrack, this.map.size);
@@ -2064,32 +2060,6 @@ export class GameEngine {
       marchSpeedMult,
       lootMult,
     };
-  }
-
-  private getGoldenAgeMult(nationId: number): number {
-    return nationId === 0 && this.goldenAgeRemainingHours > 0 ? 1.25 : 1.0;
-  }
-
-  private addGoldenAgeProgress(amount: number): void {
-    if (this.goldenAgeRemainingHours > 0) {
-      // 黄金時代中は少量の延長
-      this.goldenAgeRemainingHours = Math.min(18, this.goldenAgeRemainingHours + amount * 0.02);
-      return;
-    }
-    this.goldenAgeProgress = Math.min(100, this.goldenAgeProgress + amount);
-    if (this.goldenAgeProgress >= 100) {
-      this.goldenAgeProgress = 0;
-      this.goldenAgeRemainingHours = 12;
-      this.goldenAgeCount += 1;
-      this.triggerAchievement(
-        '黄金時代 到来',
-        '12時間、自国の資源生産・兵訓練・研究速度が+25%上昇します！',
-        '#fbbf24'
-      );
-      this.addChronicle('時代', '黄金時代に突入！（全効率+25%）', '#fbbf24');
-      this.showToast('黄金時代が到来しました！（12時間 全効率+25%）', 'success');
-      this.snapshotDirty = true;
-    }
   }
 
   private spawnWorldPopup(
@@ -2186,78 +2156,8 @@ export class GameEngine {
     }
     this.refreshNationSoldierAttackStats(0, 'sword');
     this.refreshNationSoldierAttackStats(0, 'bow');
-    this.addGoldenAgeProgress(18);
     gameAudio.play('mil_train_done', 'GameEngine.chooseEraPolicy');
     this.showToast(`時代方針「${pol.title}」を採用しました！`, 'success');
-    this.emitSnapshot(true);
-    return true;
-  }
-
-  private getMissionProgressSnapshot() {
-    const playerEra = this.getNationEra(0);
-    const roadCount = this.map
-      ? this.map.tiles.reduce((acc, t) => acc + ((t.road === 'road' || t.road === 'bridge') && t.roadNationId === 0 ? 1 : 0), 0)
-      : 0;
-    const farmCount = this.buildings.filter((b) => b.nationId === 0 && b.completed && b.type === 'farm').length;
-    const maxWeaponLv = Math.max(this.getWeaponLevel(0, 'sword'), this.getWeaponLevel(0, 'bow'));
-    const soldierCount = this.getPlayerSoldiersCount();
-    const defeatedCount = this.nations.filter((n) => !n.isPlayer && n.defeated).length;
-
-    return CIV_MISSIONS.map((m) => {
-      let progress = 0;
-      if (m.id === 'm_capital_lumber') {
-        progress = this.buildings.some((b) => b.nationId === 0 && b.completed && b.type === 'lumber') ? 1 : 0;
-      } else if (m.id === 'm_food_farm') {
-        progress = farmCount;
-      } else if (m.id === 'm_road_net') {
-        progress = roadCount;
-      } else if (m.id === 'm_era1') {
-        progress = playerEra;
-      } else if (m.id === 'm_blacksmith_lv1') {
-        progress = maxWeaponLv;
-      } else if (m.id === 'm_first_upgrade') {
-        progress = this.civStats.upgradesDone;
-      } else if (m.id === 'm_army_5') {
-        progress = soldierCount;
-      } else if (m.id === 'm_era2') {
-        progress = playerEra;
-      } else if (m.id === 'm_conquer_1') {
-        progress = defeatedCount;
-      } else if (m.id === 'm_era4') {
-        progress = playerEra;
-      }
-      const clamped = Math.min(m.target, Math.max(0, Math.floor(progress)));
-      return {
-        id: m.id,
-        order: m.order,
-        title: m.title,
-        desc: m.desc,
-        progress: clamped,
-        target: m.target,
-        completed: clamped >= m.target,
-        claimed: this.claimedMissionIds.has(m.id),
-        reward: { ...m.reward },
-      };
-    });
-  }
-
-  public claimMissionReward(missionId: string): boolean {
-    if (this.screen !== 'playing' || this.victory || this.defeat) return false;
-    if (this.claimedMissionIds.has(missionId)) return false;
-    const ms = this.getMissionProgressSnapshot().find((m) => m.id === missionId);
-    if (!ms || !ms.completed) return false;
-    this.claimedMissionIds.add(missionId);
-    for (const [k, v] of Object.entries(ms.reward) as Array<[ResourceKey, number]>) {
-      if ((v ?? 0) > 0) this.depositToNationStorage(0, k, v);
-    }
-    this.addGoldenAgeProgress(15);
-    const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
-    if (cap) {
-      const bc = this.getBuildingWorldCenter(cap);
-      this.spawnWorldPopup(bc.wx, cap.baseHeight + 4.4, bc.wz, '★', '#facc15', 'star', 2.0);
-    }
-    gameAudio.play('build_complete', 'GameEngine.claimMissionReward');
-    this.showToast(`課題「${ms.title}」の報酬を受領しました！`, 'success');
     this.emitSnapshot(true);
     return true;
   }
@@ -2324,7 +2224,6 @@ export class GameEngine {
       this.stepWeaponResearch(0.01);
     }
 
-    this.addGoldenAgeProgress(8);
     gameAudio.play('mil_train_done', 'GameEngine.boostActiveTask');
     this.showToast(`${label}を即時完了させました！`, 'success');
     this.emitSnapshot(true);
@@ -2336,10 +2235,6 @@ export class GameEngine {
     const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital' && b.completed);
     if (this.pendingPolicyChoiceEra !== null) {
       return { label: `${getEraDef(this.pendingPolicyChoiceEra).name}の時代方針を選択`, buildingId: cap?.id };
-    }
-    const claimable = this.getMissionProgressSnapshot().find((m) => m.completed && !m.claimed);
-    if (claimable) {
-      return { label: `課題「${claimable.title}」の報酬を受領`, buildingId: cap?.id };
     }
     const unstaffed = this.buildings.find(
       (b) =>
@@ -2629,6 +2524,9 @@ export class GameEngine {
     for (const c of this.citizens) {
       if (c.nationId !== nationId) continue;
       const lv = c.job === 'soldier' ? Math.max(1, this.getWeaponLevel(nationId, c.weaponType)) : 1;
+      const gear = getEraCitizenGearLabels(c.job, newEra, c.weaponType, lv);
+      c.weapon = gear.weapon;
+      c.armor = gear.armor;
       c.rig.setJob(c.job, pal.bannerHex, c.weaponType, lv, newEra);
       c.rig.setCarrying(c.carryingAmount > 0 || (c.workCarryAmount ?? 0) > 0 || c.plunderAmount > 0);
     }
@@ -2749,7 +2647,6 @@ export class GameEngine {
         this.spawnWorldPopup(bc.wx, b.baseHeight + (b.type === 'capital' ? 5.2 : 3.4), bc.wz, `${nextDef.numeral}`, '#fbbf24', 'star', 2.0);
         if (b.nationId === 0) {
           this.civStats.upgradesDone += 1;
-          this.addGoldenAgeProgress(25);
         }
         if (b.type === 'capital') {
           const nat = this.nations.find((n) => n.id === b.nationId);
@@ -2858,7 +2755,7 @@ export class GameEngine {
       const smith = this.buildings.find((b) => b.nationId === 0 && b.type === 'blacksmith' && b.completed);
       const smithStats = getEraBuildingStats('blacksmith', (smith?.era ?? 0) as EraIndex);
       const bonus = this.getNationEraBonus(0);
-      const speedMult = smithStats.researchSpeedMult * bonus.researchSpeedMult * this.getGoldenAgeMult(0);
+      const speedMult = smithStats.researchSpeedMult * bonus.researchSpeedMult;
       const head = this.weaponResearch.queue[0];
       head.remainingHours -= dtHours * speedMult;
       if (head.remainingHours <= 0) {
@@ -2869,7 +2766,6 @@ export class GameEngine {
         if (normW === 'sword') this.weaponResearch.levels.spear = nextLv;
         this.refreshNationSoldierAttackStats(0, normW);
         this.civStats.researchDone += 1;
-        this.addGoldenAgeProgress(20);
         // ver.0.30：工房・鍛冶屋を開くまで黄色い完了アイコンを表示するため未閲覧キューへ追加
         this.pendingResearchReveal.push({ weapon: normW, level: nextLv });
         const tier = GAME_CONFIG.weaponResearch.tiers[normW].find((t) => t.level === nextLv);
@@ -3475,11 +3371,7 @@ export class GameEngine {
         Object.entries(this.eraPolicies).map(([nid, map]) => [nid, { ...map }])
       ),
       pendingPolicyChoiceEra: this.pendingPolicyChoiceEra,
-      goldenAgeProgress: this.goldenAgeProgress,
-      goldenAgeRemainingHours: this.goldenAgeRemainingHours,
-      goldenAgeCount: this.goldenAgeCount,
       boostCooldownHours: this.boostCooldownHours,
-      claimedMissionIds: Array.from(this.claimedMissionIds),
       civStats: { ...this.civStats },
       lastMealSlotKey: this.lastMealSlotKey,
       attackFormation: this.attackFormation,
@@ -3635,11 +3527,7 @@ export class GameEngine {
       }
     }
     this.pendingPolicyChoiceEra = data.pendingPolicyChoiceEra ?? null;
-    this.goldenAgeProgress = data.goldenAgeProgress ?? 0;
-    this.goldenAgeRemainingHours = data.goldenAgeRemainingHours ?? 0;
-    this.goldenAgeCount = data.goldenAgeCount ?? 0;
     this.boostCooldownHours = data.boostCooldownHours ?? 0;
-    this.claimedMissionIds = new Set(Array.isArray(data.claimedMissionIds) ? data.claimedMissionIds : []);
     this.civStats = data.civStats
       ? { ...data.civStats }
       : { upgradesDone: 0, buildingsBuilt: 0, researchDone: 0, enemiesDefeated: 0, resourcesPlundered: 0 };
@@ -4048,11 +3936,7 @@ export class GameEngine {
     this.invasionDeployCount = 1;
     this.eraPolicies = {};
     this.pendingPolicyChoiceEra = null;
-    this.goldenAgeProgress = 0;
-    this.goldenAgeRemainingHours = 0;
-    this.goldenAgeCount = 0;
     this.boostCooldownHours = 0;
-    this.claimedMissionIds.clear();
     this.civStats = {
       upgradesDone: 0,
       buildingsBuilt: 0,
@@ -7511,6 +7395,8 @@ export class GameEngine {
     c.job = job;
     c.weaponType = wt;
     const weaponLv = job === 'soldier' ? Math.max(1, this.getWeaponLevel(c.nationId, wt)) : 1;
+    const natEra = this.getNationEra(c.nationId);
+    const eraGear = getEraCitizenGearLabels(job, natEra, wt, weaponLv);
     if (job === 'soldier') {
       const tier = this.getWeaponTierMeta(c.nationId, wt);
       const effMaxHp = this.getSoldierMaxHp(c.nationId, wt, c.veteranRank ?? 0);
@@ -7518,15 +7404,15 @@ export class GameEngine {
       c.hp = Math.max(1, Math.min(c.maxHp, Math.round(c.maxHp * hpRatio)));
       c.atk = this.getWeaponEffectiveDamage(c.nationId, wt, c.veteranRank ?? 0);
       c.def = profile.def;
-      c.weapon = tier ? tier.unitName : GAME_CONFIG.weapons[wt].name;
-      c.armor = profile.armor;
+      c.weapon = tier ? tier.unitName : eraGear.weapon;
+      c.armor = eraGear.armor;
     } else {
       c.maxHp = profile.baseHp;
       c.hp = Math.max(1, Math.min(c.maxHp, Math.round(c.maxHp * hpRatio)));
       c.atk = profile.atk;
       c.def = profile.def;
-      c.weapon = profile.weapon;
-      c.armor = profile.armor;
+      c.weapon = eraGear.weapon;
+      c.armor = eraGear.armor;
     }
     // ver.0.29：転職時に古い作業状態（特に農夫のworking状態）を確実にリセット
     c.workPhase = 'idle';
@@ -8357,14 +8243,13 @@ export class GameEngine {
     let totalRawForCarrier = 0;
 
     const eraBonus0 = this.getNationEraBonus(0);
-    const goldenMult0 = this.getGoldenAgeMult(0);
     for (const inst of prodBuildings) {
       const cfg = GAME_CONFIG.buildings[inst.type];
       const instEra = (inst.era ?? this.getNationEra(0)) as EraIndex;
       const eraStats = getEraBuildingStats(inst.type, instEra);
       const roadEff = this.getBuildingRoadEfficiencyMult(inst);
       const bEffMult =
-        eraStats.gatherMult * eraBonus0.productionMult * eraBonus0.gatherSpeedMult * roadEff * goldenMult0;
+        eraStats.gatherMult * eraBonus0.productionMult * eraBonus0.gatherSpeedMult * roadEff;
       const workers = this.getWorkersForBuilding(inst.id).length;
       const halfPenalty = inst.hp <= inst.maxHp * 0.5 ? 0.5 : 1.0;
       const bc = this.getBuildingWorldCenter(inst);
@@ -8434,7 +8319,7 @@ export class GameEngine {
       } else if (inst.type === 'fishery') {
         res = 'food';
         const avgCatch = (econ.fisheryCatchMin + econ.fisheryCatchMax) * 0.5 * prodMult * bEffMult;
-        const voyageCycle = econ.fisheryTripHours / Math.max(0.5, goldenMult0) + 0.3;
+        const voyageCycle = econ.fisheryTripHours + 0.3;
         const tripsPerDay = Math.max(0.5, farmerShift / voyageCycle);
         rawPerDay = tripsPerDay * avgCatch * Math.min(2, workers) * halfPenalty;
         detail = `漁師${workers}名・${econ.fisheryTripHours}h航海で平均${avgCatch.toFixed(1)}個/隻`;
@@ -8973,7 +8858,6 @@ export class GameEngine {
       const fStats = getEraBuildingStats('fishery', bEra);
       const eraBonus = this.getNationEraBonus(b.nationId);
       const roadEff = this.getBuildingRoadEfficiencyMult(b);
-      const goldenMult = this.getGoldenAgeMult(b.nationId);
       this.syncFisheryBoatMeshes(b);
       if (!b.fishingBoats) continue;
 
@@ -8985,7 +8869,7 @@ export class GameEngine {
         }
 
         if (boat.phase === 'sailing') {
-          boat.tripTimerHours += dtHours * this.getNationWorkSpeedMult(boat.nationId) * goldenMult;
+          boat.tripTimerHours += dtHours * this.getNationWorkSpeedMult(boat.nationId);
           const dx = boat.targetX - boat.x;
           const dz = boat.targetZ - boat.z;
           const dist = Math.hypot(dx, dz);
@@ -9481,7 +9365,6 @@ export class GameEngine {
         this.awardCitizenXp(attacker, 20);
         if (attacker.nationId === 0) {
           this.civStats.enemiesDefeated += 1;
-          this.addGoldenAgeProgress(10);
           this.spawnWorldPopup(
             attacker.rig.root.position.x,
             attacker.rig.root.position.y + 1.75,
@@ -9525,7 +9408,6 @@ export class GameEngine {
               this.awardCitizenXp(attacker, 15);
               if (attacker.nationId === 0) {
                 this.civStats.enemiesDefeated += 1;
-                this.addGoldenAgeProgress(8);
               }
             }
             cleaved++;
@@ -14132,7 +14014,7 @@ export class GameEngine {
             }
             if (countOf('ballista') < (GAME_CONFIG.buildingLimits.ballista ?? 2)) {
               if (this.tryAiBuildStructure(nation, 'ballista')) {
-                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛強化のためバリスタを着工。');
+                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛強化のため大弩砲を着工。');
                 didExpand = true;
                 break;
               }
@@ -14499,7 +14381,7 @@ export class GameEngine {
           nation.resources.stone >= balStone
         ) {
           if (this.tryAiBuildStructure(nation, 'ballista')) {
-            this.pushEnemyActionLog(nation, '内政', '拠点防衛のため大型バリスタを建設。');
+            this.pushEnemyActionLog(nation, '内政', '拠点防衛のため大弩砲を建設。');
             continue;
           }
         }
@@ -14891,13 +14773,6 @@ export class GameEngine {
     if (this.boostCooldownHours > 0) {
       this.boostCooldownHours = Math.max(0, this.boostCooldownHours - dtHours);
     }
-    if (this.goldenAgeRemainingHours > 0) {
-      this.goldenAgeRemainingHours = Math.max(0, this.goldenAgeRemainingHours - dtHours);
-      if (this.goldenAgeRemainingHours <= 0) {
-        this.showToast('黄金時代が終了しました。', 'info');
-        this.snapshotDirty = true;
-      }
-    }
     for (let i = this.worldPopups.length - 1; i >= 0; i--) {
       this.worldPopups[i].ageSec += dtSim;
       if (this.worldPopups[i].ageSec >= this.worldPopups[i].ttlSec) {
@@ -15157,7 +15032,6 @@ export class GameEngine {
           this.invalidateAllCitizenRoutes();
           this.syncCitizenHomesAndJobs();
           this.civStats.buildingsBuilt += 1;
-          this.addGoldenAgeProgress(10);
           const bcComp = this.getBuildingWorldCenter(b);
           this.spawnWorldPopup(
             bcComp.wx,
@@ -15784,7 +15658,6 @@ export class GameEngine {
                   if (w) w.plunderedTotal += steal;
                   if (c.nationId === 0) {
                     this.civStats.resourcesPlundered += steal;
-                    this.addGoldenAgeProgress(8);
                   }
                   this.spawnWorldPopup(bc.wx, effectiveTarget.baseHeight + 2.8, bc.wz, `+${steal}`, '#f59e0b', 'loot', 1.5);
                   this.addChronicle(
@@ -17072,14 +16945,12 @@ export class GameEngine {
           const eraStats = getEraBuildingStats(workBld.type, wEra);
           const eraBonus = this.getNationEraBonus(c.nationId);
           const roadEff = this.getBuildingRoadEfficiencyMult(workBld);
-          const goldenMult = this.getGoldenAgeMult(c.nationId);
           const workSpeedMult =
             this.getNationWorkSpeedMult(c.nationId) *
             eraStats.gatherMult *
             eraBonus.productionMult *
             eraBonus.gatherSpeedMult *
-            roadEff *
-            goldenMult;
+            roadEff;
           c.workProgressHours += dtHours * halfPenalty * workSpeedMult;
           c.phase += dtSim * 3.0;
           c.rig.updateMotion(dtSim, motion, c.phase);
@@ -18523,40 +18394,43 @@ export class GameEngine {
 
   private buildCitizenSnapshot(c: CitizenActor): CitizenSnapshot {
     const profile = GAME_CONFIG.citizens.jobs[c.job];
+    const cEra = this.getNationEra(c.nationId);
+    const cLv = c.job === 'soldier' ? Math.max(1, this.getWeaponLevel(c.nationId, c.weaponType)) : 1;
+    const cGear = getEraCitizenGearLabels(c.job, cEra, c.weaponType, cLv);
     let jobDetails: Array<{ label: string; value: string }>;
 
     switch (c.job) {
       case 'farmer':
         jobDetails = [
-          { label: '右手の持ち物', value: '鍬（くわ）' },
+          { label: '右手の持ち物', value: cGear.toolLabel },
           { label: '作業内容', value: '平原・森林+3 / 沼地+6（2時間）' },
           { label: '農作業熟練', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'fisherman':
         jobDetails = [
-          { label: '勤務先', value: '漁港（漁船）' },
+          { label: '勤務先', value: `${getBuildingDisplayName('fishery', cEra)}（漁船）` },
+          { label: '持ち物', value: cGear.toolLabel },
           { label: '作業内容', value: '沖へ出漁し食糧+5〜12 / 3時間' },
-          { label: '漁労熟練', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'lumberjack':
         jobDetails = [
-          { label: '右手の持ち物', value: '斧' },
-          { label: '作業内容', value: '伐採して納品（木+6/30分）' },
+          { label: '右手の持ち物', value: cGear.toolLabel },
+          { label: '作業内容', value: '伐採して納品' },
           { label: '伐採技術', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'miner':
         jobDetails = [
-          { label: '右手の持ち物', value: 'つるはし' },
-          { label: '作業内容', value: '採石して納品（石+6/30分）' },
+          { label: '右手の持ち物', value: cGear.toolLabel },
+          { label: '作業内容', value: '採石して納品' },
           { label: '採掘技能', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'carrier':
         jobDetails = [
-          { label: '右手の持ち物', value: '天秤棒' },
+          { label: '運搬具', value: cGear.toolLabel },
           {
             label: '現在の荷物',
             value:
@@ -18600,13 +18474,14 @@ export class GameEngine {
       case 'recruit':
         jobDetails = [
           { label: '状態', value: '訓練待ち（未武装）' },
-          { label: '昇格方法', value: '兵舎で武器を選び訓練（食糧10）' },
+          { label: '昇格方法', value: `${getBuildingDisplayName('barracks', cEra)}で武器を選び訓練（食糧10）` },
         ];
         break;
       case 'merchant':
         jobDetails = [
-          { label: '勤務先', value: '市場の屋台（保留中）' },
-          { label: '状態', value: '販売機能は現在停止中' },
+          { label: '勤務先', value: getBuildingDisplayName('market', cEra) },
+          { label: '持ち物', value: cGear.toolLabel },
+          { label: '役割', value: '国内商業・他国との商隊交易' },
         ];
         break;
       default:
@@ -18636,9 +18511,9 @@ export class GameEngine {
       maxHp: c.maxHp,
       atk: c.atk,
       def: c.def,
-      weapon: c.weapon,
+      weapon: cGear.weapon,
       weaponType: c.job === 'soldier' ? c.weaponType : undefined,
-      armor: c.armor,
+      armor: cGear.armor,
       job: c.job,
       jobLabel: profile.label,
       destination: c.destination,
@@ -18651,8 +18526,8 @@ export class GameEngine {
       hasHome: c.homeBuildingId !== null,
       homeName: c.homeBuildingId
         ? c.job === 'soldier'
-          ? '兵舎（宿舎）'
-          : '民家'
+          ? `${getBuildingDisplayName('barracks', cEra)}（宿舎）`
+          : getBuildingDisplayName('house', cEra)
         : 'なし（野宿）',
       spottedActive: c.spottedTimerHours > 0,
       spotterActive: c.spotterTimerHours > 0,
@@ -19053,11 +18928,7 @@ export class GameEngine {
       eraNumeral: playerEraDef.numeral,
       eraPolicies: this.eraPolicies[0] ? { ...this.eraPolicies[0] } : {},
       pendingPolicyChoiceEra: this.pendingPolicyChoiceEra,
-      goldenAgeProgress: Math.round(this.goldenAgeProgress),
-      goldenAgeRemainingHours: Number(this.goldenAgeRemainingHours.toFixed(1)),
-      goldenAgeCount: this.goldenAgeCount,
       boostCooldownRemainingHours: Number(this.boostCooldownHours.toFixed(1)),
-      missions: this.getMissionProgressSnapshot(),
       nextActionHint: this.getNextActionSuggestion().label,
       achievementBanner: this.achievementBanner ? { ...this.achievementBanner } : null,
       year: cal.year,

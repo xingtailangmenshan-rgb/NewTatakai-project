@@ -601,21 +601,7 @@ export interface GameSnapshot {
   eraNumeral?: string;
   eraPolicies?: Record<number, string>;
   pendingPolicyChoiceEra?: EraIndex | null;
-  goldenAgeProgress?: number;
-  goldenAgeRemainingHours?: number;
-  goldenAgeCount?: number;
   boostCooldownRemainingHours?: number;
-  missions?: Array<{
-    id: string;
-    order: number;
-    title: string;
-    desc: string;
-    progress: number;
-    target: number;
-    completed: boolean;
-    claimed: boolean;
-    reward: Partial<ResourceAmount>;
-  }>;
   nextActionHint?: string;
   achievementBanner?: {
     id: number;

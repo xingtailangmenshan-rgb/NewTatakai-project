@@ -147,9 +147,6 @@ export default function App() {
           onChooseEraPolicy={(era, policyId) =>
             engineRef.current?.chooseEraPolicy(era, policyId) ?? false
           }
-          onClaimMissionReward={(missionId) =>
-            engineRef.current?.claimMissionReward(missionId) ?? false
-          }
           onFocusNextAction={() => engineRef.current?.focusNextActionable()}
           onDismissAchievementBanner={() => engineRef.current?.dismissAchievementBanner()}
           onRallyBarracks={(bId) => engineRef.current?.rallySoldiersAtBarracks(bId)}

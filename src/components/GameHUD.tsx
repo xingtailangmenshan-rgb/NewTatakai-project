@@ -24,6 +24,7 @@ import {
   getBuildingDisplayName,
   getBuildingLimit,
   getBuildingUnlockEra,
+  getEraCitizenGearLabels,
   getEraDef,
   getEraInitialBuildCost,
   getEraInitialBuildHours,
@@ -63,8 +64,6 @@ import {
   DirectionArrowIcon,
   EraCrownIcon,
   GoldIcon,
-  GoldenAgeSunIcon,
-  MissionScrollIcon,
   NextActionCompassIcon,
   PopulationIcon,
   RiceBaleIcon,
@@ -105,7 +104,6 @@ interface GameHUDProps {
     useFree?: boolean
   ) => boolean;
   onChooseEraPolicy?: (era: EraIndex, policyId: string) => boolean;
-  onClaimMissionReward?: (missionId: string) => boolean;
   onFocusNextAction?: () => void;
   onDismissAchievementBanner?: () => void;
   onRallyBarracks: (buildingId: string) => void;
@@ -730,7 +728,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onUpgradeBuilding,
   onBoostTask,
   onChooseEraPolicy,
-  onClaimMissionReward,
   onFocusNextAction,
   onDismissAchievementBanner,
   onRallyBarracks,
@@ -792,7 +789,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
   const [researchModalOpen, setResearchModalOpen] = useState(false);
   const [eraModalOpen, setEraModalOpen] = useState(false);
-  const [missionsOpen, setMissionsOpen] = useState(false);
   const [policyDismissedEra, setPolicyDismissedEra] = useState<EraIndex | null>(null);
   const [perfCollapsed, setPerfCollapsed] = useState<boolean>(() => {
     try {
@@ -1003,11 +999,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onDismissAchievementBanner();
           return;
         }
-        if (missionsOpen) {
-          gameAudio.play('ui_cancel', 'GameHUD.tsx（Escape課題閉じる）');
-          setMissionsOpen(false);
-          return;
-        }
         if (activeTopPopover) {
           gameAudio.play('ui_cancel', 'GameHUD.tsx（Escape上部詳細閉じる）');
           setActiveTopPopover(null);
@@ -1031,18 +1022,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         e.preventDefault();
         gameAudio.play(eraModalOpen ? 'ui_cancel' : 'ui_confirm', 'GameHUD.tsx（Tキー時代年表）');
         setEraModalOpen((prev) => !prev);
-      } else if (
-        (e.key === 'j' || e.key === 'J') &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        !snap.showOpeningGuide &&
-        !cheatModalOpen &&
-        !researchModalOpen &&
-        !eraModalOpen &&
-        !policyModalOpen
-      ) {
-        e.preventDefault();
-        gameAudio.play(missionsOpen ? 'ui_cancel' : 'ui_confirm', 'GameHUD.tsx（Jキー課題）');
-        setMissionsOpen((prev) => !prev);
       } else if (
         (e.key === 'n' || e.key === 'N') &&
         document.activeElement?.tagName !== 'INPUT' &&
@@ -1104,7 +1083,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   }, [
     activeTab,
     activeTopPopover,
-    missionsOpen,
     eraModalOpen,
     policyModalOpen,
     researchModalOpen,
@@ -1341,71 +1319,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {snap.soldiers + snap.recruitCount}/{snap.maxSoldiers}
             </span>
           </button>
-
-          {/* 黄金時代フィーバーゲージ */}
-          {(() => {
-            const gaRem = snap.goldenAgeRemainingHours ?? 0;
-            const gaPct = Math.max(0, Math.min(100, Math.round(snap.goldenAgeProgress ?? 0)));
-            const isActive = gaRem > 0;
-            return (
-              <div
-                title={
-                  isActive
-                    ? `黄金時代発動中：全生産・研究・建設速度 +25%（残り${Math.ceil(gaRem)}時間）`
-                    : `黄金時代ゲージ（${gaPct}%）：100%で全生産・速度+25%の黄金時代に突入`
-                }
-                className={`flex min-w-[96px] shrink-0 flex-col justify-center border px-2 py-1 ${
-                  isActive
-                    ? 'border-[#fde047] bg-[#45310d] text-[#fef08a]'
-                    : 'border-[#4a4134] bg-[#221d16] text-[#d6cbb7]'
-                }`}
-              >
-                <div className="flex items-center gap-1 text-[10px] font-bold tabular-nums">
-                  <GoldenAgeSunIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="whitespace-nowrap">
-                    {isActive ? `黄金 +25% (${Math.ceil(gaRem)}h)` : `黄金 ${gaPct}%`}
-                  </span>
-                </div>
-                <div className="mt-0.5 h-1 w-full bg-[#13100b]">
-                  <div
-                    className={`h-full transition-all ${
-                      isActive ? 'bg-[#fde047]' : 'bg-[#ca8a04]'
-                    }`}
-                    style={{ width: `${isActive ? 100 : gaPct}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* 征服の課題 [J] */}
-          {(() => {
-            const missions = snap.missions ?? [];
-            const claimableCount = missions.filter((m) => m.completed && !m.claimed).length;
-            return (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  gameAudio.play(missionsOpen ? 'ui_cancel' : 'ui_confirm', 'GameHUD.tsx（課題開閉）');
-                  setMissionsOpen((prev) => !prev);
-                }}
-                title="文明の課題を確認・報酬受領（Jキー）"
-                className={`flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 border px-2 py-1 text-[11px] font-bold transition-colors ${
-                  missionsOpen
-                    ? 'border-[#facc15] bg-[#362c18] text-[#fef08a]'
-                    : claimableCount > 0
-                      ? 'border-[#4c9655] bg-[#1a331e] text-[#c7f5cc]'
-                      : 'border-[#4a4134] bg-[#24211c] text-[#e5dcc9] hover:border-[#8f7a53]'
-                }`}
-              >
-                <MissionScrollIcon className="h-4 w-4 shrink-0" />
-                <span className="whitespace-nowrap">
-                  課題{claimableCount > 0 ? ` (${claimableCount}件受領)` : ' [J]'}
-                </span>
-              </button>
-            );
-          })()}
 
           {/* 次の一手ボタン [N] */}
           {snap.nextActionHint && (
@@ -1916,93 +1829,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onDisableCheatUi={() => engineRef.current?.setCheatActive(false)}
           onClose={() => setCheatModalOpen(false)}
         />
-      )}
-
-      {/* === 征服の課題ドロワー（Jキーまたは上部課題ボタン） === */}
-      {missionsOpen && snap.missions && (
-        <aside
-          aria-label="征服の課題"
-          data-ui-block="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          onWheel={(e) => e.stopPropagation()}
-          className="ui-panel pointer-events-auto fixed left-[124px] top-14 z-30 flex max-h-[calc(100vh-10rem)] w-[min(340px,calc(100vw-136px))] flex-col border-2 border-[#d4af6a] bg-[#1c1813]/97 text-[#f3efe6] shadow-[0_14px_38px_rgba(0,0,0,0.75)] sm:left-[150px]"
-        >
-          <div className="flex items-center justify-between border-b border-[#3a342a] bg-[#2a1a14] px-3 py-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-[#fde047]">
-              <MissionScrollIcon className="h-4 w-4 shrink-0" />
-              <span>征服の課題</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMissionsOpen(false)}
-              aria-label="課題を閉じる"
-              className="flex h-9 w-9 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="game-scroll flex flex-col gap-2 overflow-y-auto p-3 text-[11px]">
-            {snap.missions.map((ms) => {
-              const pct = Math.max(0, Math.min(100, (ms.progress / Math.max(1, ms.target)) * 100));
-              const rewardEntries = (Object.entries(ms.reward) as Array<[ResourceKey, number]>).filter(
-                ([, v]) => (v ?? 0) > 0
-              );
-              return (
-                <div
-                  key={ms.id}
-                  className={`border p-2.5 ${
-                    ms.claimed
-                      ? 'border-[#334636] bg-[#172119]/70 opacity-65'
-                      : ms.completed
-                        ? 'border-[#4c9655] bg-[#1a2e1d]'
-                        : 'border-[#3d352a] bg-[#221e19]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[#fef08a]">
-                      {ms.order}. {ms.title}
-                    </span>
-                    <span className="font-bold tabular-nums text-[#cfc7b8]">
-                      {Math.min(ms.progress, ms.target)} / {ms.target}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[10px] text-[#c7beae]">{ms.desc}</div>
-                  <div className="mt-1.5 h-1.5 w-full bg-[#13100c]">
-                    <div
-                      className={`h-full ${ms.completed ? 'bg-[#4ade80]' : 'bg-[#eab308]'}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-[#f5cb5c] tabular-nums">
-                      {rewardEntries.map(([rk, amt]) => {
-                        const RIcon = RESOURCE_META.find((r) => r.key === rk)?.Icon ?? GoldIcon;
-                        return (
-                          <span key={rk} className="inline-flex items-center gap-0.5">
-                            <RIcon className="h-3.5 w-3.5" />
-                            +{amt}
-                          </span>
-                        );
-                      })}
-                    </div>
-                    {ms.claimed ? (
-                      <span className="text-[10px] font-bold text-[#88df84]">受領済</span>
-                    ) : ms.completed ? (
-                      <button
-                        type="button"
-                        onClick={() => onClaimMissionReward?.(ms.id)}
-                        className="mc-btn mc-btn-primary min-h-[44px] cursor-pointer px-3 text-[11px] font-bold text-[#fffaf0]"
-                      >
-                        報酬受領
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </aside>
       )}
 
       {/* === 右側パネル（人物ステータス または 中央建物コマンド画面） === */}
@@ -2704,6 +2530,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {GAME_CONFIG.assignableJobOrder.map((jobKey) => {
                     const prof = GAME_CONFIG.citizens.jobs[jobKey];
+                    const eraGear = getEraCitizenGearLabels(jobKey, snap.era ?? 0, 'sword', Math.max(1, snap.weaponResearch?.levels?.sword ?? 1));
                     const count = snap.jobCounts[jobKey];
                     const guideJobRow = guideHighlight?.jobKey === jobKey;
                     const guideJobAdd = guideJobRow && guideHighlight?.jobAction === 'add';
@@ -2719,7 +2546,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-[#f7f1e3]">{prof.label}</div>
                           <div className="mt-0.5 text-[10px] text-[#a9a08f]">
-                            持ち物：{prof.toolLabel} · 動作：{prof.actionLabel}
+                            持ち物：{jobKey === 'soldier' ? '兵舎で訓練装備' : eraGear.toolLabel} · 動作：{prof.actionLabel}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
