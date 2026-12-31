@@ -54,6 +54,7 @@ import {
   type SquadOrderType,
 } from '../game/commanderAi';
 import { gameAudio } from '../game/audio';
+import { getEraThemeStyleVars, getEraUiTheme } from '../game/eraTheme';
 import type { SavedGameData } from '../game/saveDb';
 import type {
   CitizenSnapshot,
@@ -1167,17 +1168,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     : Boolean(snap.lockedPlacement && snap.lockedPlacement.valid);
 
   const inspectedCfg = inspectedBuildType ? GAME_CONFIG.buildings[inspectedBuildType] : null;
+  const eraTheme = getEraUiTheme(snap.era ?? 0);
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between"
+      className="era-ui-shell pointer-events-none fixed inset-0 z-10 flex flex-col justify-between"
+      style={getEraThemeStyleVars(snap.era ?? 0)}
       onPointerDown={() => gameAudio.unlock()}
       onKeyDown={() => gameAudio.unlock()}
     >
       <GameBgmPlayer snap={snap} />
-      {/* === 上部バー（左上の1.2倍時計盤と重ならないよう左側余白を確保） === */}
+      {/* === 上部バー（時代別荘厳フレーム・左上の時計盤と非重複） === */}
       <header
-        className="ui-panel pointer-events-auto flex w-full items-center justify-between gap-2 border-b-2 border-[#d4af6a]/75 bg-gradient-to-r from-[#241612]/96 via-[#1c1713]/96 to-[#241612]/96 pl-[124px] pr-2 sm:pl-[150px] sm:pr-3 py-1.5 text-[#f3efe6] shadow-[0_6px_20px_rgba(0,0,0,0.55)]"
+        className="ui-panel era-header pointer-events-auto flex w-full items-center justify-between gap-2 pl-[126px] pr-2 sm:pl-[152px] sm:pr-3 py-1.5 text-[#f3efe6]"
         data-ui-block="true"
         onPointerDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
@@ -1206,7 +1209,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* 時代年表ボタン（クリック／Tキーで開放） */}
+          {/* 時代年表ボタン（クリック／Tキーで開放・時代別意匠） */}
           <button
             type="button"
             onClick={(e) => {
@@ -1214,12 +1217,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               gameAudio.play('ui_confirm', 'GameHUD.tsx（時代年表開く）');
               setEraModalOpen(true);
             }}
-            title="文明の歩みと時代進化年表を開く（Tキー）"
-            className="flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 border border-[#d4af6a]/85 bg-[#3a1612] px-2.5 py-1 text-left transition-colors hover:border-[#fde047] hover:bg-[#4e1d17]"
+            title={`文明の歩みと時代進化年表を開く（Tキー）— 様式：${eraTheme.title}`}
+            style={{
+              backgroundColor: eraTheme.badgeBg,
+              borderColor: eraTheme.border,
+            }}
+            className="flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 border px-2.5 py-1 text-left transition-all hover:brightness-115"
           >
             <EraCrownIcon className="h-4 w-4 shrink-0" />
             <div className="flex flex-col leading-none">
-              <span className="whitespace-nowrap text-[11px] font-black text-[#fde047]">
+              <span
+                className="font-display whitespace-nowrap text-[11px] font-black tracking-wide"
+                style={{ color: eraTheme.gold }}
+              >
                 {snap.eraNumeral ?? 'Ⅰ'} {snap.eraName ?? '原始時代'}
               </span>
               <span className="mt-0.5 text-[9px] text-[#e6d5a7]/80">年表 [T]</span>
@@ -1450,7 +1460,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       </header>
 
-      {/* === 画面左上：室町時代の12色時計盤 & 回転方位盤（1.2倍サイズ・他UI非重複） === */}
+      {/* === 画面左上：時代進化型 6時代時計盤 & 回転方位盤 === */}
       <div
         data-guide-id="guide-clock"
         className="fixed left-2 top-1.5 z-30"
@@ -1460,7 +1470,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           minute={snap.minute}
           isPaused={snap.isPaused}
           azimuth={snap.cameraAzimuth ?? 0}
-          era="muromachi"
+          nationEra={snap.era ?? 0}
           onTogglePause={onTogglePause}
         />
       </div>
@@ -2069,7 +2079,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Ver.0.34：使者・天下出来事絵巻（間接的な戦略選択肢） */}
         {!snap.defeat && !snap.victory && snap.activeWorldEvent && (
-          <div className="ui-panel pointer-events-auto w-[min(640px,94vw)] border-2 border-[#d4af6a] bg-[#1a1510]/96 px-4 py-3 text-xs text-[#f5efe3] shadow-[0_12px_32px_rgba(0,0,0,0.72)]">
+          <div className="ui-panel era-ornate-panel pointer-events-auto w-[min(640px,94vw)] px-4 py-3 text-xs text-[#f5efe3]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#463a28] pb-1.5">
               <div className="flex items-center gap-2">
                 <span
@@ -2077,7 +2087,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   style={{ backgroundColor: snap.activeWorldEvent.senderColor }}
                 />
                 <ScrollText className="h-4 w-4 text-[#f5cb5c]" />
-                <span className="font-bold tracking-wide text-[#f7e7be]">
+                <span className="font-display font-bold tracking-wider text-[#f7e7be]">
                   {snap.activeWorldEvent.title}
                 </span>
               </div>
@@ -2415,10 +2425,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {activeTab !== null && (
-          <section className="ui-panel pointer-events-auto mb-2 w-[min(920px,95vw)] border border-[#494135] bg-[#1d1b17]/95 text-[#f3efe6] shadow-[0_-8px_28px_rgba(0,0,0,0.45)]">
+          <section className="ui-panel era-ornate-panel pointer-events-auto mb-2 w-[min(920px,95vw)] text-[#f3efe6]">
             <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2">
               <div className="flex items-baseline gap-2.5">
-                <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
+                <h2
+                  className="font-display text-sm font-bold tracking-widest"
+                  style={{ color: eraTheme.gold }}
+                >
                   {activeTab === 'build'
                     ? '建築'
                     : activeTab === 'jobs'
@@ -3876,9 +3889,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </section>
         )}
 
-        {/* 下部アイコンバー（5つ：建築・職業・軍事行動・研究・レポート） */}
+        {/* 下部アイコンバー（5つ：建築・職業・軍事行動・外交・交易・レポート） */}
         <footer
-          className="ui-panel pointer-events-auto mb-2.5 flex items-center gap-1.5 border border-[#4a4134] bg-[#1c1a17]/95 p-1.5 shadow-[0_6px_22px_rgba(0,0,0,0.45)]"
+          className="ui-panel era-ornate-panel pointer-events-auto mb-2.5 flex items-center gap-1.5 p-1.5"
           data-ui-block="true"
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
@@ -3900,12 +3913,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 key={id}
                 type="button"
                 onClick={() => toggleTab(id)}
-                className={`flex h-12 min-w-[60px] cursor-pointer flex-col items-center justify-center gap-0.5 px-2 text-[11px] font-bold transition-colors sm:min-w-[78px] sm:px-3 ${
+                className={`flex h-12 min-w-[60px] cursor-pointer flex-col items-center justify-center gap-0.5 px-2 text-[11px] font-bold transition-all sm:min-w-[80px] sm:px-3 ${
                   guideBottomHighlight
                     ? 'border-2 border-[#ef4444] ring-2 ring-[#ef4444] bg-[#3b1f1c] text-[#fffaf0] shadow-[0_0_14px_rgba(239,68,68,0.85)]'
                     : active
-                      ? 'bg-[#b83324] text-[#fffaf0]'
-                      : 'bg-[#2a2722] text-[#dfd7c8] hover:bg-[#38332c] hover:text-white'
+                      ? 'era-dock-active text-[#fffaf0]'
+                      : 'border border-transparent bg-black/30 text-[#dfd7c8] hover:border-white/20 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <Icon className="h-4 w-4" />
