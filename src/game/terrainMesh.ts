@@ -1773,20 +1773,44 @@ export function createTerrainVisuals(
   const clearDecorInRect = (originX: number, originZ: number, spanX: number, spanZ?: number) => {
     const sZ = spanZ ?? spanX;
     let changed = false;
-    for (const d of decorItems) {
-      if (d.removed) continue;
-      const { fw, fd } = d.kind === 'rock' ? getRockFootprint(d) : { fw: 1, fd: 1 };
-      const overlaps =
-        d.tx < originX + spanX &&
-        d.tx + fw > originX &&
-        d.tz < originZ + sZ &&
-        d.tz + fd > originZ;
-      if (overlaps) {
-        d.removed = true;
-        d.removedAtHours = null;
-        d.removedByLumberId = null;
-        d.regrowAtHours = null;
-        changed = true;
+    // ver.0.34：全decorItems線形走査を廃止し、タイル索引(treeTileLookup / rockTileLookup)の局所矩形のみ参照（最大2×2岩の余白込み）
+    const minX = Math.max(0, originX - 2);
+    const maxX = Math.min(size - 1, originX + spanX);
+    const minZ = Math.max(0, originZ - 2);
+    const maxZ = Math.min(size - 1, originZ + sZ);
+    for (let z = minZ; z <= maxZ; z++) {
+      const rowBase = z * size;
+      for (let x = minX; x <= maxX; x++) {
+        const key = rowBase + x;
+        const trees = treeTileLookup.get(key);
+        if (trees) {
+          for (let i = 0; i < trees.length; i++) {
+            const d = trees[i];
+            if (d.removed) continue;
+            if (d.tx < originX + spanX && d.tx + 1 > originX && d.tz < originZ + sZ && d.tz + 1 > originZ) {
+              d.removed = true;
+              d.removedAtHours = null;
+              d.removedByLumberId = null;
+              d.regrowAtHours = null;
+              changed = true;
+            }
+          }
+        }
+        const rocks = rockTileLookup.get(key);
+        if (rocks) {
+          for (let i = 0; i < rocks.length; i++) {
+            const d = rocks[i];
+            if (d.removed) continue;
+            const { fw, fd } = getRockFootprint(d);
+            if (d.tx < originX + spanX && d.tx + fw > originX && d.tz < originZ + sZ && d.tz + fd > originZ) {
+              d.removed = true;
+              d.removedAtHours = null;
+              d.removedByLumberId = null;
+              d.regrowAtHours = null;
+              changed = true;
+            }
+          }
+        }
       }
     }
     if (changed) {

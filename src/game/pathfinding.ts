@@ -146,8 +146,98 @@ let _retQueue = new Int32Array(256);
 let _retStamp = 1;
 const _globalReturnCache = new Map<number, boolean>();
 
+// ver.0.34：水域・橋の連結領域（Land Island Component）グリッドによる O(1) 到達不能判定
+let _islandBufSize = 0;
+let _islandGrid = new Uint16Array(0);
+let _islandQueue = new Int32Array(0);
+let _islandDirty = true;
+let _islandMapRef: MapData | null = null;
+
+export function markLandIslandsDirty(): void {
+  _islandDirty = true;
+}
+
+function ensureLandIslandGrid(map: MapData): Uint16Array {
+  const size = map.size;
+  const total = size * size;
+  if (!_islandDirty && _islandMapRef === map && _islandBufSize === total) {
+    return _islandGrid;
+  }
+  if (_islandBufSize < total) {
+    _islandBufSize = total;
+    _islandGrid = new Uint16Array(total);
+    _islandQueue = new Int32Array(total);
+  } else {
+    _islandGrid.fill(0);
+  }
+  let nextRegionId = 1;
+  for (let i = 0; i < total; i++) {
+    if (_islandGrid[i] !== 0) continue;
+    const t0 = map.tiles[i];
+    if (!isTileWalkableBase(t0)) continue;
+    const rid = nextRegionId < 65534 ? nextRegionId++ : 65534;
+    let head = 0;
+    let tail = 0;
+    _islandGrid[i] = rid;
+    _islandQueue[tail++] = i;
+    while (head < tail) {
+      const cur = _islandQueue[head++];
+      const cx = cur % size;
+      const cz = (cur / size) | 0;
+      for (let dz = -1; dz <= 1; dz++) {
+        const nz = cz + dz;
+        if (nz < 0 || nz >= size) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dz === 0) continue;
+          const nx = cx + dx;
+          if (nx < 0 || nx >= size) continue;
+          const nIdx = nz * size + nx;
+          if (_islandGrid[nIdx] !== 0) continue;
+          const nt = map.tiles[nIdx];
+          if (!isTileWalkableBase(nt)) continue;
+          // 斜め隣接は橋同士または片方が陸で通れる場合のみ連結とみなす
+          if (dx !== 0 && dz !== 0) {
+            const s1 = map.tiles[cz * size + nx];
+            const s2 = map.tiles[nz * size + cx];
+            const curT = map.tiles[cur];
+            const bothRoad =
+              (curT.road === 'road' || curT.road === 'bridge') &&
+              (nt.road === 'road' || nt.road === 'bridge');
+            if (!bothRoad && (!isTileWalkableBase(s1) || !isTileWalkableBase(s2))) {
+              continue;
+            }
+          }
+          _islandGrid[nIdx] = rid;
+          _islandQueue[tail++] = nIdx;
+        }
+      }
+    }
+  }
+  _islandDirty = false;
+  _islandMapRef = map;
+  return _islandGrid;
+}
+
+export function areTilesSameLandIsland(
+  map: MapData,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): boolean {
+  const size = map.size;
+  if (ax < 0 || az < 0 || ax >= size || az >= size || bx < 0 || bz < 0 || bx >= size || bz >= size) {
+    return false;
+  }
+  const grid = ensureLandIslandGrid(map);
+  const ra = grid[az * size + ax];
+  const rb = grid[bz * size + bx];
+  return ra !== 0 && ra === rb;
+}
+
 export function resetPathfindingCaches(): void {
   _globalReturnCache.clear();
+  _islandDirty = true;
 }
 
 export function canReturnFromDrop(
@@ -518,6 +608,20 @@ function findPathWorldInternal(
         },
       ],
     };
+  }
+
+  // ver.0.34：水域・橋で分断された別領域なら 20,000 ノードの A* を回さず O(1) で即時終了
+  if (!options.fallbackToClosest) {
+    const islandGrid = ensureLandIslandGrid(map);
+    const rStart = islandGrid[startIdx];
+    const rGoal = islandGrid[goalIdx];
+    if (rStart === 0 || rGoal === 0 || rStart !== rGoal) {
+      return {
+        reachable: false,
+        path: [],
+        reason: '川や水域に遮られており、橋がないため到達できません。',
+      };
+    }
   }
 
   const total = size * size;
