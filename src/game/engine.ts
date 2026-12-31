@@ -879,6 +879,7 @@ export class GameEngine {
   private spotFrameMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 });
   private selectionRing: THREE.Mesh;
   private buildingSelRing: THREE.LineLoop;
+  private selectedRangeRing: THREE.LineLoop;
 
   private previewMesh: THREE.Group | null = null;
   private previewMat: THREE.MeshStandardMaterial | null = null;
@@ -1173,6 +1174,19 @@ export class GameEngine {
     this.buildingSelRing.visible = false;
     this.buildingSelRing.renderOrder = 4;
     this.worldGroup.add(this.buildingSelRing);
+
+    const rangePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      rangePts.push(new THREE.Vector3(Math.cos(a), 0.2, Math.sin(a)));
+    }
+    this.selectedRangeRing = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(rangePts),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78 })
+    );
+    this.selectedRangeRing.visible = false;
+    this.selectedRangeRing.renderOrder = 4;
+    this.worldGroup.add(this.selectedRangeRing);
 
     // 仕様書11：選択中の人物の視界コーン表示（壁で遮られる部分が欠ける）
     const coneMat = new THREE.MeshBasicMaterial({
@@ -2086,19 +2100,74 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
+  private getSeasonGameplayModifiers(): {
+    label: string;
+    shortBadge: string;
+    buildSpeedMult: number;
+    gatherMult: number;
+    farmMult: number;
+    marchSpeedMult: number;
+    defenderBonus: number;
+  } {
+    const s = this.getSeasonName();
+    if (s === '春') {
+      return {
+        label: '春・普請日和（建築速度+15%）',
+        shortBadge: '普請+15%',
+        buildSpeedMult: 1.15,
+        gatherMult: 1.0,
+        farmMult: 1.0,
+        marchSpeedMult: 1.0,
+        defenderBonus: 1.0,
+      };
+    }
+    if (s === '夏') {
+      return {
+        label: '夏・豊漁活況（採集・漁獲+10%）',
+        shortBadge: '採集+10%',
+        buildSpeedMult: 1.0,
+        gatherMult: 1.1,
+        farmMult: 1.05,
+        marchSpeedMult: 1.0,
+        defenderBonus: 1.0,
+      };
+    }
+    if (s === '秋') {
+      return {
+        label: '秋・実りの候（農場収穫+25%）',
+        shortBadge: '収穫+25%',
+        buildSpeedMult: 1.0,
+        gatherMult: 1.05,
+        farmMult: 1.25,
+        marchSpeedMult: 1.0,
+        defenderBonus: 1.0,
+      };
+    }
+    return {
+      label: '冬・厳寒行軍（進軍-15%・防衛+12%）',
+      shortBadge: '行軍-15%・防+12%',
+      buildSpeedMult: 0.96,
+      gatherMult: 0.94,
+      farmMult: 0.85,
+      marchSpeedMult: 0.85,
+      defenderBonus: 1.12,
+    };
+  }
+
   private getNationEraBonus(nationId: number) {
     const era = this.getNationEra(nationId);
     const base = getEraDef(era).bonuses;
-    let productionMult = 1.0;
-    let gatherSpeedMult = base.gatherRateMult;
+    const seasonMod = this.getSeasonGameplayModifiers();
+    let productionMult = seasonMod.farmMult;
+    let gatherSpeedMult = base.gatherRateMult * seasonMod.gatherMult;
     let trainSpeedMult = 1.0;
     let researchSpeedMult = 1.0;
-    let buildingHpMult = 1.0;
+    let buildingHpMult = seasonMod.defenderBonus;
     let soldierAtkMult = 1.0;
     let soldierHpMult = 1.0;
     let storageCapMult = 1.0;
-    let buildTimeMult = 1 / Math.max(0.5, base.buildSpeedMult);
-    const marchSpeedMult = base.marchSpeedMult;
+    let buildTimeMult = 1 / Math.max(0.5, base.buildSpeedMult * seasonMod.buildSpeedMult);
+    const marchSpeedMult = base.marchSpeedMult * seasonMod.marchSpeedMult;
     const lootMult = base.lootMult;
 
     const picked = this.eraPolicies[nationId] ?? {};
@@ -2298,11 +2367,91 @@ export class GameEngine {
     return true;
   }
 
+  private computeBorderTensionAlert(): {
+    nationId: number;
+    nationName: string;
+    message: string;
+    wx: number;
+    wz: number;
+  } | null {
+    if (!this.map) return null;
+    const pCap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital' && b.completed);
+    if (!pCap) return null;
+    const pc = this.getBuildingWorldCenter(pCap);
+    // 1. 他国（非同盟）が自国近郊に前線役所を築いている
+    for (const b of this.buildings) {
+      if (b.nationId === 0 || b.type !== 'office') continue;
+      const rel = this.ensureDiplomaticRelation(0, b.nationId);
+      if (rel.allianceActive || findActiveWar(this.wars, 0, b.nationId)) continue;
+      const bc = this.getBuildingWorldCenter(b);
+      if (Math.hypot(bc.wx - pc.wx, bc.wz - pc.wz) <= 42) {
+        const nat = this.nations.find((n) => n.id === b.nationId);
+        return {
+          nationId: b.nationId,
+          nationName: nat?.name ?? '隣国',
+          message: `${nat?.name ?? '隣国'}が国境付近に前線役所を築き領土を圧迫中`,
+          wx: bc.wx,
+          wz: bc.wz,
+        };
+      }
+    }
+    // 2. 非同盟国の兵士4名以上が自国領の近くに集結している
+    const nearSoldiersByNation = new Map<number, { count: number; sumX: number; sumZ: number }>();
+    for (const s of this.scratchSoldiers) {
+      if (s.nationId === 0) continue;
+      const rel = this.ensureDiplomaticRelation(0, s.nationId);
+      if (rel.allianceActive || findActiveWar(this.wars, 0, s.nationId)) continue;
+      const sx = s.rig.root.position.x;
+      const sz = s.rig.root.position.z;
+      if (Math.hypot(sx - pc.wx, sz - pc.wz) <= 34) {
+        const rec = nearSoldiersByNation.get(s.nationId) ?? { count: 0, sumX: 0, sumZ: 0 };
+        rec.count++;
+        rec.sumX += sx;
+        rec.sumZ += sz;
+        nearSoldiersByNation.set(s.nationId, rec);
+      }
+    }
+    for (const [nid, rec] of nearSoldiersByNation.entries()) {
+      if (rec.count >= 4) {
+        const nat = this.nations.find((n) => n.id === nid);
+        return {
+          nationId: nid,
+          nationName: nat?.name ?? '隣国',
+          message: `${nat?.name ?? '隣国'}の軍勢（${rec.count}名）が国境付近へ集結中`,
+          wx: rec.sumX / rec.count,
+          wz: rec.sumZ / rec.count,
+        };
+      }
+    }
+    return null;
+  }
+
   private getNextActionSuggestion(): { label: string; buildingId?: string; wx?: number; wz?: number } {
     const playerEra = this.getNationEra(0);
     const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital' && b.completed);
+    if (this.activeWorldEvent) {
+      return { label: `使者・出来事「${this.activeWorldEvent.title}」へ対応`, buildingId: cap?.id };
+    }
     if (this.pendingPolicyChoiceEra !== null) {
       return { label: `${getEraDef(this.pendingPolicyChoiceEra).name}の時代方針を選択`, buildingId: cap?.id };
+    }
+    const pop = this.getPlayerPopulationCount();
+    if (cap && pop >= 4 && this.resources.food < pop * 3.5) {
+      const bc = this.getBuildingWorldCenter(cap);
+      return {
+        label: '食糧不足に注意！農場・漁港の増設か外交タブで即時取引を',
+        buildingId: cap.id,
+        wx: bc.wx,
+        wz: bc.wz,
+      };
+    }
+    const borderAlert = this.computeBorderTensionAlert();
+    if (borderAlert) {
+      return {
+        label: `国境警戒：${borderAlert.nationName}の動向を確認`,
+        wx: borderAlert.wx,
+        wz: borderAlert.wz,
+      };
     }
     const unstaffed = this.buildings.find(
       (b) =>
@@ -2318,6 +2467,20 @@ export class GameEngine {
         buildingId: unstaffed.id,
         wx: bc.wx,
         wz: bc.wz,
+      };
+    }
+    // 友好的な未交易国がいれば交易締結を提案
+    const tradeCand = this.nations.find((n) => {
+      if (n.isPlayer || n.defeated) return false;
+      if (findActiveWar(this.wars, 0, n.id)) return false;
+      const rel = this.ensureDiplomaticRelation(0, n.id);
+      return !rel.tradeActive && rel.score >= 0;
+    });
+    if (tradeCand && Math.floor(this.totalGameHours / 24) >= 1 && playerEra >= 1) {
+      const sp = this.ensureNationSpecialty(tradeCand);
+      return {
+        label: `外交タブで${tradeCand.name}（${sp.title}）と交易協定を検討`,
+        buildingId: cap?.id,
       };
     }
     const smith = this.buildings.find((b) => b.nationId === 0 && b.type === 'blacksmith' && b.completed);
@@ -4149,6 +4312,7 @@ export class GameEngine {
     this.selectionRing.visible = false;
     this.manualTargetRing.visible = false;
     this.buildingSelRing.visible = false;
+    this.selectedRangeRing.visible = false;
     if (this.visionConeMesh) this.visionConeMesh.visible = false;
     this.popAnimations.clear();
     this.rescueLogs = [];
@@ -8470,8 +8634,8 @@ export class GameEngine {
       summary,
     });
     const b: Record<ResourceKey, ResourceBreakdown> = {
-      gold: make('市場での食糧販売は現在保留中のため、金銭収入は停止しています。'),
-      food: make('農場の収穫・漁港の漁獲と、毎日3食（8時・12時・21時に1人1個）の人口消費見込みです。'),
+      gold: make('市場の商いと交易協定による商隊往来からの1日見込み収入です。'),
+      food: make('農場の収穫（秋+25%）・漁港の漁獲（夏+10%）と、毎日3食の人口消費見込みです。'),
       wood: make('伐採所の勤務時間・木への往復時間・伐採・荷運びの積降ろし時間を踏まえた1日見込みです。'),
       stone: make('石切場の勤務時間・岩への往復時間・採掘・荷運びの積降ろし時間を踏まえた1日見込みです。'),
     };
@@ -12798,8 +12962,8 @@ export class GameEngine {
       }
     }
 
-    // 42%: 内政・季節の天下出来事（間接的選択肢）
-    const domesticPick = Math.floor(Math.random() * 3);
+    // 42%: 内政・季節の天下出来事（間接的選択肢・5種バリエーション）
+    const domesticPick = Math.floor(Math.random() * 5);
     if (domesticPick === 0) {
       this.activeWorldEvent = {
         id: `ev_${this.worldEventSeq++}`,
@@ -12849,6 +13013,60 @@ export class GameEngine {
             label: '今回は見送る',
             hint: '金貨を温存',
             tone: 'neutral',
+          },
+        ],
+      };
+    } else if (domesticPick === 2) {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'domestic',
+        title: '露頭鉱脈の発見・山師の進言',
+        senderName: '採石奉行',
+        senderColor: '#94a3b8',
+        reasonTag: '資源発見',
+        body: '領内の山裾で良質な石脈と砂金が見つかりました。急ぎ人足を回して石材を掘り出すか、砂金を換金しますか？',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'hire_craftsman',
+            label: '金貨50を投じ大規模採掘',
+            hint: '木材+65・石材+55を一挙確保',
+            tone: 'economic',
+          },
+          {
+            id: 'turn_away_refugees',
+            label: '砂金のみ採取し国庫へ',
+            hint: 'コストなしで金貨+30',
+            tone: 'neutral',
+          },
+        ],
+      };
+    } else if (domesticPick === 3 && aliveAi.length >= 2) {
+      const a = aliveAi[0];
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'envoy',
+        title: `遠交近攻・${a.name}の密使`,
+        senderName: a.name,
+        senderColor: a.borderColor,
+        fromNationId: a.id,
+        reasonTag: '謀略・外交',
+        body: `${a.name}の密使が夜陰に乗じて訪れました。「貴国と友好を深め、他勢力へ備えたい」とのこと。応じますか？`,
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'border_deescalate',
+            label: '密約を交わし親善を深める',
+            hint: `${a.name}との友好+12（同盟・交易の布石）`,
+            tone: 'diplomatic',
+          },
+          {
+            id: 'border_protest',
+            label: '密使を追い返し警戒を強める',
+            hint: '相手への開戦事由を獲得・友好-12',
+            tone: 'military',
           },
         ],
       };
@@ -18852,11 +19070,51 @@ export class GameEngine {
         (this.buildingSelRing.material as THREE.LineBasicMaterial).color.setHex(
           sb.nationId === 0 ? 0xfacc15 : 0xef4444
         );
+
+        // Ver.0.34：選択中建物の防衛射程・統治範囲・採集半径を3Dリングで常時可視化
+        let ringRadius = 0;
+        let ringColor = 0x38bdf8;
+        const bEra = (sb.era ?? this.getNationEra(sb.nationId)) as EraIndex;
+        if (sb.type === 'ballista') {
+          ringRadius = getEraBuildingStats('ballista', bEra).ballistaRange;
+          ringColor = sb.nationId === 0 ? 0xf97316 : 0xef4444;
+        } else if (sb.type === 'watchtower') {
+          ringRadius = Math.max(
+            GAME_CONFIG.weapons.bow.range * GAME_CONFIG.economy.watchtowerRangeMultiplier,
+            getEraBuildingStats('watchtower', bEra).watchtowerRange
+          );
+          ringColor = sb.nationId === 0 ? 0x38bdf8 : 0xef4444;
+        } else if (sb.type === 'capital') {
+          ringRadius = GAME_CONFIG.map.territoryRadius;
+          ringColor = 0xfacc15;
+        } else if (sb.type === 'office') {
+          ringRadius = Math.round(GAME_CONFIG.map.territoryRadius * 0.65);
+          ringColor = 0xfacc15;
+        } else if (sb.type === 'lumber') {
+          ringRadius = GAME_CONFIG.economy.lumberChopRadius;
+          ringColor = 0x4ade80;
+        } else if (sb.type === 'quarry') {
+          ringRadius = GAME_CONFIG.economy.quarryRadius;
+          ringColor = 0x94a3b8;
+        } else if (sb.type === 'wood_yard' || sb.type === 'stone_yard') {
+          ringRadius = GAME_CONFIG.economy.supplyYard.radius;
+          ringColor = 0x4ade80;
+        }
+        if (ringRadius > 0) {
+          this.selectedRangeRing.visible = true;
+          this.selectedRangeRing.position.set(bc.wx, sb.baseHeight + 0.08, bc.wz);
+          this.selectedRangeRing.scale.set(ringRadius, 1, ringRadius);
+          (this.selectedRangeRing.material as THREE.LineBasicMaterial).color.setHex(ringColor);
+        } else {
+          this.selectedRangeRing.visible = false;
+        }
       } else {
         this.buildingSelRing.visible = false;
+        this.selectedRangeRing.visible = false;
       }
     } else {
       this.buildingSelRing.visible = false;
+      this.selectedRangeRing.visible = false;
     }
 
     this.measureVision(() => {
@@ -20470,6 +20728,8 @@ export class GameEngine {
       })(),
       activeWorldEvent: this.activeWorldEvent ? { ...this.activeWorldEvent } : null,
       activeCaravanCount: this.tradeCaravans.length,
+      seasonEffectLabel: this.getSeasonGameplayModifiers().shortBadge,
+      borderTensionAlert: this.computeBorderTensionAlert(),
       achievementBanner: this.achievementBanner ? { ...this.achievementBanner } : null,
       year: cal.year,
       month: cal.month,
@@ -21479,6 +21739,8 @@ export class GameEngine {
     (this.manualTargetRing.material as THREE.Material).dispose();
     this.buildingSelRing.geometry.dispose();
     (this.buildingSelRing.material as THREE.Material).dispose();
+    this.selectedRangeRing.geometry.dispose();
+    (this.selectedRangeRing.material as THREE.Material).dispose();
     this.arrowGeo.dispose();
     this.arrowMat.dispose();
     this.slashGeo.dispose();

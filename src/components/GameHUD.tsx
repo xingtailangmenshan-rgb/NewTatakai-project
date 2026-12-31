@@ -1190,6 +1190,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </span>
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-medium text-[#d4af6a]">{snap.season}</span>
+              {snap.seasonEffectLabel && (
+                <span
+                  className="hidden sm:inline-block border border-[#6e5c3b]/70 bg-[#2b2316]/90 px-1 py-0 text-[9px] font-bold leading-tight text-[#f5d78e]"
+                  title="季節の戦略効果"
+                >
+                  {snap.seasonEffectLabel}
+                </span>
+              )}
               {snap.cheatActive && (
                 <span className="border border-emerald-400/70 bg-emerald-950/90 px-1 py-0 text-[9px] font-bold leading-tight text-emerald-200">
                   チート使用中
@@ -2012,6 +2020,35 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
           </div>
         )}
+
+        {/* Ver.0.34：国境摩擦・要衝監視アラート */}
+        {snap.borderTensionAlert &&
+          !(snap.incomingAlert && snap.incomingAlert.active) &&
+          !snap.battle &&
+          !snap.defeat &&
+          !snap.victory && (
+            <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 border border-[#d97706] bg-[#361f08]/95 px-3.5 py-1.5 text-[11px] font-bold text-[#fef3c7] shadow-[0_6px_20px_rgba(217,119,6,0.35)]">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#fbbf24]" />
+              <span>{snap.borderTensionAlert.message}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onFocusWorldPos(snap.borderTensionAlert!.wx, snap.borderTensionAlert!.wz)
+                }
+                className="flex cursor-pointer items-center gap-1 border border-[#fbbf24]/80 bg-[#78350f] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#92400e]"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>現地確認</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('diplomacy')}
+                className="cursor-pointer border border-[#d4af6a]/70 bg-[#2d2416] px-2 py-0.5 text-[10px] font-bold text-[#fde68a] hover:bg-[#3f321e]"
+              >
+                外交を開く
+              </button>
+            </div>
+          )}
 
         {snap.incomingAlert && snap.incomingAlert.active && !snap.battle && !snap.defeat && !snap.victory && (
           <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border-2 border-[#ef4444] bg-[#450a0a]/95 px-4 py-2 text-xs font-bold text-[#fee2e2] shadow-[0_6px_24px_rgba(239,68,68,0.45)]">
