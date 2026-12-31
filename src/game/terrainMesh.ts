@@ -1256,10 +1256,16 @@ export function createTerrainVisuals(
         if (isBridge) {
           const pierBottom = Math.min(0, t.height - 0.5);
           const pierH = Math.max(0.2, deckY - pierBottom);
-          pushBox(wx - 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
-          pushBox(wx + 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
-          pushBox(wx - 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
-          pushBox(wx + 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
+          if (tileEra === 0) {
+            // 原始時代（丸太渡し）：太い丸太杭を中央寄りに2本打ち込む素朴な構造
+            pushBox(wx - 0.24, pierBottom, wz, 0.16, pierH, 0.16, railHex);
+            pushBox(wx + 0.24, pierBottom, wz, 0.16, pierH, 0.16, railHex);
+          } else {
+            pushBox(wx - 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
+            pushBox(wx + 0.34, pierBottom, wz - 0.34, 0.14, pierH, 0.14, railHex);
+            pushBox(wx - 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
+            pushBox(wx + 0.34, pierBottom, wz + 0.34, 0.14, pierH, 0.14, railHex);
+          }
 
           // 仕様書11：橋と地面・道の接続部分に高さ差があれば階段状に繋ぐ
           const cardinalDirs: Array<[number, number]> = [
@@ -1336,14 +1342,25 @@ export function createTerrainVisuals(
           const linkZ = hasLink(x, z + sz); // 南北の隣
           const linkDiag = hasLink(x + sx, z + sz); // 斜め1マス
 
-          const trim = isBridge ? 0.08 : 0.09;
-          const deckH = isBridge ? 0.1 : 0.055;
-          const curbH = isBridge ? 0.26 : 0.075;
+          const trim = isBridge ? (tileEra === 0 ? 0.06 : 0.08) : tileEra === 0 ? 0.04 : 0.09;
+          const deckH = isBridge ? (tileEra === 0 ? 0.08 : 0.1) : tileEra === 0 ? 0.024 : tileEra === 1 ? 0.04 : 0.055;
+          const curbH = isBridge
+            ? tileEra === 0
+              ? 0.09
+              : tileEra === 1
+                ? 0.16
+                : 0.26
+            : tileEra === 0
+              ? 0
+              : tileEra === 1
+                ? 0.045
+                : 0.075;
 
-          // 外角（どちらも繋がっていないが斜め先がつながっている場合は、斜めに途切れない接続舗装を生成）
+          // 外角（原始時代の踏み分け道はやや細めで自然な土道にする）
+          const rawTrimEdge = tileEra === 0 && !isBridge ? 0.09 : 0.04;
           const diagOnlyLink = linkDiag && !linkX && !linkZ;
-          const outerTrimX = !linkX && !diagOnlyLink ? 0.04 : 0;
-          const outerTrimZ = !linkZ && !diagOnlyLink ? 0.04 : 0;
+          const outerTrimX = !linkX && !diagOnlyLink ? rawTrimEdge : 0;
+          const outerTrimZ = !linkZ && !diagOnlyLink ? rawTrimEdge : 0;
           const qw = 0.5 - outerTrimX;
           const qd = 0.5 - outerTrimZ;
           const centerX = qx - sx * (outerTrimX * 0.5);
@@ -1366,8 +1383,8 @@ export function createTerrainVisuals(
             pushBox(wx + sx * 0.5, deckY, wz + sz * 0.36, 0.24, deckH, 0.32, baseHex);
           }
 
-          // 隣X側が空なら東西縁（側面）を描画（斜め接続時は角を塞がないよう短縮）
-          if (!linkX) {
+          // 隣X側が空なら東西縁（側面）を描画（原始時代の踏み分け道は石縁なし）
+          if (!linkX && curbH > 0) {
             const curbLenZ = diagOnlyLink ? qd * 0.58 : qd;
             const curbCz = diagOnlyLink ? qz - sz * 0.1 : centerZ;
             pushBox(
@@ -1379,22 +1396,19 @@ export function createTerrainVisuals(
               curbLenZ,
               edgeHex
             );
-            if (isBridge) {
-              // 欄干の柱
-              pushBox(
-                wx + sx * (0.5 - outerTrimX - trim * 0.5),
-                deckY + curbH,
-                wz + sz * (diagOnlyLink ? 0.2 : 0.34),
-                0.08,
-                0.14,
-                0.08,
-                railHex
-              );
+            if (isBridge && tileEra >= 2) {
+              // 青銅器時代以降：欄干の親柱（古代・中世は金擬宝珠付き）
+              const postX = wx + sx * (0.5 - outerTrimX - trim * 0.5);
+              const postZ = wz + sz * (diagOnlyLink ? 0.2 : 0.34);
+              pushBox(postX, deckY + curbH, postZ, 0.08, 0.14, 0.08, railHex);
+              if (tileEra >= 4) {
+                pushBox(postX, deckY + curbH + 0.14, postZ, 0.1, 0.06, 0.1, 0xeab838);
+              }
             }
           }
 
-          // 隣Z側が空なら南北縁を描画（斜め接続時は角を塞がないよう短縮）
-          if (!linkZ) {
+          // 隣Z側が空なら南北縁を描画（原始時代の踏み分け道は石縁なし）
+          if (!linkZ && curbH > 0) {
             const curbLenX = diagOnlyLink ? qw * 0.58 : qw;
             const curbCx = diagOnlyLink ? qx - sx * 0.1 : centerX;
             pushBox(
@@ -1406,16 +1420,13 @@ export function createTerrainVisuals(
               trim,
               edgeHex
             );
-            if (isBridge) {
-              pushBox(
-                wx + sx * (diagOnlyLink ? 0.2 : 0.34),
-                deckY + curbH,
-                wz + sz * (0.5 - outerTrimZ - trim * 0.5),
-                0.08,
-                0.14,
-                0.08,
-                railHex
-              );
+            if (isBridge && tileEra >= 2) {
+              const postX = wx + sx * (diagOnlyLink ? 0.2 : 0.34);
+              const postZ = wz + sz * (0.5 - outerTrimZ - trim * 0.5);
+              pushBox(postX, deckY + curbH, postZ, 0.08, 0.14, 0.08, railHex);
+              if (tileEra >= 4) {
+                pushBox(postX, deckY + curbH + 0.14, postZ, 0.1, 0.06, 0.1, 0xeab838);
+              }
             }
           }
 

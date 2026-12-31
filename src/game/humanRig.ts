@@ -282,6 +282,61 @@ function addHairAndKnot(c: SlotPartCollector, hairColor: number, bandColor: numb
   c.add(0.066, 0.02, 0.024, 0, 0.225, -0.025, bandColor);
 }
 
+/** 原始時代用のざんばら長髪＋縄鉢巻・骨角髪飾り（江戸風の髷を結わない） */
+function addPrimitiveWildHair(c: SlotPartCollector, hairColor: number, cordColor: number, withBonePin = false): void {
+  c.add(0.212, 0.07, 0.212, 0, 0.196, -0.008, hairColor);
+  c.add(0.218, 0.145, 0.078, 0, 0.11, -0.082, hairColor);
+  c.add(0.065, 0.13, 0.055, -0.094, 0.125, -0.02, hairColor);
+  c.add(0.065, 0.13, 0.055, 0.094, 0.125, -0.02, hairColor);
+  c.add(0.216, 0.024, 0.216, 0, 0.17, 0, cordColor);
+  if (withBonePin) {
+    c.add(0.26, 0.022, 0.022, 0, 0.215, -0.05, 0xe7dfd0);
+  }
+}
+
+/** 原始時代用の素肌＋片肩掛け獣皮＆獣皮腰巻き（袖やズボン・草履はなく裸足） */
+function addPrimitivePeltBody(
+  torso: SlotPartCollector,
+  rThigh: SlotPartCollector,
+  lThigh: SlotPartCollector,
+  peltHex: number,
+  darkHideHex: number,
+  cordHex: number
+): void {
+  // 腰巻き（獣皮）と縄帯（素肌の上半身を露出）
+  torso.add(0.244, 0.095, 0.156, 0, 0.045, 0, peltHex);
+  torso.add(0.252, 0.03, 0.164, 0, 0.082, 0, cordHex);
+  // 片肩から斜めに掛けた毛皮タスキ＋骨牙の首飾り
+  torso.add(0.095, 0.19, 0.156, -0.055, 0.165, 0, darkHideHex);
+  torso.add(0.075, 0.026, 0.024, 0, 0.228, 0.074, 0xe7dfd0);
+  rThigh.add(0.102, 0.075, 0.102, 0, -0.038, 0, peltHex);
+  lThigh.add(0.102, 0.065, 0.102, 0, -0.032, 0, darkHideHex);
+}
+
+/** 石器時代（縄文・仰韶風）の袖なし麻貫頭衣＋勾玉首飾り */
+function addStoneAgeHempTunic(
+  head: SlotPartCollector,
+  torso: SlotPartCollector,
+  rThigh: SlotPartCollector,
+  lThigh: SlotPartCollector,
+  rShin: SlotPartCollector,
+  lShin: SlotPartCollector,
+  tunicHex: number,
+  cordHex: number,
+  jadeAccent = true
+): void {
+  addPrimitiveWildHair(head, BASE_HAIR, cordHex, true);
+  torso.add(0.246, 0.238, 0.154, 0, 0.132, 0, tunicHex);
+  torso.add(0.254, 0.036, 0.164, 0, 0.062, 0, cordHex);
+  if (jadeAccent) {
+    // 翡翠・骨玉の胸飾り
+    torso.add(0.038, 0.044, 0.026, 0, 0.21, 0.08, 0x4ade80);
+  }
+  rThigh.add(0.102, 0.088, 0.102, 0, -0.044, 0, tunicHex);
+  lThigh.add(0.102, 0.088, 0.102, 0, -0.044, 0, tunicHex);
+  addWaraji(rShin, lShin, cordHex);
+}
+
 function addWaraji(
   rShin: SlotPartCollector,
   lShin: SlotPartCollector,
@@ -312,206 +367,269 @@ function buildOutfitTemplate(
   const rightWeapon = new SlotPartCollector();
   const cargo = new SlotPartCollector();
 
-  // 時代に応じた民間人カラー・道具金属グレード
+  // 時代に応じた民間人カラー・道具金属グレード（2:青銅 3:鍛鉄 4:古代鋼 5:中世鋼）
   const eCivToolMat: FinishKind = era >= 2 ? 'metal' : 'matte';
-  const eCivToolHead = era === 0 ? 0x857866 : era === 1 ? 0x9ca3af : era === 2 ? 0xc28e3c : era === 3 ? 0x94a3b8 : era === 4 ? 0xb45309 : 0xe2e8f0;
-  const eCivTrim = era === 0 ? 0x7c5432 : era === 1 ? 0xb88d2c : era === 2 ? 0xc28e3c : era === 3 ? 0x475569 : era === 4 ? 0xb91c1c : 0xd9b04a;
+  const eCivToolHead = era === 0 ? 0x5c4028 : era === 1 ? 0x8b95a1 : era === 2 ? 0x438a76 : era === 3 ? 0x94a3b8 : era === 4 ? 0xcbd5e1 : 0xe2e8f0;
+  const eCivTrim = era === 0 ? 0x5c3d24 : era === 1 ? 0xa38452 : era === 2 ? 0x3b7d6b : era === 3 ? 0x475569 : era === 4 ? 0xb91c1c : 0xd9b04a;
 
   if (job === 'farmer') {
-    const strawHat = era === 0 ? 0x7c5432 : era >= 4 ? 0xeab308 : 0xf2d062;
-    const hatShade = era === 0 ? 0x4b2e19 : 0xb88d2c;
-    const indigo = era === 0 ? 0x785636 : era === 1 ? 0x5c5346 : era === 2 ? 0x2f6b5f : era === 3 ? 0x26544d : era === 4 ? 0x1e3a5f : 0x1d3549;
-    const trouser = era >= 3 ? 0x1f2937 : 0x3b352c;
     const wood = 0x6b411f;
-
-    if (era >= 1) {
-      head.add(0.38, 0.03, 0.38, 0, 0.21, 0, strawHat);
-      head.add(0.26, 0.04, 0.26, 0, 0.24, 0, strawHat);
-      head.add(0.15, 0.04, 0.15, 0, 0.275, 0, hatShade);
-      head.add(0.21, 0.025, 0.21, 0, 0.222, 0, hatShade);
-      head.add(0.018, 0.09, 0.018, -0.088, 0.115, 0.055, hatShade);
-      head.add(0.018, 0.09, 0.018, 0.088, 0.115, 0.055, hatShade);
+    if (era === 0) {
+      // 原始農夫：素肌に獣皮腰巻き＋先端を焼いた木の掘り棒（鍬の鉄刃は存在しない）
+      addPrimitiveWildHair(head, BASE_HAIR, 0x8c6438);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x7c5432, 0x4e331d, 0xa88454);
+      rightWeapon.add(0.038, 0.76, 0.038, 0, 0.16, 0, wood, 'matte', 0.25);
+      rightWeapon.add(0.026, 0.14, 0.026, 0, 0.58, 0.09, 0x291d14, 'matte', 0.25);
+    } else if (era === 1) {
+      // 石器農夫：袖なし麻貫頭衣＋藤蔓で括った磨製石鍬
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x8f7e63, 0x5c4934);
+      rightWeapon.add(0.036, 0.66, 0.036, 0, 0.14, 0, wood, 'matte', 0.32);
+      rightWeapon.add(0.11, 0.05, 0.16, 0, 0.45, 0.08, eCivToolHead, 'matte', 0.32);
     } else {
-      addHairAndKnot(head, BASE_HAIR, hatShade);
+      const strawHat = era === 2 ? 0xd9b86c : era >= 4 ? 0xeab308 : 0xf2d062;
+      const hatShade = 0xb88d2c;
+      const indigo = era === 2 ? 0x2f6b5f : era === 3 ? 0x26544d : era === 4 ? 0x1e3a5f : 0x1d3549;
+      const trouser = era >= 3 ? 0x1f2937 : 0x3b352c;
+
+      if (era === 4) {
+        // 古代：庶民の折烏帽子
+        head.add(0.17, 0.12, 0.19, 0, 0.23, -0.01, 0x1e2028);
+        head.add(0.206, 0.026, 0.206, 0, 0.175, 0, 0x1e2028);
+      } else {
+        head.add(0.38, 0.03, 0.38, 0, 0.21, 0, strawHat);
+        head.add(0.26, 0.04, 0.26, 0, 0.24, 0, strawHat);
+        head.add(0.15, 0.04, 0.15, 0, 0.275, 0, hatShade);
+      }
+      torso.add(0.246, 0.24, 0.156, 0, 0.135, 0, indigo);
+      torso.add(0.256, 0.042, 0.168, 0, 0.055, 0, eCivTrim, era >= 4 ? 'lacquer' : 'matte');
+      rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, indigo);
+      lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, indigo);
+      rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, trouser);
+      lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, trouser);
+      addWaraji(rShin, lShin, hatShade);
+
+      rightWeapon.add(0.036, 0.68, 0.036, 0, 0.14, 0, wood, 'matte', 0.32);
+      rightWeapon.add(0.14, 0.04, 0.19, 0, 0.46, 0.09, eCivToolHead, eCivToolMat, 0.32);
+      rightWeapon.add(0.14, 0.09, 0.032, 0, 0.42, 0.175, eCivToolHead, eCivToolMat, 0.32);
     }
-
-    torso.add(0.246, 0.24, 0.156, 0, 0.135, 0, indigo);
-    torso.add(0.256, 0.042, 0.168, 0, 0.055, 0, eCivTrim, era >= 4 ? 'lacquer' : 'matte');
-    rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, indigo);
-    lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, indigo);
-    rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, trouser);
-    lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, trouser);
-    addWaraji(rShin, lShin, hatShade);
-
-    // 鍬（木→石→青銅→鉄→鋼）
-    rightWeapon.add(0.036, 0.68, 0.036, 0, 0.14, 0, wood, 'matte', 0.32);
-    rightWeapon.add(0.14, 0.04, 0.19, 0, 0.46, 0.09, eCivToolHead, eCivToolMat, 0.32);
-    rightWeapon.add(0.14, 0.09, 0.032, 0, 0.42, 0.175, eCivToolHead, eCivToolMat, 0.32);
   } else if (job === 'lumberjack') {
-    const coat = era === 0 ? 0x6b472a : era === 1 ? 0x6e4736 : era >= 4 ? 0x991b1b : 0x8a381d;
-    const vest = era >= 3 ? 0x1e293b : 0x283825;
-    const band = era >= 4 ? 0xeab308 : 0xf5efe0;
-    const pant = 0x2a2722;
     const wood = 0x8c592a;
+    if (era === 0) {
+      // 原始木こり：獣皮の肩衣＋握り打製石斧（荒く割った石塊を木の枝に縛り付けた斧）
+      addPrimitiveWildHair(head, BASE_HAIR, 0x6e4726, true);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x6b4423, 0x3f2714, 0x9c7444);
+      rightWeapon.add(0.044, 0.48, 0.044, 0, 0.14, 0, wood, 'matte', 0.22);
+      rightWeapon.add(0.072, 0.13, 0.15, 0, 0.36, 0.05, 0x6b7280, 'matte', 0.22);
+    } else if (era === 1) {
+      // 石器木こり：樹皮編みの貫頭衣＋磨製石斧
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x785a3c, 0xc9a978, false);
+      rightWeapon.add(0.04, 0.56, 0.04, 0, 0.14, 0, wood, 'matte', 0.24);
+      rightWeapon.add(0.06, 0.14, 0.15, 0, 0.39, 0.06, eCivToolHead, 'matte', 0.24);
+    } else {
+      const coat = era === 2 ? 0x7a4326 : era >= 4 ? 0x991b1b : 0x8a381d;
+      const vest = era >= 3 ? 0x1e293b : 0x283825;
+      const band = era >= 4 ? 0xeab308 : 0xf5efe0;
+      const pant = 0x2a2722;
 
-    addHairAndKnot(head, BASE_HAIR, band);
-    head.add(0.205, 0.036, 0.205, 0, 0.17, 0, band);
-    head.add(0.05, 0.08, 0.025, 0.03, 0.145, -0.108, band);
+      addHairAndKnot(head, BASE_HAIR, band);
+      head.add(0.205, 0.036, 0.205, 0, 0.17, 0, band);
+      torso.add(0.252, 0.245, 0.16, 0, 0.132, 0, coat);
+      torso.add(0.264, 0.16, 0.172, 0, 0.17, 0, vest);
+      torso.add(0.266, 0.044, 0.176, 0, 0.058, 0, eCivTrim, era >= 4 ? 'lacquer' : 'matte');
+      rUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, coat);
+      lUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, coat);
+      rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, pant);
+      lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, pant);
+      addWaraji(rShin, lShin, wood);
 
-    torso.add(0.252, 0.245, 0.16, 0, 0.132, 0, coat);
-    if (era >= 2) torso.add(0.264, 0.16, 0.172, 0, 0.17, 0, vest);
-    torso.add(0.266, 0.044, 0.176, 0, 0.058, 0, eCivTrim, era >= 4 ? 'lacquer' : 'matte');
-    rUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, coat);
-    lUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, coat);
-    rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, pant);
-    lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, pant);
-    addWaraji(rShin, lShin, wood);
-
-    // 斧
-    rightWeapon.add(0.038, 0.62, 0.038, 0, 0.14, 0, wood, 'matte', 0.24);
-    rightWeapon.add(0.055, 0.16, 0.16, 0, 0.4, 0.06, eCivToolHead, eCivToolMat, 0.24);
-    rightWeapon.add(0.032, 0.2, 0.075, 0, 0.4, 0.145, eCivToolHead, eCivToolMat, 0.24);
+      rightWeapon.add(0.038, 0.62, 0.038, 0, 0.14, 0, wood, 'matte', 0.24);
+      rightWeapon.add(0.055, 0.16, 0.16, 0, 0.4, 0.06, eCivToolHead, eCivToolMat, 0.24);
+      rightWeapon.add(0.032, 0.2, 0.075, 0, 0.4, 0.145, eCivToolHead, eCivToolMat, 0.24);
+    }
   } else if (job === 'miner') {
-    const towel = era >= 4 ? 0xd97706 : 0xebe6da;
-    const shirt = era === 0 ? 0x695542 : era >= 3 ? 0x334155 : 0x4b5563;
-    const leather = era >= 4 ? 0x7c2d12 : 0x8a5229;
-    const strap = 0x523118;
     const wood = 0x9a7346;
+    if (era === 0) {
+      // 原始採掘者：獣皮前掛け＋鹿角の掘り具（白い枝角のピック）
+      addPrimitiveWildHair(head, BASE_HAIR, 0x785634, true);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x5c4736, 0x3b2b1e, 0x8a6a43);
+      rightWeapon.add(0.036, 0.54, 0.036, 0, 0.14, 0, wood, 'matte', 0.26);
+      rightWeapon.add(0.048, 0.055, 0.26, 0, 0.39, 0.04, 0xe7dfd0, 'matte', 0.26);
+      rightWeapon.add(0.036, 0.08, 0.06, 0, 0.35, 0.16, 0xe7dfd0, 'matte', 0.26);
+    } else if (era === 1) {
+      // 石器石工：麻貫頭衣＋革前掛け＋丸石の石槌
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x6b6356, 0x4b3826, false);
+      torso.add(0.19, 0.19, 0.028, 0, 0.085, 0.084, 0x6e4223);
+      rightWeapon.add(0.038, 0.56, 0.038, 0, 0.14, 0, wood, 'matte', 0.26);
+      rightWeapon.add(0.095, 0.095, 0.22, 0, 0.4, 0, 0x7c858e, 'matte', 0.26);
+    } else {
+      const towel = era >= 4 ? 0xd97706 : 0xebe6da;
+      const shirt = era >= 3 ? 0x334155 : 0x4b5563;
+      const leather = era >= 4 ? 0x7c2d12 : 0x8a5229;
+      const strap = 0x523118;
 
-    head.add(0.205, 0.072, 0.205, 0, 0.195, -0.004, towel);
-    head.add(0.208, 0.042, 0.06, 0, 0.15, -0.088, towel);
-    head.add(0.042, 0.085, 0.04, 0, 0.115, -0.105, towel);
-    head.add(0.21, 0.022, 0.21, 0, 0.168, 0, eCivTrim);
+      head.add(0.205, 0.072, 0.205, 0, 0.195, -0.004, towel);
+      head.add(0.208, 0.042, 0.06, 0, 0.15, -0.088, towel);
+      head.add(0.21, 0.022, 0.21, 0, 0.168, 0, eCivTrim);
 
-    torso.add(0.246, 0.25, 0.155, 0, 0.135, 0, shirt);
-    torso.add(0.2, 0.22, 0.032, 0, 0.085, 0.086, leather);
-    torso.add(0.258, 0.038, 0.172, 0, 0.062, 0, eCivTrim);
-    torso.add(0.04, 0.14, 0.022, -0.065, 0.21, 0.082, strap);
-    torso.add(0.04, 0.14, 0.022, 0.065, 0.21, 0.082, strap);
+      torso.add(0.246, 0.25, 0.155, 0, 0.135, 0, shirt);
+      torso.add(0.2, 0.22, 0.032, 0, 0.085, 0.086, leather);
+      torso.add(0.258, 0.038, 0.172, 0, 0.062, 0, eCivTrim);
+      torso.add(0.04, 0.14, 0.022, -0.065, 0.21, 0.082, strap);
+      torso.add(0.04, 0.14, 0.022, 0.065, 0.21, 0.082, strap);
 
-    rUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, shirt);
-    lUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, shirt);
-    rThigh.add(0.106, 0.148, 0.106, 0, -0.072, 0, shirt);
-    lThigh.add(0.106, 0.148, 0.106, 0, -0.072, 0, shirt);
-    addWaraji(rShin, lShin, strap);
+      rUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, shirt);
+      lUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, shirt);
+      rThigh.add(0.106, 0.148, 0.106, 0, -0.072, 0, shirt);
+      lThigh.add(0.106, 0.148, 0.106, 0, -0.072, 0, shirt);
+      addWaraji(rShin, lShin, strap);
 
-    // つるはし
-    rightWeapon.add(0.036, 0.6, 0.036, 0, 0.14, 0, wood, 'matte', 0.26);
-    rightWeapon.add(0.055, 0.065, 0.34, 0, 0.42, 0, eCivToolHead, eCivToolMat, 0.26);
-    rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, 0.19, eCivToolHead, eCivToolMat, 0.26);
-    rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, -0.19, eCivToolHead, eCivToolMat, 0.26);
+      rightWeapon.add(0.036, 0.6, 0.036, 0, 0.14, 0, wood, 'matte', 0.26);
+      rightWeapon.add(0.055, 0.065, 0.34, 0, 0.42, 0, eCivToolHead, eCivToolMat, 0.26);
+      rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, 0.19, eCivToolHead, eCivToolMat, 0.26);
+      rightWeapon.add(0.038, 0.05, 0.1, 0, 0.39, -0.19, eCivToolHead, eCivToolMat, 0.26);
+    }
   } else if (job === 'fisherman') {
-    const sedgeHat = era === 0 ? 0x7c5432 : 0xe8cc76;
-    const hatShade = 0xb5913b;
-    const seaCoat = era === 0 ? 0x5c4938 : era >= 4 ? 0x1e3a8a : 0x1d4f6e;
-    const pant = 0x2a3441;
     const poleWood = 0x8f6233;
+    if (era === 0) {
+      // 原始漁師：獣皮腰衣＋骨角の返し付き銛（もり）
+      addPrimitiveWildHair(head, BASE_HAIR, 0x6e8b9e);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x6e4e34, 0x453020, 0x99805c);
+      rightWeapon.add(0.028, 0.82, 0.028, 0, 0.2, 0, poleWood, 'matte', 0.2);
+      rightWeapon.add(0.044, 0.14, 0.03, 0, 0.64, 0, 0xe7dfd0, 'matte', 0.2);
+    } else if (era === 1) {
+      // 石器海人：編麻の海人衣＋骨釣針の竿
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x566973, 0xb5913b, true);
+      rightWeapon.add(0.028, 0.78, 0.028, 0, 0.18, 0, poleWood, 'matte', 0.25);
+      rightWeapon.add(0.022, 0.14, 0.022, 0, 0.62, 0.04, 0xe7dfd0, 'matte', 0.25);
+    } else {
+      const sedgeHat = 0xe8cc76;
+      const hatShade = 0xb5913b;
+      const seaCoat = era >= 4 ? 0x1e3a8a : 0x1d4f6e;
+      const pant = 0x2a3441;
 
-    if (era >= 1) {
       head.add(0.36, 0.03, 0.36, 0, 0.21, 0, sedgeHat);
       head.add(0.24, 0.04, 0.24, 0, 0.24, 0, sedgeHat);
       head.add(0.14, 0.035, 0.14, 0, 0.27, 0, hatShade);
-      head.add(0.018, 0.09, 0.018, -0.086, 0.115, 0.055, hatShade);
-      head.add(0.018, 0.09, 0.018, 0.086, 0.115, 0.055, hatShade);
-    } else {
-      addHairAndKnot(head, BASE_HAIR, hatShade);
+
+      torso.add(0.248, 0.245, 0.158, 0, 0.135, 0, seaCoat);
+      torso.add(0.258, 0.042, 0.17, 0, 0.058, 0, eCivTrim);
+      rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
+      lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
+      rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
+      lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
+      addWaraji(rShin, lShin, hatShade);
+
+      rightWeapon.add(0.028, 0.78, 0.028, 0, 0.18, 0, poleWood, 'matte', 0.25);
+      rightWeapon.add(0.016, 0.14, 0.016, 0, 0.62, 0.04, eCivToolHead, eCivToolMat, 0.25);
     }
-
-    torso.add(0.248, 0.245, 0.158, 0, 0.135, 0, seaCoat);
-    torso.add(0.258, 0.042, 0.17, 0, 0.058, 0, eCivTrim);
-    rUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
-    lUpper.add(0.096, 0.115, 0.096, 0, -0.055, 0, seaCoat);
-    rThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
-    lThigh.add(0.106, 0.145, 0.106, 0, -0.072, 0, pant);
-    addWaraji(rShin, lShin, hatShade);
-
-    rightWeapon.add(0.028, 0.78, 0.028, 0, 0.18, 0, poleWood, 'matte', 0.25);
-    rightWeapon.add(0.016, 0.14, 0.016, 0, 0.62, 0.04, eCivToolHead, eCivToolMat, 0.25);
   } else if (job === 'carrier') {
-    const hanten = era === 0 ? 0x69543c : era === 1 ? 0x475569 : era >= 4 ? 0x7c2d12 : 0x1d4675;
-    const sash = era >= 4 ? 0xeab308 : 0xe89c28;
-    const headBand = era >= 5 ? 0xd9b04a : 0xf5efe0;
-    const pant = 0x2e3138;
-    const pole = era >= 4 ? 0x991b1b : 0x7d5024;
-    const basket = era >= 4 ? 0xb45309 : 0xd6ae4e;
+    if (era === 0) {
+      // 原始荷運び：天秤棒ではなく背負い獣皮袋を背中に担ぐ！
+      addPrimitiveWildHair(head, BASE_HAIR, 0xa87e48);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x735032, 0x47301d, 0xb08954);
+      torso.add(0.032, 0.18, 0.17, -0.065, 0.17, 0, 0x47301d);
+      torso.add(0.032, 0.18, 0.17, 0.065, 0.17, 0, 0x47301d);
+      cargo.add(0.24, 0.26, 0.2, 0, 0.15, -0.17, 0x875c36);
+      cargo.add(0.16, 0.06, 0.14, 0, 0.29, -0.17, 0xc29b61);
+    } else if (era === 1) {
+      // 石器荷運び：麻貫頭衣＋藤蔓で編んだ大きな背負い籠（しょいかご）
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x7d6e57, 0xb5913b, false);
+      torso.add(0.034, 0.19, 0.17, -0.068, 0.17, 0, 0x8c6432);
+      torso.add(0.034, 0.19, 0.17, 0.068, 0.17, 0, 0x8c6432);
+      cargo.add(0.24, 0.28, 0.22, 0, 0.16, -0.18, 0xc79e4e);
+      cargo.add(0.26, 0.04, 0.24, 0, 0.29, -0.18, 0x8c6432);
+    } else {
+      // 青銅器以降：天秤棒と前後一対の荷籠（時代で木→漆塗り→朱塗金金具へ進化）
+      const hanten = era === 2 ? 0x3b6e63 : era === 3 ? 0x334155 : era === 4 ? 0x7c2d12 : 0x1d4675;
+      const sash = era >= 4 ? 0xeab308 : 0xe89c28;
+      const headBand = era >= 5 ? 0xd9b04a : 0xf5efe0;
+      const pant = 0x2e3138;
+      const pole = era >= 4 ? 0x991b1b : 0x7d5024;
+      const basket = era >= 4 ? 0xb45309 : 0xd6ae4e;
 
-    addHairAndKnot(head, BASE_HAIR, headBand);
-    head.add(0.205, 0.036, 0.205, 0, 0.172, 0, headBand);
+      addHairAndKnot(head, BASE_HAIR, headBand);
+      head.add(0.205, 0.036, 0.205, 0, 0.172, 0, headBand);
 
-    torso.add(0.25, 0.245, 0.158, 0, 0.135, 0, hanten);
-    torso.add(0.26, 0.044, 0.172, 0, 0.06, 0, sash);
-    torso.add(0.055, 0.2, 0.025, 0, 0.145, 0.084, headBand);
-    rUpper.add(0.095, 0.11, 0.095, 0, -0.052, 0, hanten);
-    lUpper.add(0.095, 0.11, 0.095, 0, -0.052, 0, hanten);
-    rThigh.add(0.105, 0.145, 0.105, 0, -0.072, 0, pant);
-    lThigh.add(0.105, 0.145, 0.105, 0, -0.072, 0, pant);
-    addWaraji(rShin, lShin, basket);
+      torso.add(0.25, 0.245, 0.158, 0, 0.135, 0, hanten);
+      torso.add(0.26, 0.044, 0.172, 0, 0.06, 0, sash);
+      rUpper.add(0.095, 0.11, 0.095, 0, -0.052, 0, hanten);
+      lUpper.add(0.095, 0.11, 0.095, 0, -0.052, 0, hanten);
+      rThigh.add(0.105, 0.145, 0.105, 0, -0.072, 0, pant);
+      lThigh.add(0.105, 0.145, 0.105, 0, -0.072, 0, pant);
+      addWaraji(rShin, lShin, basket);
 
-    torso.add(0.042, 0.042, 0.96, 0, 0.275, 0, pole, era >= 4 ? 'lacquer' : 'matte', 0, 0.11, 0, 0);
-
-    cargo.add(0.018, 0.22, 0.018, 0, 0.15, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
-    cargo.add(0.018, 0.22, 0.018, 0, 0.15, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
-    cargo.add(0.22, 0.16, 0.22, 0, 0.02, 0.4, basket, 'matte', 0, 0.11, 0, 0);
-    cargo.add(0.22, 0.16, 0.22, 0, 0.02, -0.4, basket, 'matte', 0, 0.11, 0, 0);
-    cargo.add(0.18, 0.06, 0.18, 0, 0.11, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
-    cargo.add(0.18, 0.06, 0.18, 0, 0.11, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
+      torso.add(0.042, 0.042, 0.96, 0, 0.275, 0, pole, era >= 4 ? 'lacquer' : 'matte', 0, 0.11, 0, 0);
+      cargo.add(0.018, 0.22, 0.018, 0, 0.15, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
+      cargo.add(0.018, 0.22, 0.018, 0, 0.15, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
+      cargo.add(0.22, 0.16, 0.22, 0, 0.02, 0.4, basket, 'matte', 0, 0.11, 0, 0);
+      cargo.add(0.22, 0.16, 0.22, 0, 0.02, -0.4, basket, 'matte', 0, 0.11, 0, 0);
+      cargo.add(0.18, 0.06, 0.18, 0, 0.11, 0.4, headBand, 'matte', 0, 0.11, 0, 0);
+      cargo.add(0.18, 0.06, 0.18, 0, 0.11, -0.4, headBand, 'matte', 0, 0.11, 0, 0);
+    }
   } else if (job === 'merchant') {
-    const indigoApron = era >= 5 ? 0x1e293b : 0x2b3e5c;
-    const ochreKimono = era === 0 ? 0x8a6d4b : era >= 4 ? 0xd99b26 : 0xc7923e;
-    const darkSash = 0x4a2f1d;
-    const creamWrap = 0xebe3cf;
-    const abacusWood = 0x8c5a32;
-    const coinGold = 0xd9b04a;
-    const hairDark = 0x231d19;
-    const strawSandal = 0xb89658;
-    const russetVest = era >= 4 ? 0x991b1b : 0x7d3a2c;
-    const sageHakama = era >= 4 ? 0x274c43 : 0x5d7a5e;
+    if (era <= 1) {
+      // 原始・石器の交易人：算盤ではなく物々交換の革袋と貝貨の束
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x9a784c, 0xd4a438, true);
+      cargo.add(0.26, 0.26, 0.2, 0, 0.15, -0.17, 0x7c4e29);
+      rightWeapon.add(0.12, 0.14, 0.1, 0, 0.06, 0.04, 0xd9b878, 'matte', 0.1);
+    } else {
+      const indigoApron = era >= 5 ? 0x1e293b : 0x2b3e5c;
+      const ochreKimono = era === 2 ? 0x9e6b3b : era >= 4 ? 0xd99b26 : 0xc7923e;
+      const darkSash = 0x4a2f1d;
+      const creamWrap = 0xebe3cf;
+      const abacusWood = 0x8c5a32;
+      const coinGold = 0xd9b04a;
+      const strawSandal = 0xb89658;
+      const russetVest = era >= 4 ? 0x991b1b : 0x3b7d6b;
+      const sageHakama = era >= 4 ? 0x274c43 : 0x5d7a5e;
 
-    addHairAndKnot(head, hairDark, creamWrap);
-    head.add(0.21, 0.048, 0.21, 0, 0.18, 0, creamWrap);
-    head.add(0.214, 0.018, 0.214, 0, 0.158, 0, era >= 4 ? coinGold : indigoApron);
-    head.add(0.052, 0.065, 0.025, 0.032, 0.145, -0.108, creamWrap);
+      addHairAndKnot(head, 0x231d19, creamWrap);
+      head.add(0.21, 0.048, 0.21, 0, 0.18, 0, era === 4 ? 0x1e2028 : creamWrap);
+      head.add(0.214, 0.018, 0.214, 0, 0.158, 0, era >= 4 ? coinGold : indigoApron);
 
-    torso.add(0.248, 0.245, 0.156, 0, 0.135, 0, ochreKimono);
-    torso.add(0.258, 0.17, 0.168, 0, 0.165, 0, russetVest);
-    torso.add(0.11, 0.09, 0.026, 0, 0.215, 0.08, creamWrap); // 内襟
-    torso.add(0.262, 0.044, 0.174, 0, 0.058, 0, darkSash); // 帯
-    torso.add(0.205, 0.145, 0.028, 0, -0.01, 0.086, indigoApron); // 前掛け
-    torso.add(0.055, 0.058, 0.042, 0.105, 0.04, 0.082, coinGold, 'metal'); // 金貨巾着
+      torso.add(0.248, 0.245, 0.156, 0, 0.135, 0, ochreKimono);
+      torso.add(0.258, 0.17, 0.168, 0, 0.165, 0, russetVest);
+      torso.add(0.262, 0.044, 0.174, 0, 0.058, 0, darkSash);
+      torso.add(0.205, 0.145, 0.028, 0, -0.01, 0.086, indigoApron);
+      torso.add(0.055, 0.058, 0.042, 0.105, 0.04, 0.082, coinGold, 'metal');
+      // 商隊用の背負い反物・交易箱（carrying時に表示）
+      cargo.add(0.26, 0.3, 0.22, 0, 0.17, -0.18, abacusWood);
+      cargo.add(0.28, 0.04, 0.24, 0, 0.26, -0.18, coinGold, 'metal');
 
-    rUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, ochreKimono);
-    lUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, ochreKimono);
-    rLower.add(0.088, 0.055, 0.088, 0, -0.02, 0, creamWrap);
-    lLower.add(0.088, 0.055, 0.088, 0, -0.02, 0, creamWrap);
+      rUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, ochreKimono);
+      lUpper.add(0.098, 0.118, 0.098, 0, -0.056, 0, ochreKimono);
+      rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, sageHakama);
+      lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, sageHakama);
+      addWaraji(rShin, lShin, strawSandal);
 
-    rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, sageHakama);
-    lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, sageHakama);
-    addWaraji(rShin, lShin, strawSandal);
-
-    // 算盤（そろばん）
-    rightWeapon.add(0.17, 0.11, 0.028, 0, 0.08, 0.04, abacusWood, 'matte', 0.1);
-    rightWeapon.add(0.138, 0.02, 0.034, 0, 0.098, 0.04, darkSash, 'matte', 0.1);
-    rightWeapon.add(0.125, 0.018, 0.036, 0, 0.068, 0.04, coinGold, 'metal', 0.1);
-    rightWeapon.add(0.125, 0.016, 0.036, 0, 0.118, 0.04, creamWrap, 'matte', 0.1);
+      // 木簡帳／算盤
+      rightWeapon.add(0.17, 0.11, 0.028, 0, 0.08, 0.04, abacusWood, 'matte', 0.1);
+      rightWeapon.add(0.125, 0.018, 0.036, 0, 0.068, 0.04, coinGold, 'metal', 0.1);
+    }
   } else if (job === 'recruit') {
-    const tunic = 0x6b7280;
-    const hakama = 0x374151;
-    const straw = 0xc4a65a;
+    if (era === 0) {
+      addPrimitiveWildHair(head, BASE_HAIR, factionHex);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x735236, 0x452d1a, factionHex);
+    } else if (era === 1) {
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x756c5e, factionHex, false);
+    } else {
+      const tunic = 0x6b7280;
+      const hakama = 0x374151;
+      const straw = 0xc4a65a;
 
-    addHairAndKnot(head, BASE_HAIR, factionHex);
-    head.add(0.206, 0.036, 0.206, 0, 0.17, 0, factionHex);
-    head.add(0.044, 0.075, 0.022, 0.028, 0.142, -0.108, factionHex);
+      addHairAndKnot(head, BASE_HAIR, factionHex);
+      head.add(0.206, 0.036, 0.206, 0, 0.17, 0, factionHex);
+      torso.add(0.246, 0.245, 0.156, 0, 0.135, 0, tunic);
+      torso.add(0.258, 0.044, 0.17, 0, 0.058, 0, factionHex);
+      torso.add(0.045, 0.2, 0.022, -0.04, 0.16, 0.084, factionHex);
+      torso.add(0.045, 0.2, 0.022, 0.04, 0.16, -0.084, factionHex);
 
-    torso.add(0.246, 0.245, 0.156, 0, 0.135, 0, tunic);
-    torso.add(0.258, 0.044, 0.17, 0, 0.058, 0, factionHex);
-    torso.add(0.045, 0.2, 0.022, -0.04, 0.16, 0.084, factionHex);
-    torso.add(0.045, 0.2, 0.022, 0.04, 0.16, -0.084, factionHex);
-
-    rUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, tunic);
-    lUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, tunic);
-    rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, hakama);
-    lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, hakama);
-    addWaraji(rShin, lShin, straw);
+      rUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, tunic);
+      lUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, tunic);
+      rThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, hakama);
+      lThigh.add(0.108, 0.15, 0.108, 0, -0.075, 0, hakama);
+      addWaraji(rShin, lShin, straw);
+    }
   } else if (job === 'soldier') {
     const lv = Math.max(1, Math.min(6, Math.floor(weaponLevel || 1)));
     const isBowClass = weaponType === 'bow';
@@ -528,57 +646,50 @@ function buildOutfitTemplate(
     const redOdoshi = lv >= 6 ? 0xd4a438 : lv >= 5 ? 0xb91c1c : lv === 3 ? 0x2a7b6f : 0xaa3228;
     const oakWhite = 0x7c5432;
 
-    if (lv <= 2) {
-      // === Lv.1 原始（獣皮とこん棒／投げ槍） / Lv.2 石器（石槍と木の盾／短弓） ===
-      const tunicCol = lv === 1 ? hideBrown : 0x6b5c47;
-      const strapCol = lv === 1 ? hideDark : 0x3f3f46;
-      const flintCol = 0x94a3b8;
-      // 鉢巻＋髪
-      head.add(0.195, 0.075, 0.195, 0, 0.165, -0.015, BASE_HAIR, 'matte');
-      head.add(0.212, 0.032, 0.212, 0, 0.172, 0, lv === 1 ? factionHex : strapCol, 'matte');
-      if (lv === 2) {
-        head.add(0.05, 0.09, 0.025, 0.085, 0.235, 0, 0xe5e7eb, 'matte');
-      }
-      // 獣皮/麻の貫頭衣
-      torso.add(0.238, 0.258, 0.152, 0, 0.13, 0, tunicCol, 'matte');
-      torso.add(0.246, 0.042, 0.162, 0, 0.06, 0, strapCol, 'matte');
-      torso.add(0.048, 0.24, 0.03, -0.04, 0.145, 0.082, strapCol, 'matte');
-      for (const [up, lo] of [
-        [rUpper, rLower],
-        [lUpper, lLower],
-      ]) {
-        up.add(0.088, 0.115, 0.088, 0, -0.055, 0, lv === 1 ? tunicCol : strapCol, 'matte');
-        lo.add(0.08, 0.085, 0.08, 0, -0.045, 0, hideDark, 'matte');
-      }
-      for (const [th, sh] of [
-        [rThigh, rShin],
-        [lThigh, lShin],
-      ]) {
-        th.add(0.1, 0.145, 0.1, 0, -0.072, 0, strapCol, 'matte');
-        sh.add(0.09, 0.04, 0.132, 0, -0.16, 0.02, hideDark, 'matte');
-      }
+    if (lv === 1) {
+      // === Lv.1 原始（素肌と片肩獣皮・獣牙飾り・羽根鉢巻 ＋ 石鋲こん棒／投げ槍） ===
+      addPrimitiveWildHair(head, BASE_HAIR, factionHex, true);
       if (isBowClass) {
-        if (lv === 1) {
-          // 投げ槍
-          rightWeapon.add(0.028, 0.92, 0.028, 0, 0.34, 0, oakWhite, 'matte', 0.2);
-          rightWeapon.add(0.048, 0.14, 0.032, 0, 0.82, 0, flintCol, 'matte', 0.2);
-        } else {
-          // 短弓
-          rightWeapon.add(0.034, 0.5, 0.04, 0, 0.24, 0.045, oakWhite, 'matte', 0.05);
-          rightWeapon.add(0.03, 0.18, 0.034, 0, 0.54, 0.0, oakWhite, 'matte', 0.05);
-          rightWeapon.add(0.03, 0.18, 0.034, 0, -0.06, 0.0, oakWhite, 'matte', 0.05);
-          rightWeapon.add(0.012, 0.74, 0.012, 0, 0.24, -0.048, 0xe2e8f0, 'matte', 0.05);
-        }
-      } else if (lv === 1) {
-        // こん棒
-        rightWeapon.add(0.042, 0.42, 0.042, 0, 0.18, 0.02, hideDark, 'matte', 0.15);
-        rightWeapon.add(0.095, 0.22, 0.095, 0, 0.46, 0.02, oakWhite, 'matte', 0.15);
+        // 狩人の羽根飾り2枚
+        head.add(0.036, 0.12, 0.022, 0.082, 0.24, -0.02, 0xf8fafc, 'matte');
+        head.add(0.032, 0.1, 0.02, -0.082, 0.23, -0.02, factionHex, 'matte');
+      }
+      addPrimitivePeltBody(torso, rThigh, lThigh, hideBrown, hideDark, factionHex);
+      lLower.add(0.078, 0.07, 0.078, 0, -0.04, 0, hideDark, 'matte');
+      if (isBowClass) {
+        // 打製石器穂先の投げ槍
+        rightWeapon.add(0.028, 0.94, 0.028, 0, 0.34, 0, oakWhite, 'matte', 0.2);
+        rightWeapon.add(0.052, 0.15, 0.032, 0, 0.84, 0, 0x94a3b8, 'matte', 0.2);
       } else {
-        // 石槍＋木の盾
-        rightWeapon.add(0.032, 1.05, 0.032, 0, 0.4, 0, oakWhite, 'matte', 0.1);
-        rightWeapon.add(0.062, 0.2, 0.032, 0, 0.96, 0, flintCol, 'matte', 0.1);
-        lLower.add(0.04, 0.34, 0.24, -0.065, 0.02, 0.05, oakWhite, 'matte');
-        lLower.add(0.05, 0.06, 0.25, -0.065, 0.1, 0.05, factionHex, 'lacquer');
+        // 骨牙・黒曜石を埋め込んだ太い木のこん棒
+        rightWeapon.add(0.04, 0.26, 0.04, 0, 0.1, 0.02, hideDark, 'matte', 0.16);
+        rightWeapon.add(0.105, 0.3, 0.105, 0, 0.38, 0.02, oakWhite, 'matte', 0.16);
+        rightWeapon.add(0.145, 0.034, 0.034, 0, 0.44, 0.02, 0xe7dfd0, 'matte', 0.16);
+        rightWeapon.add(0.034, 0.034, 0.145, 0, 0.36, 0.02, 0xe7dfd0, 'matte', 0.16);
+      }
+    } else if (lv === 2) {
+      // === Lv.2 石器（編麻と樹皮胸当て・骨飾り鉢巻 ＋ 黒曜石長槍と樹皮木盾／短弓） ===
+      const strapCol = 0x4b3f33;
+      const flintCol = 0x334155; // 黒曜石の黒艶
+      addPrimitiveWildHair(head, BASE_HAIR, factionHex, true);
+      head.add(0.05, 0.1, 0.024, 0.085, 0.24, 0, 0xe7dfd0, 'matte');
+      torso.add(0.244, 0.25, 0.156, 0, 0.13, 0, 0x786852, 'matte');
+      torso.add(0.21, 0.14, 0.168, 0, 0.155, 0, hideDark, 'matte'); // 樹皮胸当て
+      torso.add(0.252, 0.04, 0.166, 0, 0.058, 0, factionHex, 'matte');
+      rThigh.add(0.1, 0.12, 0.1, 0, -0.06, 0, strapCol, 'matte');
+      lThigh.add(0.1, 0.12, 0.1, 0, -0.06, 0, strapCol, 'matte');
+      addWaraji(rShin, lShin, oakWhite);
+      if (isBowClass) {
+        rightWeapon.add(0.034, 0.52, 0.04, 0, 0.24, 0.045, oakWhite, 'matte', 0.05);
+        rightWeapon.add(0.03, 0.18, 0.034, 0, 0.54, 0.0, oakWhite, 'matte', 0.05);
+        rightWeapon.add(0.03, 0.18, 0.034, 0, -0.06, 0.0, oakWhite, 'matte', 0.05);
+        rightWeapon.add(0.012, 0.74, 0.012, 0, 0.24, -0.048, 0xe2e8f0, 'matte', 0.05);
+        torso.add(0.09, 0.24, 0.075, 0.04, 0.17, -0.098, 0xc29b56, 'matte'); // 編み矢筒
+      } else {
+        rightWeapon.add(0.032, 1.08, 0.032, 0, 0.4, 0, oakWhite, 'matte', 0.1);
+        rightWeapon.add(0.064, 0.22, 0.032, 0, 0.98, 0, flintCol, 'lacquer', 0.1);
+        lLower.add(0.042, 0.36, 0.25, -0.068, 0.02, 0.05, oakWhite, 'matte');
+        lLower.add(0.05, 0.06, 0.26, -0.068, 0.1, 0.05, factionHex, 'matte');
       }
     } else if (lv === 3 || lv === 4) {
       // === Lv.3 青銅器（銅剣と大きな木盾／銅矢弓） / Lv.4 鉄器（鉄剣と短甲／長弓） ===
@@ -785,33 +896,28 @@ function buildOutfitTemplate(
       rightWeapon.add(0.024, 0.12, 0.044, 0, 0.85, 0.02, 0xf8fafc, 'metal', 0.28);
     }
   } else {
-    // 無職
-    const cloth = 0xb8ad94;
-    const patch = 0x856e52;
-    const dirt = 0x594d3d;
-    const straw = 0xc4a65a;
-    const darkCloth = 0x9a8f7a;
-    const tie = 0x6e5c45;
+    // 無職（時代ごとに獣皮→縄文貫頭衣→庶民小袖へと変化）
+    if (era === 0) {
+      addPrimitiveWildHair(head, BASE_HAIR, 0x6e5c45);
+      addPrimitivePeltBody(torso, rThigh, lThigh, 0x7c5a3a, 0x4f3620, 0x9c825e);
+    } else if (era === 1) {
+      addStoneAgeHempTunic(head, torso, rThigh, lThigh, rShin, lShin, 0x968973, 0x6e5c45, false);
+    } else {
+      const cloth = era >= 4 ? 0xc4b99f : 0xb8ad94;
+      const patch = 0x856e52;
+      const straw = 0xc4a65a;
+      const darkCloth = era >= 4 ? 0x3b4d63 : 0x9a8f7a;
+      const tie = era >= 5 ? 0xd9b04a : 0x6e5c45;
 
-    addHairAndKnot(head, BASE_HAIR, tie);
-    torso.add(0.245, 0.22, 0.155, 0, 0.145, 0, cloth);
-    torso.add(0.105, 0.09, 0.165, 0.075, 0.21, 0, patch);
-    torso.add(0.1, 0.07, 0.02, -0.06, 0.095, 0.072, dirt);
-    torso.add(0.256, 0.045, 0.166, 0, 0.055, 0, straw);
-    torso.add(0.04, 0.08, 0.025, 0.06, 0.015, 0.085, straw);
-    torso.add(0.11, 0.08, 0.158, -0.065, 0.0, 0, darkCloth);
-    torso.add(0.09, 0.06, 0.156, 0.07, 0.012, 0, patch);
-    torso.add(0.07, 0.04, 0.158, 0.005, -0.015, 0, dirt);
-
-    rUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, cloth);
-    rUpper.add(0.098, 0.032, 0.098, 0, -0.105, 0, dirt);
-    lUpper.add(0.095, 0.11, 0.095, 0, -0.052, 0, darkCloth);
-    lUpper.add(0.099, 0.045, 0.055, 0, -0.035, 0.025, patch);
-
-    rThigh.add(0.105, 0.11, 0.105, 0, -0.05, 0, cloth);
-    lThigh.add(0.105, 0.095, 0.105, 0, -0.044, 0, patch);
-    rThigh.add(0.108, 0.03, 0.108, 0, -0.095, 0, dirt);
-    addWaraji(rShin, lShin, straw);
+      addHairAndKnot(head, BASE_HAIR, tie);
+      torso.add(0.245, 0.235, 0.155, 0, 0.135, 0, cloth);
+      torso.add(0.256, 0.045, 0.166, 0, 0.055, 0, straw);
+      rUpper.add(0.095, 0.115, 0.095, 0, -0.055, 0, cloth);
+      lUpper.add(0.095, 0.11, 0.095, 0, -0.052, 0, darkCloth);
+      rThigh.add(0.105, 0.125, 0.105, 0, -0.06, 0, darkCloth);
+      lThigh.add(0.105, 0.125, 0.105, 0, -0.06, 0, patch);
+      addWaraji(rShin, lShin, straw);
+    }
   }
 
   return {

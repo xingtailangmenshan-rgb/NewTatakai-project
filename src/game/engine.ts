@@ -3690,7 +3690,12 @@ export class GameEngine {
         this.buildingGroup.add(built.group);
         this.buildingMeshes.set(inst.id, built.group);
       } else {
-        const scaffold = buildScaffolding(span.localX, this.sharedMats, span.localZ);
+        const scaffold = buildScaffolding(
+          span.localX,
+          this.sharedMats,
+          span.localZ,
+          (inst.era ?? this.getNationEra(inst.nationId)) as EraIndex
+        );
         scaffold.position.set(wx, inst.baseHeight, wz);
         scaffold.rotation.y = (inst.rotation * Math.PI) / 2;
         this.tagBuildingMeshes(scaffold, inst.id);
@@ -5285,7 +5290,7 @@ export class GameEngine {
       this.buildingMeshes.set(id, built.group);
       this.popAnimations.set(id, 0);
     } else {
-      const scaffold = buildScaffolding(localX, this.sharedMats, localZ);
+      const scaffold = buildScaffolding(localX, this.sharedMats, localZ, buildEra);
       scaffold.position.set(wx, check.baseHeight, wz);
       scaffold.rotation.y = (rotation * Math.PI) / 2;
       this.tagBuildingMeshes(scaffold, id);
@@ -10054,7 +10059,7 @@ export class GameEngine {
       this.buildingGroup.add(built.group);
       this.buildingMeshes.set(id, built.group);
     } else {
-      const scaffold = buildScaffolding(Math.max(span.spanX, span.spanZ), this.sharedMats);
+      const scaffold = buildScaffolding(Math.max(span.spanX, span.spanZ), this.sharedMats, undefined, buildEra);
       scaffold.position.set(wx, found.h, wz);
       scaffold.rotation.y = rotY;
       this.tagBuildingMeshes(scaffold, id);
@@ -14673,7 +14678,7 @@ export class GameEngine {
                     suppliedResources: { wood: 0, stone: 0 },
                     supplyExempt: true,
                   };
-                  const scaffold = buildScaffolding(1, this.sharedMats);
+                  const scaffold = buildScaffolding(1, this.sharedMats, undefined, natEraNow);
                   scaffold.position.set(nextW.tx + 0.5 - halfMap, inst.baseHeight, nextW.tz + 0.5 - halfMap);
                   this.tagBuildingMeshes(scaffold, wid);
                   this.buildingGroup.add(scaffold);
