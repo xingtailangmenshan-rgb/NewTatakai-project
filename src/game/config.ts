@@ -176,7 +176,7 @@ export interface JobProfile {
 }
 
 export const GAME_CONFIG = {
-  version: '0.33',
+  version: '0.34',
 
   // === 固定時間刻みシミュレーション ===
   simulation: {
@@ -425,13 +425,13 @@ export const GAME_CONFIG = {
       },
       merchant: {
         label: '商人',
-        toolLabel: '算盤・帳面',
-        actionLabel: '待機（市場機能保留中）',
+        toolLabel: '帳面・手形',
+        actionLabel: '国内商業・商隊交易',
         baseHp: 90,
         atk: 3,
         def: 3,
-        weapon: '算盤（そろばん）',
-        armor: '紺前掛け・頭巾',
+        weapon: '帳面・往来手形',
+        armor: '商人の旅装束',
       },
       recruit: {
         label: '雑兵（未訓練）',
@@ -884,9 +884,9 @@ export const GAME_CONFIG = {
   ai: {
     apiEnabled: false, // 仕様書11：指揮官AIのAPIは設定でオフ（コードは保持）
     // ver.0.28：他国で保留する建物フラグ（後でtrueにすれば再有効化可能）
-    aiBuildWoodYardEnabled: false,
-    aiBuildStoneYardEnabled: false,
-    aiBuildMarketEnabled: false,
+    aiBuildWoodYardEnabled: true,
+    aiBuildStoneYardEnabled: true,
+    aiBuildMarketEnabled: true,
     // ver.0.28：よく通った場所から自然に道を整える設定（仮）
     naturalRoad: {
       evalIntervalDays: 3, // 3日ごとに判断
@@ -1049,7 +1049,7 @@ export const GAME_CONFIG = {
       build_stone_yard: '石材置き場を建設',
       build_barracks: '兵舎を建設',
       build_watchtower: '見張り台を建設',
-      build_ballista: 'バリスタを建設',
+      build_ballista: '大弩砲を建設',
       build_house: '民家を建設',
       build_bridge: '橋を架設',
       train_soldier: '兵士を訓練',
@@ -1261,8 +1261,8 @@ export const GAME_CONFIG = {
       maxHp: 240,
       cost: { wood: 300 },
       buildHours: 2.0,
-      effectText: '機能保留中（食糧販売停止・上限1）',
-      description: '将来の機能再開に向けて保留中の市場。現在は食糧販売や金銭収入は行われません。',
+      effectText: '商人配属で商業金貨収入＋通商相手国との商隊交易（上限1）',
+      description: '商人（最大5名）が働き、国内商業で金貨を生み出すとともに、通商協定を結んだ他国へ商隊（キャラバン）を派遣して金貨と特産資源をもたらします。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -1490,8 +1490,8 @@ export const GAME_CONFIG = {
     },
     ballista: {
       type: 'ballista',
-      name: 'バリスタ',
-      shortName: 'バリスタ',
+      name: '大弩砲',
+      shortName: '大弩砲',
       size: 3,
       sizeX: 3,
       sizeZ: 3,
@@ -1500,7 +1500,7 @@ export const GAME_CONFIG = {
       cost: { stone: 100 },
       buildHours: 2.0,
       effectText: '3×3・半径8マス自動追尾50ダメージ・20分/1発（上限2）',
-      description: '見張り台と同じ高さの石造台座に据えた大型弩砲。半径8マス以内の敵1体を追尾する矢をゲーム内20分に1発放ち、50ダメージを与えます。',
+      description: '見張り台と同じ高さの基壇に据えた東洋式の大型床弩（大弩砲）。半径8マス以内の敵1体を自動追尾する太矢をゲーム内20分に1発放ち、50ダメージを与えます。',
       maxStorageBonus: {},
       housingBonus: 0,
       maxSoldierBonus: 0,
@@ -1658,7 +1658,7 @@ export const ERAS: readonly EraDefinition[] = [
     lumberCostWood: 120,
     lumberBuildHours: 1,
     lumberPer30MinPair: 5,
-    unlockSummary: '宮廷・民家・道・橋・伐採所・農場・工房・兵舎',
+    unlockSummary: '族長の大幕舎・竪穴住居・踏み分け道・丸太渡し・伐採所・農場・石器工房・戦士の集会場・木材置き場',
     maxResearchLevel: 1,
     bonuses: {
       gatherRateMult: 1.0,
@@ -1680,7 +1680,7 @@ export const ERAS: readonly EraDefinition[] = [
     lumberCostWood: 250,
     lumberBuildHours: 3,
     lumberPer30MinPair: 10,
-    unlockSummary: '石切場・漁港・資材置き場',
+    unlockSummary: '石切場・漁場・石材置き場',
     maxResearchLevel: 2,
     bonuses: {
       gatherRateMult: 1.1,
@@ -1702,7 +1702,7 @@ export const ERAS: readonly EraDefinition[] = [
     lumberCostWood: 500,
     lumberBuildHours: 12,
     lumberPer30MinPair: 20,
-    unlockSummary: '鍛冶屋・倉庫・見張り台・城壁・小城門',
+    unlockSummary: '交易市・高床倉・見張り台・土塁壁・木戸門・通商と外交',
     maxResearchLevel: 3,
     bonuses: {
       gatherRateMult: 1.22,
@@ -1724,7 +1724,7 @@ export const ERAS: readonly EraDefinition[] = [
     lumberCostWood: 1200,
     lumberBuildHours: 24,
     lumberPer30MinPair: 50,
-    unlockSummary: '役所・外交コマンド',
+    unlockSummary: '郡衙（役所）・鍛冶屋・同盟外交',
     maxResearchLevel: 4,
     bonuses: {
       gatherRateMult: 1.35,
@@ -1746,7 +1746,7 @@ export const ERAS: readonly EraDefinition[] = [
     lumberCostWood: 2400,
     lumberBuildHours: 72,
     lumberPer30MinPair: 70,
-    unlockSummary: '大城門・建設上限増加',
+    unlockSummary: '朱雀大門・大弩砲（床弩）・建設上限増加',
     maxResearchLevel: 5,
     bonuses: {
       gatherRateMult: 1.5,
@@ -1768,7 +1768,7 @@ export const ERAS: readonly EraDefinition[] = [
     lumberCostWood: 5000,
     lumberBuildHours: 168,
     lumberPer30MinPair: 100,
-    unlockSummary: 'バリスタ',
+    unlockSummary: '本丸御殿・楽市・天下布武の大鎧',
     maxResearchLevel: 6,
     bonuses: {
       gatherRateMult: 1.7,
@@ -1905,99 +1905,6 @@ export function getPoliciesForEra(era: EraIndex): CivPolicyDef[] {
   return CIV_POLICIES.filter((p) => p.era === era);
 }
 
-/** ver.0.33：征服の課題（マイルストーン達成報酬チェーン） */
-export interface CivMissionDef {
-  id: string;
-  order: number;
-  title: string;
-  desc: string;
-  target: number;
-  reward: Partial<ResourceAmount>;
-}
-
-export const CIV_MISSIONS: readonly CivMissionDef[] = [
-  {
-    id: 'mis_lumber',
-    order: 1,
-    title: '開拓の斧音',
-    desc: '伐採所を1軒完成させる',
-    target: 1,
-    reward: { wood: 140, food: 60 },
-  },
-  {
-    id: 'mis_house',
-    order: 2,
-    title: '城下の賑わい',
-    desc: '民家を1軒完成させ、居住上限を増やす',
-    target: 1,
-    reward: { food: 90, wood: 110 },
-  },
-  {
-    id: 'mis_era_stone',
-    order: 3,
-    title: '石器時代への躍進',
-    desc: '宮廷を改修して「石器時代」に到達する',
-    target: 1,
-    reward: { wood: 200, stone: 80, food: 100 },
-  },
-  {
-    id: 'mis_quarry',
-    order: 4,
-    title: '石工の礎',
-    desc: '石切場を1軒完成させる',
-    target: 1,
-    reward: { stone: 120, wood: 140 },
-  },
-  {
-    id: 'mis_research',
-    order: 5,
-    title: '武具の研鑽',
-    desc: '工房・鍛冶屋で武器研究を2段階達成する（合計Lv）',
-    target: 2,
-    reward: { gold: 120, food: 140, stone: 80 },
-  },
-  {
-    id: 'mis_soldiers',
-    order: 6,
-    title: '常備軍の編成',
-    desc: '訓練済み兵士を5名以上揃える',
-    target: 5,
-    reward: { food: 180, wood: 180, gold: 100 },
-  },
-  {
-    id: 'mis_era_bronze',
-    order: 7,
-    title: '青銅の輝き',
-    desc: '宮廷を「青銅器時代」に進化させる',
-    target: 2,
-    reward: { wood: 350, stone: 160, food: 200 },
-  },
-  {
-    id: 'mis_upgrade_3',
-    order: 8,
-    title: '城下の刷新',
-    desc: '個別の建物を累計3回アップデートする',
-    target: 3,
-    reward: { wood: 450, stone: 220, gold: 150 },
-  },
-  {
-    id: 'mis_era_iron',
-    order: 9,
-    title: '鉄器の覇権',
-    desc: '宮廷を「鉄器時代」に進化させる',
-    target: 3,
-    reward: { wood: 700, stone: 350, food: 350 },
-  },
-  {
-    id: 'mis_conquest',
-    order: 10,
-    title: '戦野の勝利',
-    desc: '決戦勝利または敵国施設撃破を累計2回達成する',
-    target: 2,
-    reward: { gold: 300, food: 400, wood: 500, stone: 250 },
-  },
-] as const;
-
 export const BUILDING_UNLOCK_ERA: Record<BuildingType, EraIndex> = {
   capital: 0,
   house: 0,
@@ -2005,20 +1912,20 @@ export const BUILDING_UNLOCK_ERA: Record<BuildingType, EraIndex> = {
   bridge: 0,
   lumber: 0,
   farm: 0,
-  blacksmith: 0, // 原始・石器は「工房」
-  barracks: 0,
+  wood_yard: 0,
+  blacksmith: 0, // 原始・石器は「石器工房」、青銅器は「鋳造工房」、鉄器以降は「鍛冶屋」
+  barracks: 0, // 原始・石器は「戦士の集会場」
   quarry: 1,
   fishery: 1,
-  wood_yard: 1,
   stone_yard: 1,
+  market: 2, // 青銅器時代で「交易市」として解放
   warehouse: 2,
   watchtower: 2,
   wall: 2,
   gate_small: 2,
   office: 3,
-  market: 3, // 機能保留中
   gate_large: 4,
-  ballista: 5,
+  ballista: 4, // 古代以降「大弩砲（床弩）」として解放
 };
 
 export function getEraDef(era: number | undefined): EraDefinition {
@@ -2039,12 +1946,105 @@ export function isBuildingAutoEraVisual(type: BuildingType): boolean {
   return type === 'house' || type === 'road' || type === 'bridge';
 }
 
-/** 原始・石器の鍛冶屋は「工房」と呼ぶ */
+/** 時代と日本・中国風世界観に応じた建物表示名 */
 export function getBuildingDisplayName(type: BuildingType, era: number | undefined): string {
-  if (type === 'blacksmith' && Math.max(0, Math.floor(era ?? 0)) <= 1) {
-    return '工房';
+  const e = Math.max(0, Math.min(5, Math.floor(era ?? 0))) as EraIndex;
+  switch (type) {
+    case 'capital':
+      return (['族長の大幕舎', '集落の本殿', '首長の館', '王宮', '宮廷', '本丸御殿'] as const)[e];
+    case 'house':
+      return (['竪穴住居', '茅葺住居', '民家', '民家', '町家', '町屋敷'] as const)[e];
+    case 'barracks':
+      return e <= 1 ? '戦士の集会場' : e <= 3 ? '兵舎' : '軍営';
+    case 'blacksmith':
+      return e <= 1 ? '石器工房' : e === 2 ? '鋳造工房' : '鍛冶屋';
+    case 'market':
+      return e <= 2 ? '交易市' : e <= 4 ? '市場' : '楽市';
+    case 'warehouse':
+      return e <= 2 ? '高床倉' : e === 3 ? '倉庫' : '土蔵';
+    case 'fishery':
+      return e <= 1 ? '漁場' : '漁港';
+    case 'office':
+      return e <= 4 ? '郡衙（役所）' : '代官役所';
+    case 'wall':
+      return e <= 2 ? '土塁壁' : e <= 4 ? '石塁（城壁）' : '石垣城壁';
+    case 'gate_small':
+      return e <= 2 ? '木戸門' : '小城門';
+    case 'gate_large':
+      return e <= 4 ? '朱雀大門' : '櫓大城門';
+    case 'road':
+      return e === 0 ? '踏み分け道' : e <= 2 ? '土道' : e <= 4 ? '石畳道' : '街道石畳';
+    case 'bridge':
+      return e === 0 ? '丸太渡し' : e <= 2 ? '木橋' : e === 4 ? '朱塗橋' : '大手橋';
+    case 'ballista':
+      return '大弩砲';
+    default:
+      return GAME_CONFIG.buildings[type].name;
   }
-  return GAME_CONFIG.buildings[type].name;
+}
+
+/** 時代に応じた住民・兵士の道具・武器・装束名（原始時代に鉄器や算盤が出る不整合を解消） */
+export function getEraCitizenGearLabels(
+  job: HumanJob,
+  eraInput: number | undefined,
+  weaponType: WeaponType = 'sword',
+  weaponLevel = 1
+): { toolLabel: string; weapon: string; armor: string } {
+  const e = Math.max(0, Math.min(5, Math.floor(eraInput ?? 0))) as EraIndex;
+  switch (job) {
+    case 'farmer': {
+      const tools = ['木の掘り棒', '磨製石鍬', '青銅鍬', '鍛鉄の鍬', '鉄鍬', '鋼鍬'] as const;
+      const armors = ['獣皮の腰衣', '麻の貫頭衣', '編笠・麻野良着', '菅笠・野良着', '烏帽子・麻衣', '菅笠・藍染野良着'] as const;
+      return { toolLabel: tools[e], weapon: tools[e], armor: armors[e] };
+    }
+    case 'lumberjack': {
+      const tools = ['打製石斧', '磨製石斧', '青銅斧', '鉄製木割り斧', '大鉞（まさかり）', '鋼の木割り斧'] as const;
+      const armors = ['獣皮の肩衣', '樹皮編みの衣', '厚手の麻衣', '手甲・仕事着', '柿渋の仕事着', '鉢巻・厚手仕事着'] as const;
+      return { toolLabel: tools[e], weapon: tools[e], armor: armors[e] };
+    }
+    case 'miner': {
+      const tools = ['鹿角の掘り具', '石槌と石鑿', '青銅の鑿・槌', '鍛鉄の鶴嘴', '鉄製鶴嘴', '鋼製鶴嘴'] as const;
+      const armors = ['獣皮の前掛け', '麻布と革帯', '革の前掛け', '手ぬぐい・革前掛け', '鉢巻・革前掛け', '手ぬぐい・厚革前掛け'] as const;
+      return { toolLabel: tools[e], weapon: tools[e], armor: armors[e] };
+    }
+    case 'fisherman': {
+      const tools = ['骨角の銛', '石錘網・骨釣針', '青銅釣針・竹竿', '銛・竹釣り竿', '銛・漆塗り釣竿', '鋼銛・和竿'] as const;
+      const armors = ['獣皮の腰衣', '編麻の海人衣', '編笠・海人衣', '菅笠・漁師服', '烏帽子・海人衣', '菅笠・藍染漁師服'] as const;
+      return { toolLabel: tools[e], weapon: tools[e], armor: armors[e] };
+    }
+    case 'carrier': {
+      const tools = ['背負い獣皮袋', '編籠と背負い縄', '木の天秤棒と竹籠', '樫の天秤棒と荷籠', '漆塗り天秤棒', '朱塗天秤棒・大荷籠'] as const;
+      const armors = ['縄帯・獣皮衣', '麻の貫頭衣', '鉢巻・麻半纏', '鉢巻・半纏', '鉢巻・藍半纏', '印半纏・脚絆'] as const;
+      return { toolLabel: tools[e], weapon: tools[e], armor: armors[e] };
+    }
+    case 'merchant': {
+      const tools = ['物々交換の荷袋', '貝貨と麻袋', '青銅貨と木簡', '銭緡と木簡帳', '算木と往来手形', '算盤（そろばん）・往来手形'] as const;
+      const armors = ['獣皮の旅衣', '麻の旅衣', '茜染めの商衣', '紺前掛け・商衣', '烏帽子・商衣', '頭巾・羽織前掛け'] as const;
+      return { toolLabel: tools[e], weapon: tools[e], armor: armors[e] };
+    }
+    case 'recruit': {
+      const armors = ['獣皮と国色縄', '麻衣と国色鉢巻', '筒袖・国色帯', '筒袖・国色帯', '雑色衣・国色帯', '足軽胴衣・国色帯'] as const;
+      return { toolLabel: 'なし（訓練待ち）', weapon: 'なし（未武装）', armor: armors[e] };
+    }
+    case 'soldier': {
+      const normW = normalizeWeaponType(weaponType);
+      const lv = Math.max(1, Math.min(6, Math.floor(weaponLevel || 1)));
+      const tier = GAME_CONFIG.weaponResearch.tiers[normW]?.find((t) => t.level === lv);
+      const soldierArmors =
+        normW === 'bow'
+          ? (['獣皮の狩衣', '編麻衣と矢筒', '青銅胸当て・矢筒', '革の胸甲・鉄鉢', '紅漆の軽挂甲・冠', '黒漆軽鎧・頭巾兜'] as const)
+          : (['獣皮の戦衣', '麻衣・木の盾', '青銅胸甲・大木盾', '鍛鉄の短甲・鉄兜', '紅漆の挂甲・冠兜', '黒漆金威の大鎧・鍬形兜'] as const);
+      return {
+        toolLabel: tier?.unitName ?? GAME_CONFIG.weapons[normW].name,
+        weapon: tier?.unitName ?? GAME_CONFIG.weapons[normW].name,
+        armor: soldierArmors[lv - 1],
+      };
+    }
+    default: {
+      const armors = ['粗末な獣皮', '粗麻の貫頭衣', '素朴な麻布', '麻の小袖', '庶民の麻衣', '町人の小袖'] as const;
+      return { toolLabel: 'なし', weapon: 'なし（素手）', armor: armors[e] };
+    }
+  }
 }
 
 /** ver.0.33：時代ごとの建物実性能（HP・居住・貯蔵・生産倍率・兵員・訓練/研究速度・射程威力） */

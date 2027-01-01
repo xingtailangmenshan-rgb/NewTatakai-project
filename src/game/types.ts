@@ -29,6 +29,11 @@ import type {
   WarCondition,
   WarState,
 } from './commanderAi';
+import type {
+  DiplomaticSnapshotRow,
+  NationSpecialtyProfile,
+  WorldEventDispatch,
+} from './diplomacy';
 
 export interface TileData {
   x: number;
@@ -601,22 +606,20 @@ export interface GameSnapshot {
   eraNumeral?: string;
   eraPolicies?: Record<number, string>;
   pendingPolicyChoiceEra?: EraIndex | null;
-  goldenAgeProgress?: number;
-  goldenAgeRemainingHours?: number;
-  goldenAgeCount?: number;
   boostCooldownRemainingHours?: number;
-  missions?: Array<{
-    id: string;
-    order: number;
-    title: string;
-    desc: string;
-    progress: number;
-    target: number;
-    completed: boolean;
-    claimed: boolean;
-    reward: Partial<ResourceAmount>;
-  }>;
   nextActionHint?: string;
+  diplomacy?: DiplomaticSnapshotRow[];
+  playerSpecialty?: NationSpecialtyProfile;
+  activeWorldEvent?: WorldEventDispatch | null;
+  activeCaravanCount?: number;
+  seasonEffectLabel?: string;
+  borderTensionAlert?: {
+    nationId: number;
+    nationName: string;
+    message: string;
+    wx: number;
+    wz: number;
+  } | null;
   achievementBanner?: {
     id: number;
     title: string;
@@ -865,7 +868,7 @@ export interface AiCallHistoryEntry {
 export interface WarChronicleEntry {
   id: number;
   inGameDateText: string;
-  kind: '開戦' | '決戦' | '略奪' | '講和' | '滅亡' | '偵察' | '時代';
+  kind: '開戦' | '決戦' | '略奪' | '講和' | '滅亡' | '偵察' | '時代' | '外交' | '内政';
   message: string;
   accentColor?: string;
 }

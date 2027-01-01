@@ -147,9 +147,6 @@ export default function App() {
           onChooseEraPolicy={(era, policyId) =>
             engineRef.current?.chooseEraPolicy(era, policyId) ?? false
           }
-          onClaimMissionReward={(missionId) =>
-            engineRef.current?.claimMissionReward(missionId) ?? false
-          }
           onFocusNextAction={() => engineRef.current?.focusNextActionable()}
           onDismissAchievementBanner={() => engineRef.current?.dismissAchievementBanner()}
           onRallyBarracks={(bId) => engineRef.current?.rallySoldiersAtBarracks(bId)}
@@ -176,11 +173,26 @@ export default function App() {
             engineRef.current?.updatePlayerSquadOrder(squadId, order, targetNationId, formation, retreatAt) ?? false
           }
           onDisbandSquad={(squadId) => engineRef.current?.disbandPlayerSquad(squadId)}
-          onDeclareWar={(targetNationId) => engineRef.current?.declarePlayerWar(targetNationId)}
+          onDeclareWar={(targetNationId, reasonLabel) =>
+            engineRef.current?.declarePlayerWar(targetNationId, reasonLabel)
+          }
           onProposePeace={(targetNationId, truceDays, tributeResource, tributeAmount) =>
             engineRef.current?.proposePlayerPeace(targetNationId, truceDays, tributeResource, tributeAmount)
           }
           onRespondPeace={(proposalId, accept) => engineRef.current?.respondToPeaceProposal(proposalId, accept)}
+          onToggleTradePact={(targetNationId) => engineRef.current?.toggleTradePact(targetNationId)}
+          onExecuteSpotTrade={(targetNationId) => engineRef.current?.executeSpotTrade(targetNationId)}
+          onSendDiplomaticGift={(targetNationId, res) =>
+            engineRef.current?.sendDiplomaticGift(targetNationId, res)
+          }
+          onProposeNonAggression={(targetNationId) =>
+            engineRef.current?.proposeNonAggression(targetNationId)
+          }
+          onProposeAlliance={(targetNationId) => engineRef.current?.proposeAlliance(targetNationId)}
+          onDemandTribute={(targetNationId) => engineRef.current?.demandTribute(targetNationId)}
+          onResolveWorldEvent={(eventId, choiceId) =>
+            engineRef.current?.resolveWorldEvent(eventId, choiceId)
+          }
           onFocusCapital={() => engineRef.current?.focusPlayerCapital()}
           onFocusWorldPos={(wx, wz) => engineRef.current?.focusWorldPos(wx, wz)}
           onToggleInspectionOverlay={() => engineRef.current?.toggleInspectionOverlay()}

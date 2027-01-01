@@ -6,6 +6,7 @@ import {
   BarChart3,
   BookOpen,
   Bug,
+  Coins,
   Crosshair,
   GripVertical,
   Hammer,
@@ -14,6 +15,9 @@ import {
   Minus,
   Plus,
   RotateCw,
+  Scale,
+  ScrollText,
+  Shield,
   Swords,
   Trash2,
   Users,
@@ -24,6 +28,7 @@ import {
   getBuildingDisplayName,
   getBuildingLimit,
   getBuildingUnlockEra,
+  getEraCitizenGearLabels,
   getEraDef,
   getEraInitialBuildCost,
   getEraInitialBuildHours,
@@ -49,6 +54,7 @@ import {
   type SquadOrderType,
 } from '../game/commanderAi';
 import { gameAudio } from '../game/audio';
+import { getEraThemeStyleVars, getEraUiTheme } from '../game/eraTheme';
 import type { SavedGameData } from '../game/saveDb';
 import type {
   CitizenSnapshot,
@@ -63,8 +69,6 @@ import {
   DirectionArrowIcon,
   EraCrownIcon,
   GoldIcon,
-  GoldenAgeSunIcon,
-  MissionScrollIcon,
   NextActionCompassIcon,
   PopulationIcon,
   RiceBaleIcon,
@@ -82,7 +86,7 @@ import { OpeningGuide, type GuideUiHighlight } from './OpeningGuide';
 import { ResearchModal, ResearchRevealModal } from './ResearchModal';
 import type { GameEngine } from '../game/engine';
 
-type DockTab = 'build' | 'jobs' | 'military' | 'research' | 'report' | null;
+type DockTab = 'build' | 'jobs' | 'military' | 'diplomacy' | 'report' | null;
 
 interface GameHUDProps {
   snap: GameSnapshot;
@@ -105,7 +109,6 @@ interface GameHUDProps {
     useFree?: boolean
   ) => boolean;
   onChooseEraPolicy?: (era: EraIndex, policyId: string) => boolean;
-  onClaimMissionReward?: (missionId: string) => boolean;
   onFocusNextAction?: () => void;
   onDismissAchievementBanner?: () => void;
   onRallyBarracks: (buildingId: string) => void;
@@ -141,7 +144,7 @@ interface GameHUDProps {
     retreatAt?: number
   ) => boolean;
   onDisbandSquad: (squadId: string) => void;
-  onDeclareWar: (targetNationId: number) => void;
+  onDeclareWar: (targetNationId: number, reasonLabel?: string) => void;
   onProposePeace: (
     targetNationId: number,
     truceDays: number,
@@ -149,6 +152,13 @@ interface GameHUDProps {
     tributeAmount: number
   ) => void;
   onRespondPeace: (proposalId: string, accept: boolean) => void;
+  onToggleTradePact?: (targetNationId: number) => void;
+  onExecuteSpotTrade?: (targetNationId: number) => void;
+  onSendDiplomaticGift?: (targetNationId: number, res: ResourceKey) => void;
+  onProposeNonAggression?: (targetNationId: number) => void;
+  onProposeAlliance?: (targetNationId: number) => void;
+  onDemandTribute?: (targetNationId: number) => void;
+  onResolveWorldEvent?: (eventId: string, choiceId: string) => void;
   onFocusCapital: () => void;
   onFocusWorldPos: (wx: number, wz: number) => void;
   onToggleInspectionOverlay: () => void;
@@ -730,7 +740,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onUpgradeBuilding,
   onBoostTask,
   onChooseEraPolicy,
-  onClaimMissionReward,
   onFocusNextAction,
   onDismissAchievementBanner,
   onRallyBarracks,
@@ -756,6 +765,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDeclareWar,
   onProposePeace,
   onRespondPeace,
+  onToggleTradePact,
+  onExecuteSpotTrade,
+  onSendDiplomaticGift,
+  onProposeNonAggression,
+  onProposeAlliance,
+  onDemandTribute,
+  onResolveWorldEvent,
   onFocusCapital,
   onFocusWorldPos,
   onToggleInspectionOverlay,
@@ -792,7 +808,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [cheatModalOpen, setCheatModalOpen] = useState(false);
   const [researchModalOpen, setResearchModalOpen] = useState(false);
   const [eraModalOpen, setEraModalOpen] = useState(false);
-  const [missionsOpen, setMissionsOpen] = useState(false);
   const [policyDismissedEra, setPolicyDismissedEra] = useState<EraIndex | null>(null);
   const [perfCollapsed, setPerfCollapsed] = useState<boolean>(() => {
     try {
@@ -1003,11 +1018,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onDismissAchievementBanner();
           return;
         }
-        if (missionsOpen) {
-          gameAudio.play('ui_cancel', 'GameHUD.tsx（Escape課題閉じる）');
-          setMissionsOpen(false);
-          return;
-        }
         if (activeTopPopover) {
           gameAudio.play('ui_cancel', 'GameHUD.tsx（Escape上部詳細閉じる）');
           setActiveTopPopover(null);
@@ -1031,18 +1041,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         e.preventDefault();
         gameAudio.play(eraModalOpen ? 'ui_cancel' : 'ui_confirm', 'GameHUD.tsx（Tキー時代年表）');
         setEraModalOpen((prev) => !prev);
-      } else if (
-        (e.key === 'j' || e.key === 'J') &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        !snap.showOpeningGuide &&
-        !cheatModalOpen &&
-        !researchModalOpen &&
-        !eraModalOpen &&
-        !policyModalOpen
-      ) {
-        e.preventDefault();
-        gameAudio.play(missionsOpen ? 'ui_cancel' : 'ui_confirm', 'GameHUD.tsx（Jキー課題）');
-        setMissionsOpen((prev) => !prev);
       } else if (
         (e.key === 'n' || e.key === 'N') &&
         document.activeElement?.tagName !== 'INPUT' &&
@@ -1104,7 +1102,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   }, [
     activeTab,
     activeTopPopover,
-    missionsOpen,
     eraModalOpen,
     policyModalOpen,
     researchModalOpen,
@@ -1171,29 +1168,39 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     : Boolean(snap.lockedPlacement && snap.lockedPlacement.valid);
 
   const inspectedCfg = inspectedBuildType ? GAME_CONFIG.buildings[inspectedBuildType] : null;
+  const eraTheme = getEraUiTheme(snap.era ?? 0);
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between"
+      className="era-ui-shell pointer-events-none fixed inset-0 z-10 flex flex-col justify-between"
+      style={getEraThemeStyleVars(snap.era ?? 0)}
       onPointerDown={() => gameAudio.unlock()}
       onKeyDown={() => gameAudio.unlock()}
     >
       <GameBgmPlayer snap={snap} />
-      {/* === 上部バー（左上の1.2倍時計盤と重ならないよう左側余白を確保） === */}
+      {/* === 上部バー（時代別荘厳フレーム・左上の時計盤と非重複） === */}
       <header
-        className="ui-panel pointer-events-auto flex w-full items-center justify-between gap-2 border-b-2 border-[#d4af6a]/75 bg-gradient-to-r from-[#241612]/96 via-[#1c1713]/96 to-[#241612]/96 pl-[124px] pr-2 sm:pl-[150px] sm:pr-3 py-1.5 text-[#f3efe6] shadow-[0_6px_20px_rgba(0,0,0,0.55)]"
+        className="ui-panel era-header pointer-events-auto flex w-full items-center justify-between gap-2 pl-[126px] pr-2 sm:pl-[152px] sm:pr-3 py-1.5 text-[#f3efe6]"
         data-ui-block="true"
         onPointerDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 overflow-x-auto">
+        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 sm:gap-3 overflow-x-auto">
           <div data-guide-id="guide-date" className="flex shrink-0 flex-col leading-tight">
             <span className="whitespace-nowrap text-xs font-bold tracking-wide text-[#f7f1e3] tabular-nums">
               {snap.year}年 {snap.month}月 {snap.day}日
             </span>
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-medium text-[#d4af6a]">{snap.season}</span>
+              {snap.seasonEffectLabel && (
+                <span
+                  className="hidden sm:inline-block border border-[#6e5c3b]/70 bg-[#2b2316]/90 px-1 py-0 text-[9px] font-bold leading-tight text-[#f5d78e]"
+                  title="季節の戦略効果"
+                >
+                  {snap.seasonEffectLabel}
+                </span>
+              )}
               {snap.cheatActive && (
                 <span className="border border-emerald-400/70 bg-emerald-950/90 px-1 py-0 text-[9px] font-bold leading-tight text-emerald-200">
                   チート使用中
@@ -1202,7 +1209,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* 時代年表ボタン（クリック／Tキーで開放） */}
+          {/* 時代年表ボタン（クリック／Tキーで開放・時代別意匠） */}
           <button
             type="button"
             onClick={(e) => {
@@ -1210,12 +1217,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               gameAudio.play('ui_confirm', 'GameHUD.tsx（時代年表開く）');
               setEraModalOpen(true);
             }}
-            title="文明の歩みと時代進化年表を開く（Tキー）"
-            className="flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 border border-[#d4af6a]/85 bg-[#3a1612] px-2.5 py-1 text-left transition-colors hover:border-[#fde047] hover:bg-[#4e1d17]"
+            title={`文明の歩みと時代進化年表を開く（Tキー）— 様式：${eraTheme.title}`}
+            style={{
+              backgroundColor: eraTheme.badgeBg,
+              borderColor: eraTheme.border,
+            }}
+            className="flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 border px-2.5 py-1 text-left transition-all hover:brightness-115"
           >
             <EraCrownIcon className="h-4 w-4 shrink-0" />
             <div className="flex flex-col leading-none">
-              <span className="whitespace-nowrap text-[11px] font-black text-[#fde047]">
+              <span
+                className="font-display whitespace-nowrap text-[11px] font-black tracking-wide"
+                style={{ color: eraTheme.gold }}
+              >
                 {snap.eraNumeral ?? 'Ⅰ'} {snap.eraName ?? '原始時代'}
               </span>
               <span className="mt-0.5 text-[9px] text-[#e6d5a7]/80">年表 [T]</span>
@@ -1342,71 +1356,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </span>
           </button>
 
-          {/* 黄金時代フィーバーゲージ */}
-          {(() => {
-            const gaRem = snap.goldenAgeRemainingHours ?? 0;
-            const gaPct = Math.max(0, Math.min(100, Math.round(snap.goldenAgeProgress ?? 0)));
-            const isActive = gaRem > 0;
-            return (
-              <div
-                title={
-                  isActive
-                    ? `黄金時代発動中：全生産・研究・建設速度 +25%（残り${Math.ceil(gaRem)}時間）`
-                    : `黄金時代ゲージ（${gaPct}%）：100%で全生産・速度+25%の黄金時代に突入`
-                }
-                className={`flex min-w-[96px] shrink-0 flex-col justify-center border px-2 py-1 ${
-                  isActive
-                    ? 'border-[#fde047] bg-[#45310d] text-[#fef08a]'
-                    : 'border-[#4a4134] bg-[#221d16] text-[#d6cbb7]'
-                }`}
-              >
-                <div className="flex items-center gap-1 text-[10px] font-bold tabular-nums">
-                  <GoldenAgeSunIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="whitespace-nowrap">
-                    {isActive ? `黄金 +25% (${Math.ceil(gaRem)}h)` : `黄金 ${gaPct}%`}
-                  </span>
-                </div>
-                <div className="mt-0.5 h-1 w-full bg-[#13100b]">
-                  <div
-                    className={`h-full transition-all ${
-                      isActive ? 'bg-[#fde047]' : 'bg-[#ca8a04]'
-                    }`}
-                    style={{ width: `${isActive ? 100 : gaPct}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* 征服の課題 [J] */}
-          {(() => {
-            const missions = snap.missions ?? [];
-            const claimableCount = missions.filter((m) => m.completed && !m.claimed).length;
-            return (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  gameAudio.play(missionsOpen ? 'ui_cancel' : 'ui_confirm', 'GameHUD.tsx（課題開閉）');
-                  setMissionsOpen((prev) => !prev);
-                }}
-                title="文明の課題を確認・報酬受領（Jキー）"
-                className={`flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 border px-2 py-1 text-[11px] font-bold transition-colors ${
-                  missionsOpen
-                    ? 'border-[#facc15] bg-[#362c18] text-[#fef08a]'
-                    : claimableCount > 0
-                      ? 'border-[#4c9655] bg-[#1a331e] text-[#c7f5cc]'
-                      : 'border-[#4a4134] bg-[#24211c] text-[#e5dcc9] hover:border-[#8f7a53]'
-                }`}
-              >
-                <MissionScrollIcon className="h-4 w-4 shrink-0" />
-                <span className="whitespace-nowrap">
-                  課題{claimableCount > 0 ? ` (${claimableCount}件受領)` : ' [J]'}
-                </span>
-              </button>
-            );
-          })()}
-
           {/* 次の一手ボタン [N] */}
           {snap.nextActionHint && (
             <button
@@ -1511,7 +1460,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       </header>
 
-      {/* === 画面左上：室町時代の12色時計盤 & 回転方位盤（1.2倍サイズ・他UI非重複） === */}
+      {/* === 画面左上：時代進化型 6時代時計盤 & 回転方位盤 === */}
       <div
         data-guide-id="guide-clock"
         className="fixed left-2 top-1.5 z-30"
@@ -1521,7 +1470,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           minute={snap.minute}
           isPaused={snap.isPaused}
           azimuth={snap.cameraAzimuth ?? 0}
-          era="muromachi"
+          nationEra={snap.era ?? 0}
           onTogglePause={onTogglePause}
         />
       </div>
@@ -1918,93 +1867,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* === 征服の課題ドロワー（Jキーまたは上部課題ボタン） === */}
-      {missionsOpen && snap.missions && (
-        <aside
-          aria-label="征服の課題"
-          data-ui-block="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          onWheel={(e) => e.stopPropagation()}
-          className="ui-panel pointer-events-auto fixed left-[124px] top-14 z-30 flex max-h-[calc(100vh-10rem)] w-[min(340px,calc(100vw-136px))] flex-col border-2 border-[#d4af6a] bg-[#1c1813]/97 text-[#f3efe6] shadow-[0_14px_38px_rgba(0,0,0,0.75)] sm:left-[150px]"
-        >
-          <div className="flex items-center justify-between border-b border-[#3a342a] bg-[#2a1a14] px-3 py-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-[#fde047]">
-              <MissionScrollIcon className="h-4 w-4 shrink-0" />
-              <span>征服の課題</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMissionsOpen(false)}
-              aria-label="課題を閉じる"
-              className="flex h-9 w-9 cursor-pointer items-center justify-center text-[#bdb3a1] hover:bg-[#312d26] hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="game-scroll flex flex-col gap-2 overflow-y-auto p-3 text-[11px]">
-            {snap.missions.map((ms) => {
-              const pct = Math.max(0, Math.min(100, (ms.progress / Math.max(1, ms.target)) * 100));
-              const rewardEntries = (Object.entries(ms.reward) as Array<[ResourceKey, number]>).filter(
-                ([, v]) => (v ?? 0) > 0
-              );
-              return (
-                <div
-                  key={ms.id}
-                  className={`border p-2.5 ${
-                    ms.claimed
-                      ? 'border-[#334636] bg-[#172119]/70 opacity-65'
-                      : ms.completed
-                        ? 'border-[#4c9655] bg-[#1a2e1d]'
-                        : 'border-[#3d352a] bg-[#221e19]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[#fef08a]">
-                      {ms.order}. {ms.title}
-                    </span>
-                    <span className="font-bold tabular-nums text-[#cfc7b8]">
-                      {Math.min(ms.progress, ms.target)} / {ms.target}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[10px] text-[#c7beae]">{ms.desc}</div>
-                  <div className="mt-1.5 h-1.5 w-full bg-[#13100c]">
-                    <div
-                      className={`h-full ${ms.completed ? 'bg-[#4ade80]' : 'bg-[#eab308]'}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-[#f5cb5c] tabular-nums">
-                      {rewardEntries.map(([rk, amt]) => {
-                        const RIcon = RESOURCE_META.find((r) => r.key === rk)?.Icon ?? GoldIcon;
-                        return (
-                          <span key={rk} className="inline-flex items-center gap-0.5">
-                            <RIcon className="h-3.5 w-3.5" />
-                            +{amt}
-                          </span>
-                        );
-                      })}
-                    </div>
-                    {ms.claimed ? (
-                      <span className="text-[10px] font-bold text-[#88df84]">受領済</span>
-                    ) : ms.completed ? (
-                      <button
-                        type="button"
-                        onClick={() => onClaimMissionReward?.(ms.id)}
-                        className="mc-btn mc-btn-primary min-h-[44px] cursor-pointer px-3 text-[11px] font-bold text-[#fffaf0]"
-                      >
-                        報酬受領
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </aside>
-      )}
-
       {/* === 右側パネル（人物ステータス または 中央建物コマンド画面） === */}
       {snap.selectedCitizen && (
         <CitizenStatusPanel
@@ -2169,6 +2031,35 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
+        {/* Ver.0.34：国境摩擦・要衝監視アラート */}
+        {snap.borderTensionAlert &&
+          !(snap.incomingAlert && snap.incomingAlert.active) &&
+          !snap.battle &&
+          !snap.defeat &&
+          !snap.victory && (
+            <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 border border-[#d97706] bg-[#361f08]/95 px-3.5 py-1.5 text-[11px] font-bold text-[#fef3c7] shadow-[0_6px_20px_rgba(217,119,6,0.35)]">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#fbbf24]" />
+              <span>{snap.borderTensionAlert.message}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onFocusWorldPos(snap.borderTensionAlert!.wx, snap.borderTensionAlert!.wz)
+                }
+                className="flex cursor-pointer items-center gap-1 border border-[#fbbf24]/80 bg-[#78350f] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#92400e]"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>現地確認</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('diplomacy')}
+                className="cursor-pointer border border-[#d4af6a]/70 bg-[#2d2416] px-2 py-0.5 text-[10px] font-bold text-[#fde68a] hover:bg-[#3f321e]"
+              >
+                外交を開く
+              </button>
+            </div>
+          )}
+
         {snap.incomingAlert && snap.incomingAlert.active && !snap.battle && !snap.defeat && !snap.victory && (
           <div className="ui-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 border-2 border-[#ef4444] bg-[#450a0a]/95 px-4 py-2 text-xs font-bold text-[#fee2e2] shadow-[0_6px_24px_rgba(239,68,68,0.45)]">
             <AlertTriangle className="h-4 w-4 shrink-0 text-[#fca5a5]" />
@@ -2183,6 +2074,60 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <Crosshair className="h-3.5 w-3.5" />
               <span>視点移動</span>
             </button>
+          </div>
+        )}
+
+        {/* Ver.0.34：使者・天下出来事絵巻（間接的な戦略選択肢） */}
+        {!snap.defeat && !snap.victory && snap.activeWorldEvent && (
+          <div className="ui-panel era-ornate-panel pointer-events-auto w-[min(640px,94vw)] px-4 py-3 text-xs text-[#f5efe3]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#463a28] pb-1.5">
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-block h-2.5 w-2.5 shrink-0"
+                  style={{ backgroundColor: snap.activeWorldEvent.senderColor }}
+                />
+                <ScrollText className="h-4 w-4 text-[#f5cb5c]" />
+                <span className="font-display font-bold tracking-wider text-[#f7e7be]">
+                  {snap.activeWorldEvent.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {snap.activeWorldEvent.reasonTag && (
+                  <span className="border border-[#7b653c] bg-[#2c2317] px-2 py-0.5 text-[10px] font-bold text-[#f5cb5c]">
+                    {snap.activeWorldEvent.reasonTag}
+                  </span>
+                )}
+                <span className="text-[10px] text-[#b4aa98]">
+                  発元：{snap.activeWorldEvent.senderName}
+                </span>
+              </div>
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-[#e6decb]">
+              {snap.activeWorldEvent.body}
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {snap.activeWorldEvent.choices.map((ch) => {
+                const toneCls =
+                  ch.tone === 'military'
+                    ? 'border-[#b94436] bg-[#3f1612] hover:bg-[#571d18] text-[#ffe1dc]'
+                    : ch.tone === 'economic'
+                      ? 'border-[#b79443] bg-[#332712] hover:bg-[#493818] text-[#fef2c7]'
+                      : ch.tone === 'diplomatic'
+                        ? 'border-[#3d9970] bg-[#143326] hover:bg-[#1c4835] text-[#dcfce7]'
+                        : 'border-[#5a5143] bg-[#26221c] hover:bg-[#353028] text-[#e5dcc9]';
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => onResolveWorldEvent?.(snap.activeWorldEvent!.id, ch.id)}
+                    className={`flex min-w-[160px] flex-1 cursor-pointer flex-col items-start border px-3 py-1.5 text-left transition-colors ${toneCls}`}
+                  >
+                    <span className="text-[11px] font-bold">{ch.label}</span>
+                    <span className="mt-0.5 text-[10px] opacity-85">{ch.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -2480,18 +2425,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {activeTab !== null && (
-          <section className="ui-panel pointer-events-auto mb-2 w-[min(920px,95vw)] border border-[#494135] bg-[#1d1b17]/95 text-[#f3efe6] shadow-[0_-8px_28px_rgba(0,0,0,0.45)]">
+          <section className="ui-panel era-ornate-panel pointer-events-auto mb-2 w-[min(920px,95vw)] text-[#f3efe6]">
             <div className="flex items-center justify-between border-b border-[#342f26] px-4 py-2">
               <div className="flex items-baseline gap-2.5">
-                <h2 className="text-sm font-bold tracking-wider text-[#f5e7c4]">
+                <h2
+                  className="font-display text-sm font-bold tracking-widest"
+                  style={{ color: eraTheme.gold }}
+                >
                   {activeTab === 'build'
                     ? '建築'
                     : activeTab === 'jobs'
                     ? '職業の割り振り'
                     : activeTab === 'military'
                     ? '軍事行動（侵略）'
-                    : activeTab === 'research'
-                    ? '研究'
+                    : activeTab === 'diplomacy'
+                    ? '外交・交易・開戦事由'
                     : 'レポート'}
                 </h2>
                 {activeTab === 'build' && (
@@ -2704,6 +2652,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {GAME_CONFIG.assignableJobOrder.map((jobKey) => {
                     const prof = GAME_CONFIG.citizens.jobs[jobKey];
+                    const eraGear = getEraCitizenGearLabels(jobKey, snap.era ?? 0, 'sword', Math.max(1, snap.weaponResearch?.levels?.sword ?? 1));
                     const count = snap.jobCounts[jobKey];
                     const guideJobRow = guideHighlight?.jobKey === jobKey;
                     const guideJobAdd = guideJobRow && guideHighlight?.jobAction === 'add';
@@ -2719,7 +2668,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-[#f7f1e3]">{prof.label}</div>
                           <div className="mt-0.5 text-[10px] text-[#a9a08f]">
-                            持ち物：{prof.toolLabel} · 動作：{prof.actionLabel}
+                            持ち物：{jobKey === 'soldier' ? '兵舎で訓練装備' : eraGear.toolLabel} · 動作：{prof.actionLabel}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
@@ -3362,10 +3311,245 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             )}
 
-            {/* 4. 研究パネル */}
-            {activeTab === 'research' && (
-              <div className="py-10 text-center">
-                <p className="text-base font-bold tracking-widest text-[#d4af6a]">準備中</p>
+            {/* 4. 外交・交易パネル（Ver.0.34） */}
+            {activeTab === 'diplomacy' && (
+              <div className="game-scroll flex max-h-[340px] flex-col gap-3 overflow-y-auto p-3.5">
+                {/* 自国特産＆交易概況 */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-[#4a3e2b] bg-[#241f18] px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="border border-[#9b7e46] bg-[#362b1a] px-2 py-0.5 font-bold text-[#f5cb5c]">
+                      自国特産：{snap.playerSpecialty?.title ?? '水郷の穀倉'}
+                    </span>
+                    <span className="text-[#d6cbb6]">
+                      余剰：{RESOURCE_KEY_JP[snap.playerSpecialty?.surplusResource ?? 'food']} ／ 不足：
+                      {RESOURCE_KEY_JP[snap.playerSpecialty?.scarceResource ?? 'stone']}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-[#e5dcc9]">
+                    <span className="flex items-center gap-1">
+                      <Coins className="h-3.5 w-3.5 text-[#f5cb5c]" />
+                      往来中の商隊：<strong className="text-[#f5cb5c]">{snap.activeCaravanCount ?? 0}</strong>隊
+                    </span>
+                    <span className="text-[10px] text-[#a9a08f]">
+                      ※相手国の不足資源を贈ると好感度が大きく上昇
+                    </span>
+                  </div>
+                </div>
+
+                {/* 各国カード一覧 */}
+                {(snap.diplomacy ?? []).length === 0 ? (
+                  <div className="border border-[#433b2e] bg-[#1b1814]/80 px-4 py-5 text-center text-[11px] text-[#cfc7b8]">
+                    首都（宮廷）を配置すると周辺諸国が出現し、交易協定・即時取引・贈物・不可侵・同盟・朝貢要求および開戦事由の確認ができるようになります。
+                  </div>
+                ) : (
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                  {(snap.diplomacy ?? []).map((row) => {
+                    const stanceColor =
+                      row.stance === '同盟'
+                        ? 'border-[#22c55e] bg-[#143322] text-[#86efac]'
+                        : row.stance === '友好'
+                          ? 'border-[#38bdf8] bg-[#102938] text-[#7dd3fc]'
+                          : row.stance === '宿敵'
+                            ? 'border-[#ef4444] bg-[#3f1212] text-[#fca5a5]'
+                            : row.stance === '警戒'
+                              ? 'border-[#f59e0b] bg-[#362410] text-[#fcd34d]'
+                              : 'border-[#6b6152] bg-[#2a2620] text-[#dfd7c8]';
+                    const topPlayerCb = row.playerReasonsAgainstThem[0];
+                    const topTheirCb = row.theirReasonsAgainstPlayer[0];
+                    const severityBadge = (sev: string) =>
+                      sev === 'inevitable'
+                        ? 'bg-[#7f1d1d] text-[#fecaca]'
+                        : sev === 'strategic'
+                          ? 'bg-[#78350f] text-[#fde68a]'
+                          : sev === 'opportunistic'
+                            ? 'bg-[#4c1d95] text-[#ddd6fe]'
+                            : 'bg-[#374151] text-[#d1d5db]';
+                    return (
+                      <div
+                        key={row.nationId}
+                        className={`flex flex-col gap-2 border p-2.5 text-[11px] ${
+                          row.defeated
+                            ? 'border-[#332e26] bg-[#191714] opacity-55'
+                            : row.atWar
+                              ? 'border-[#9e3028] bg-[#281614]'
+                              : 'border-[#433b2e] bg-[#221f1a]'
+                        }`}
+                      >
+                        {/* 国名・関係・時代 */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="inline-block h-3 w-3 shrink-0"
+                              style={{ backgroundColor: row.borderColor }}
+                            />
+                            <span className="truncate font-bold text-[#f7f1e3]">{row.name}</span>
+                            <span className="text-[10px] text-[#b4aa98]">
+                              {getEraDef(row.era).name}・{row.personality}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {row.defeated ? (
+                              <span className="border border-[#5c5346] bg-[#26221c] px-1.5 py-0.5 text-[10px] text-[#9b9282]">
+                                滅亡
+                              </span>
+                            ) : (
+                              <>
+                                <span className={`border px-1.5 py-0.5 text-[10px] font-bold ${stanceColor}`}>
+                                  {row.atWar ? '交戦中' : row.stance}
+                                </span>
+                                <span className="font-bold tabular-nums text-[#e5dcc9]">
+                                  {row.score >= 0 ? `+${row.score}` : row.score}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {!row.defeated && (
+                          <>
+                            {/* 特産・条約状態 */}
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#cfc7b8]">
+                              <span className="border border-[#473f31] bg-[#1b1814] px-1.5 py-0.5">
+                                {row.specialty.title}（余:{RESOURCE_KEY_JP[row.specialty.surplusResource]} / 要:{RESOURCE_KEY_JP[row.specialty.scarceResource]}）
+                              </span>
+                              {row.tradeActive && (
+                                <span className="border border-[#8a6d2b] bg-[#332812] px-1.5 py-0.5 font-bold text-[#fde047]">
+                                  交易中（商隊{row.activeCaravanCount}）
+                                </span>
+                              )}
+                              {row.allianceActive && (
+                                <span className="border border-[#2e7d52] bg-[#143022] px-1.5 py-0.5 font-bold text-[#86efac]">
+                                  同盟
+                                </span>
+                              )}
+                              {row.nonAggressionRemDays > 0 && (
+                                <span className="border border-[#2d6d8e] bg-[#112735] px-1.5 py-0.5 text-[#7dd3fc]">
+                                  不可侵 残{row.nonAggressionRemDays}日
+                                </span>
+                              )}
+                              {row.atTruce && (
+                                <span className="border border-[#6b6152] bg-[#2a2620] px-1.5 py-0.5 text-[#e5dcc9]">
+                                  停戦 残{row.truceRemDays}日
+                                </span>
+                              )}
+                            </div>
+
+                            {/* 開戦事由（相手からの危機＋自国の大義） */}
+                            <div className="flex flex-col gap-1 border border-[#342e24] bg-[#181612] px-2 py-1.5 text-[10px]">
+                              <div className="flex items-center gap-1.5">
+                                <span className="shrink-0 font-bold text-[#fca5a5]">相手の思惑：</span>
+                                {topTheirCb ? (
+                                  <span className="truncate text-[#e6d5d3]" title={topTheirCb.detail}>
+                                    <span className={`mr-1 px-1 py-0.2 font-bold ${severityBadge(topTheirCb.severity)}`}>
+                                      {topTheirCb.severityLabel}
+                                    </span>
+                                    {topTheirCb.label}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#8e8575]">目立った敵意なし</span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="shrink-0 font-bold text-[#fcd34d]">自国の大義：</span>
+                                {topPlayerCb ? (
+                                  <span className="truncate text-[#efe5cf]" title={topPlayerCb.detail}>
+                                    <span className={`mr-1 px-1 py-0.2 font-bold ${severityBadge(topPlayerCb.severity)}`}>
+                                      {topPlayerCb.severityLabel}
+                                    </span>
+                                    {topPlayerCb.label}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#8e8575]">大義なし（朝貢要求等で名分作成可）</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* 外交・交易アクションボタン */}
+                            <div className="flex flex-wrap gap-1.5">
+                              {!row.atWar ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleTradePact?.(row.nationId)}
+                                    className={`cursor-pointer border px-2 py-1 text-[10px] font-bold transition-colors ${
+                                      row.tradeActive
+                                        ? 'border-[#b79443] bg-[#3f3114] text-[#fde047] hover:bg-[#52401a]'
+                                        : 'border-[#5a4e3a] bg-[#2a251d] text-[#efe5cf] hover:border-[#d4af6a]'
+                                    }`}
+                                  >
+                                    {row.tradeActive ? '交易解約' : '交易協定'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onExecuteSpotTrade?.(row.nationId)}
+                                    title={`${RESOURCE_KEY_JP[row.spotTradeOfferResource]}${row.spotTradeOfferAmount}を渡し、${RESOURCE_KEY_JP[row.spotTradeReceiveResource]}${row.spotTradeReceiveAmount}を受取`}
+                                    className="cursor-pointer border border-[#5a4e3a] bg-[#2a251d] px-2 py-1 text-[10px] font-bold text-[#f5cb5c] hover:border-[#d4af6a]"
+                                  >
+                                    即時取引({RESOURCE_KEY_JP[row.spotTradeOfferResource]}{row.spotTradeOfferAmount}→{RESOURCE_KEY_JP[row.spotTradeReceiveResource]}{row.spotTradeReceiveAmount})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onSendDiplomaticGift?.(row.nationId, row.specialty.scarceResource)
+                                    }
+                                    className="cursor-pointer border border-[#3d7a5e] bg-[#173025] px-2 py-1 text-[10px] font-bold text-[#a7f3d0] hover:bg-[#1f4233]"
+                                  >
+                                    贈物({RESOURCE_KEY_JP[row.specialty.scarceResource]}40)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onProposeNonAggression?.(row.nationId)}
+                                    className="cursor-pointer border border-[#356c8a] bg-[#132936] px-2 py-1 text-[10px] font-bold text-[#bae6fd] hover:bg-[#1a394b]"
+                                  >
+                                    不可侵
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onProposeAlliance?.(row.nationId)}
+                                    className="cursor-pointer border border-[#3b8252] bg-[#163622] px-2 py-1 text-[10px] font-bold text-[#bbf7d0] hover:bg-[#1e4a2f]"
+                                  >
+                                    {row.allianceActive ? '同盟解消' : '同盟締結'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDemandTribute?.(row.nationId)}
+                                    className="cursor-pointer border border-[#8f5c2a] bg-[#362211] px-2 py-1 text-[10px] font-bold text-[#fed7aa] hover:bg-[#4a2e17]"
+                                  >
+                                    朝貢要求
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={row.atTruce}
+                                    onClick={() =>
+                                      onDeclareWar(
+                                        row.nationId,
+                                        topPlayerCb
+                                          ? `【${topPlayerCb.severityLabel}】${topPlayerCb.label}`
+                                          : undefined
+                                      )
+                                    }
+                                    className="cursor-pointer border border-[#9e3028] bg-[#451411] px-2 py-1 text-[10px] font-bold text-[#fecaca] hover:bg-[#5e1b17] disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    開戦布告
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onRuleProposePeace(row.nationId)}
+                                  className="cursor-pointer border border-[#4f9f7b] bg-[#183d2e] px-3 py-1 text-[10px] font-bold text-[#bbf7d0] hover:bg-[#225440]"
+                                >
+                                  講和を申し入れる
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                )}
               </div>
             )}
 
@@ -3711,9 +3895,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </section>
         )}
 
-        {/* 下部アイコンバー（5つ：建築・職業・軍事行動・研究・レポート） */}
+        {/* 下部アイコンバー（5つ：建築・職業・軍事行動・外交・交易・レポート） */}
         <footer
-          className="ui-panel pointer-events-auto mb-2.5 flex items-center gap-1.5 border border-[#4a4134] bg-[#1c1a17]/95 p-1.5 shadow-[0_6px_22px_rgba(0,0,0,0.45)]"
+          className="ui-panel era-ornate-panel pointer-events-auto mb-2.5 flex items-center gap-1.5 p-1.5"
           data-ui-block="true"
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
@@ -3724,7 +3908,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               { id: 'build', label: '建築', Icon: Hammer },
               { id: 'jobs', label: '職業', Icon: Users },
               { id: 'military', label: '軍事行動', Icon: Swords },
-              { id: 'research', label: '研究', Icon: BookOpen },
+              { id: 'diplomacy', label: '外交・交易', Icon: Scale },
               { id: 'report', label: 'レポート', Icon: BarChart3 },
             ] as const
           ).map(({ id, label, Icon }) => {
@@ -3735,12 +3919,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 key={id}
                 type="button"
                 onClick={() => toggleTab(id)}
-                className={`flex h-12 min-w-[60px] cursor-pointer flex-col items-center justify-center gap-0.5 px-2 text-[11px] font-bold transition-colors sm:min-w-[78px] sm:px-3 ${
+                className={`flex h-12 min-w-[60px] cursor-pointer flex-col items-center justify-center gap-0.5 px-2 text-[11px] font-bold transition-all sm:min-w-[80px] sm:px-3 ${
                   guideBottomHighlight
                     ? 'border-2 border-[#ef4444] ring-2 ring-[#ef4444] bg-[#3b1f1c] text-[#fffaf0] shadow-[0_0_14px_rgba(239,68,68,0.85)]'
                     : active
-                      ? 'bg-[#b83324] text-[#fffaf0]'
-                      : 'bg-[#2a2722] text-[#dfd7c8] hover:bg-[#38332c] hover:text-white'
+                      ? 'era-dock-active text-[#fffaf0]'
+                      : 'border border-transparent bg-black/30 text-[#dfd7c8] hover:border-white/20 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <Icon className="h-4 w-4" />

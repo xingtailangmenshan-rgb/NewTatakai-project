@@ -3,7 +3,6 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { gameAudio } from './audio';
 import { computeFormationSlots } from './battleFormations';
 import {
-  CIV_MISSIONS,
   CIV_POLICIES,
   ERAS,
   GAME_CONFIG,
@@ -13,6 +12,7 @@ import {
   getBuildingUpgradeEffectsList,
   getBuildingUpgradeSpec,
   getEraBuildingStats,
+  getEraCitizenGearLabels,
   getEraDef,
   getEraInitialBuildCost,
   getEraInitialBuildHours,
@@ -63,6 +63,19 @@ import {
   isBuildingTileWalkable,
 } from './buildingFootprints';
 import {
+  clampRelationScore,
+  computeDiplomaticStance,
+  computeNationSpecialty,
+  computeSpotTradeDeal,
+  evaluateCasusBelli,
+  makeDiplomaticPairKey,
+  type DiplomaticRelation,
+  type DiplomaticSnapshotRow,
+  type NationSpecialtyProfile,
+  type WarReasonEntry,
+  type WorldEventDispatch,
+} from './diplomacy';
+import {
   BUILDING_JP_TO_TYPE,
   clampRetreatAt,
   clampTruceDays,
@@ -112,6 +125,7 @@ import {
   consumePathfindingStats,
   findPathWorld,
   isTilePassable,
+  markLandIslandsDirty,
   resetPathfindingCaches,
   smoothPathWithSpline,
   type PathNode,
@@ -367,6 +381,29 @@ function normalizeAngle(rad: number): number {
 
 type WorkPhase = 'idle' | 'to_site' | 'working' | 'returning';
 
+interface TradeCaravanActor {
+  id: string;
+  fromNationId: number;
+  toNationId: number;
+  rig: HumanRig;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  phase: number;
+  path: PathNode[];
+  pathIndex: number;
+  returning: boolean;
+  destWx: number;
+  destWz: number;
+  homeWx: number;
+  homeWz: number;
+  goodsResource: ResourceKey;
+  goodsAmount: number;
+  goldValue: number;
+  stalledHours: number;
+}
+
 interface CitizenActor {
   id: string;
   name: string;
@@ -586,6 +623,16 @@ export class GameEngine {
   private wars: WarState[] = [];
   private truces: TruceState[] = [];
   private peaceProposals: PeaceProposal[] = [];
+  private diplomaticRelations = new Map<string, DiplomaticRelation>();
+  private nationSpecialties = new Map<number, NationSpecialtyProfile>();
+  private tradeCaravans: TradeCaravanActor[] = [];
+  private caravanSeq = 1;
+  private caravanSpawnAccumHours = 0;
+  private activeWorldEvent: WorldEventDispatch | null = null;
+  private worldEventSeq = 1;
+  private nextWorldEventHour = 36;
+  private lastDiplomaticDailyDay = -1;
+  private domesticMarketGoldAccum = 0;
   private squads: SquadState[] = [];
   private chronicle: WarChronicleEntry[] = [];
   private warUpdateInFlight = false;
@@ -705,7 +752,27 @@ export class GameEngine {
     }
   >();
   private pathCallsThisFrame = 0;
-  private readonly MAX_PATHS_PER_FRAME = 3;
+  private pathMsThisFrame = 0;
+  private readonly MAX_PATHS_PER_FRAME = 6;
+  private readonly MAX_PATH_MS_PER_FRAME = 2.2;
+  // ver.0.34：Cities: Skylines風の施設間・通勤ルート共有キャッシュ＆荷運び集計マップ
+  private sharedCommuteCache = new Map<
+    string,
+    {
+      path: PathNode[];
+      minTx: number;
+      minTz: number;
+      maxTx: number;
+      maxTz: number;
+      roadVersion: number;
+      territoryVersion: number;
+    }
+  >();
+  private stepCarrierAssignedBySrcId = new Map<string, number>();
+  private stepCarrierResCountsByNation = new Map<number, Record<ResourceKey, number>>();
+  private carrierIdleUntilHourMap = new Map<string, number>();
+  private visionRealAccumSec = 0;
+  private visionSweepDueThisFrame = false;
   private readonly SOLDIER_GRID_CELL = 8;
   private lodFrameCounter = 0;
   private achievementBanner: { id: number; title: string; subtitle: string; accent: string } | null = null;
@@ -722,14 +789,10 @@ export class GameEngine {
   private lastAutosaveGameHours = 0;
   private autosaving = false;
 
-  // ver.0.33：時代政策・黄金時代・課題・即時ブースト・ワールド演出ポップアップ
+  // ver.0.33〜0.34：時代政策・即時ブースト・ワールド演出ポップアップ
   private eraPolicies: Record<number, Record<number, string>> = {};
   private pendingPolicyChoiceEra: EraIndex | null = null;
-  private goldenAgeProgress = 0;
-  private goldenAgeRemainingHours = 0;
-  private goldenAgeCount = 0;
   private boostCooldownHours = 0;
-  private claimedMissionIds = new Set<string>();
   private civStats = {
     upgradesDone: 0,
     buildingsBuilt: 0,
@@ -816,6 +879,7 @@ export class GameEngine {
   private spotFrameMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 });
   private selectionRing: THREE.Mesh;
   private buildingSelRing: THREE.LineLoop;
+  private selectedRangeRing: THREE.LineLoop;
 
   private previewMesh: THREE.Group | null = null;
   private previewMat: THREE.MeshStandardMaterial | null = null;
@@ -1110,6 +1174,19 @@ export class GameEngine {
     this.buildingSelRing.visible = false;
     this.buildingSelRing.renderOrder = 4;
     this.worldGroup.add(this.buildingSelRing);
+
+    const rangePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      rangePts.push(new THREE.Vector3(Math.cos(a), 0.2, Math.sin(a)));
+    }
+    this.selectedRangeRing = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(rangePts),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78 })
+    );
+    this.selectedRangeRing.visible = false;
+    this.selectedRangeRing.renderOrder = 4;
+    this.worldGroup.add(this.selectedRangeRing);
 
     // 仕様書11：選択中の人物の視界コーン表示（壁で遮られる部分が欠ける）
     const coneMat = new THREE.MeshBasicMaterial({
@@ -1740,7 +1817,8 @@ export class GameEngine {
     }
     this.recomputeTileDevelopment();
     this.rescueTrappedCitizens();
-    this.invalidateAllCitizenRoutes();
+    const relSpan = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
+    this.invalidateRoutesInRect(b.originX, b.originZ, b.originX + relSpan.spanX - 1, b.originZ + relSpan.spanZ - 1, 'obstacle');
     const cfg = GAME_CONFIG.buildings[b.type];
     this.relocatingBuildingId = null;
     this.activeBuildType = null;
@@ -1999,7 +2077,7 @@ export class GameEngine {
     }
     const barrackStats = getEraBuildingStats('barracks', (barrack.era ?? this.getNationEra(0)) as EraIndex);
     const eraBonus = this.getNationEraBonus(0);
-    const trainSpeed = Math.max(0.25, barrackStats.trainSpeedMult * eraBonus.trainSpeedMult * this.getGoldenAgeMult(0));
+    const trainSpeed = Math.max(0.25, barrackStats.trainSpeedMult * eraBonus.trainSpeedMult);
     const trainHours = Math.max(0.01, Number((this.numCheat('trainHours', GAME_CONFIG.military.trainHours, 0) / trainSpeed).toFixed(2)));
     if (this.cheatActive && this.cheatFlags.instantTrain && this.map) {
       const spots = getCapitalGateExteriorSpots(barrack, this.map.size);
@@ -2022,19 +2100,74 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
+  private getSeasonGameplayModifiers(): {
+    label: string;
+    shortBadge: string;
+    buildSpeedMult: number;
+    gatherMult: number;
+    farmMult: number;
+    marchSpeedMult: number;
+    defenderBonus: number;
+  } {
+    const s = this.getSeasonName();
+    if (s === '春') {
+      return {
+        label: '春・普請日和（建築速度+15%）',
+        shortBadge: '普請+15%',
+        buildSpeedMult: 1.15,
+        gatherMult: 1.0,
+        farmMult: 1.0,
+        marchSpeedMult: 1.0,
+        defenderBonus: 1.0,
+      };
+    }
+    if (s === '夏') {
+      return {
+        label: '夏・豊漁活況（採集・漁獲+10%）',
+        shortBadge: '採集+10%',
+        buildSpeedMult: 1.0,
+        gatherMult: 1.1,
+        farmMult: 1.05,
+        marchSpeedMult: 1.0,
+        defenderBonus: 1.0,
+      };
+    }
+    if (s === '秋') {
+      return {
+        label: '秋・実りの候（農場収穫+25%）',
+        shortBadge: '収穫+25%',
+        buildSpeedMult: 1.0,
+        gatherMult: 1.05,
+        farmMult: 1.25,
+        marchSpeedMult: 1.0,
+        defenderBonus: 1.0,
+      };
+    }
+    return {
+      label: '冬・厳寒行軍（進軍-15%・防衛+12%）',
+      shortBadge: '行軍-15%・防+12%',
+      buildSpeedMult: 0.96,
+      gatherMult: 0.94,
+      farmMult: 0.85,
+      marchSpeedMult: 0.85,
+      defenderBonus: 1.12,
+    };
+  }
+
   private getNationEraBonus(nationId: number) {
     const era = this.getNationEra(nationId);
     const base = getEraDef(era).bonuses;
-    let productionMult = 1.0;
-    let gatherSpeedMult = base.gatherRateMult;
+    const seasonMod = this.getSeasonGameplayModifiers();
+    let productionMult = seasonMod.farmMult;
+    let gatherSpeedMult = base.gatherRateMult * seasonMod.gatherMult;
     let trainSpeedMult = 1.0;
     let researchSpeedMult = 1.0;
-    let buildingHpMult = 1.0;
+    let buildingHpMult = seasonMod.defenderBonus;
     let soldierAtkMult = 1.0;
     let soldierHpMult = 1.0;
     let storageCapMult = 1.0;
-    let buildTimeMult = 1 / Math.max(0.5, base.buildSpeedMult);
-    const marchSpeedMult = base.marchSpeedMult;
+    let buildTimeMult = 1 / Math.max(0.5, base.buildSpeedMult * seasonMod.buildSpeedMult);
+    const marchSpeedMult = base.marchSpeedMult * seasonMod.marchSpeedMult;
     const lootMult = base.lootMult;
 
     const picked = this.eraPolicies[nationId] ?? {};
@@ -2064,32 +2197,6 @@ export class GameEngine {
       marchSpeedMult,
       lootMult,
     };
-  }
-
-  private getGoldenAgeMult(nationId: number): number {
-    return nationId === 0 && this.goldenAgeRemainingHours > 0 ? 1.25 : 1.0;
-  }
-
-  private addGoldenAgeProgress(amount: number): void {
-    if (this.goldenAgeRemainingHours > 0) {
-      // 黄金時代中は少量の延長
-      this.goldenAgeRemainingHours = Math.min(18, this.goldenAgeRemainingHours + amount * 0.02);
-      return;
-    }
-    this.goldenAgeProgress = Math.min(100, this.goldenAgeProgress + amount);
-    if (this.goldenAgeProgress >= 100) {
-      this.goldenAgeProgress = 0;
-      this.goldenAgeRemainingHours = 12;
-      this.goldenAgeCount += 1;
-      this.triggerAchievement(
-        '黄金時代 到来',
-        '12時間、自国の資源生産・兵訓練・研究速度が+25%上昇します！',
-        '#fbbf24'
-      );
-      this.addChronicle('時代', '黄金時代に突入！（全効率+25%）', '#fbbf24');
-      this.showToast('黄金時代が到来しました！（12時間 全効率+25%）', 'success');
-      this.snapshotDirty = true;
-    }
   }
 
   private spawnWorldPopup(
@@ -2186,78 +2293,8 @@ export class GameEngine {
     }
     this.refreshNationSoldierAttackStats(0, 'sword');
     this.refreshNationSoldierAttackStats(0, 'bow');
-    this.addGoldenAgeProgress(18);
     gameAudio.play('mil_train_done', 'GameEngine.chooseEraPolicy');
     this.showToast(`時代方針「${pol.title}」を採用しました！`, 'success');
-    this.emitSnapshot(true);
-    return true;
-  }
-
-  private getMissionProgressSnapshot() {
-    const playerEra = this.getNationEra(0);
-    const roadCount = this.map
-      ? this.map.tiles.reduce((acc, t) => acc + ((t.road === 'road' || t.road === 'bridge') && t.roadNationId === 0 ? 1 : 0), 0)
-      : 0;
-    const farmCount = this.buildings.filter((b) => b.nationId === 0 && b.completed && b.type === 'farm').length;
-    const maxWeaponLv = Math.max(this.getWeaponLevel(0, 'sword'), this.getWeaponLevel(0, 'bow'));
-    const soldierCount = this.getPlayerSoldiersCount();
-    const defeatedCount = this.nations.filter((n) => !n.isPlayer && n.defeated).length;
-
-    return CIV_MISSIONS.map((m) => {
-      let progress = 0;
-      if (m.id === 'm_capital_lumber') {
-        progress = this.buildings.some((b) => b.nationId === 0 && b.completed && b.type === 'lumber') ? 1 : 0;
-      } else if (m.id === 'm_food_farm') {
-        progress = farmCount;
-      } else if (m.id === 'm_road_net') {
-        progress = roadCount;
-      } else if (m.id === 'm_era1') {
-        progress = playerEra;
-      } else if (m.id === 'm_blacksmith_lv1') {
-        progress = maxWeaponLv;
-      } else if (m.id === 'm_first_upgrade') {
-        progress = this.civStats.upgradesDone;
-      } else if (m.id === 'm_army_5') {
-        progress = soldierCount;
-      } else if (m.id === 'm_era2') {
-        progress = playerEra;
-      } else if (m.id === 'm_conquer_1') {
-        progress = defeatedCount;
-      } else if (m.id === 'm_era4') {
-        progress = playerEra;
-      }
-      const clamped = Math.min(m.target, Math.max(0, Math.floor(progress)));
-      return {
-        id: m.id,
-        order: m.order,
-        title: m.title,
-        desc: m.desc,
-        progress: clamped,
-        target: m.target,
-        completed: clamped >= m.target,
-        claimed: this.claimedMissionIds.has(m.id),
-        reward: { ...m.reward },
-      };
-    });
-  }
-
-  public claimMissionReward(missionId: string): boolean {
-    if (this.screen !== 'playing' || this.victory || this.defeat) return false;
-    if (this.claimedMissionIds.has(missionId)) return false;
-    const ms = this.getMissionProgressSnapshot().find((m) => m.id === missionId);
-    if (!ms || !ms.completed) return false;
-    this.claimedMissionIds.add(missionId);
-    for (const [k, v] of Object.entries(ms.reward) as Array<[ResourceKey, number]>) {
-      if ((v ?? 0) > 0) this.depositToNationStorage(0, k, v);
-    }
-    this.addGoldenAgeProgress(15);
-    const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
-    if (cap) {
-      const bc = this.getBuildingWorldCenter(cap);
-      this.spawnWorldPopup(bc.wx, cap.baseHeight + 4.4, bc.wz, '★', '#facc15', 'star', 2.0);
-    }
-    gameAudio.play('build_complete', 'GameEngine.claimMissionReward');
-    this.showToast(`課題「${ms.title}」の報酬を受領しました！`, 'success');
     this.emitSnapshot(true);
     return true;
   }
@@ -2324,22 +2361,97 @@ export class GameEngine {
       this.stepWeaponResearch(0.01);
     }
 
-    this.addGoldenAgeProgress(8);
     gameAudio.play('mil_train_done', 'GameEngine.boostActiveTask');
     this.showToast(`${label}を即時完了させました！`, 'success');
     this.emitSnapshot(true);
     return true;
   }
 
+  private computeBorderTensionAlert(): {
+    nationId: number;
+    nationName: string;
+    message: string;
+    wx: number;
+    wz: number;
+  } | null {
+    if (!this.map) return null;
+    const pCap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital' && b.completed);
+    if (!pCap) return null;
+    const pc = this.getBuildingWorldCenter(pCap);
+    // 1. 他国（非同盟）が自国近郊に前線役所を築いている
+    for (const b of this.buildings) {
+      if (b.nationId === 0 || b.type !== 'office') continue;
+      const rel = this.ensureDiplomaticRelation(0, b.nationId);
+      if (rel.allianceActive || findActiveWar(this.wars, 0, b.nationId)) continue;
+      const bc = this.getBuildingWorldCenter(b);
+      if (Math.hypot(bc.wx - pc.wx, bc.wz - pc.wz) <= 42) {
+        const nat = this.nations.find((n) => n.id === b.nationId);
+        return {
+          nationId: b.nationId,
+          nationName: nat?.name ?? '隣国',
+          message: `${nat?.name ?? '隣国'}が国境付近に前線役所を築き領土を圧迫中`,
+          wx: bc.wx,
+          wz: bc.wz,
+        };
+      }
+    }
+    // 2. 非同盟国の兵士4名以上が自国領の近くに集結している
+    const nearSoldiersByNation = new Map<number, { count: number; sumX: number; sumZ: number }>();
+    for (const s of this.scratchSoldiers) {
+      if (s.nationId === 0) continue;
+      const rel = this.ensureDiplomaticRelation(0, s.nationId);
+      if (rel.allianceActive || findActiveWar(this.wars, 0, s.nationId)) continue;
+      const sx = s.rig.root.position.x;
+      const sz = s.rig.root.position.z;
+      if (Math.hypot(sx - pc.wx, sz - pc.wz) <= 34) {
+        const rec = nearSoldiersByNation.get(s.nationId) ?? { count: 0, sumX: 0, sumZ: 0 };
+        rec.count++;
+        rec.sumX += sx;
+        rec.sumZ += sz;
+        nearSoldiersByNation.set(s.nationId, rec);
+      }
+    }
+    for (const [nid, rec] of nearSoldiersByNation.entries()) {
+      if (rec.count >= 4) {
+        const nat = this.nations.find((n) => n.id === nid);
+        return {
+          nationId: nid,
+          nationName: nat?.name ?? '隣国',
+          message: `${nat?.name ?? '隣国'}の軍勢（${rec.count}名）が国境付近へ集結中`,
+          wx: rec.sumX / rec.count,
+          wz: rec.sumZ / rec.count,
+        };
+      }
+    }
+    return null;
+  }
+
   private getNextActionSuggestion(): { label: string; buildingId?: string; wx?: number; wz?: number } {
     const playerEra = this.getNationEra(0);
     const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital' && b.completed);
+    if (this.activeWorldEvent) {
+      return { label: `使者・出来事「${this.activeWorldEvent.title}」へ対応`, buildingId: cap?.id };
+    }
     if (this.pendingPolicyChoiceEra !== null) {
       return { label: `${getEraDef(this.pendingPolicyChoiceEra).name}の時代方針を選択`, buildingId: cap?.id };
     }
-    const claimable = this.getMissionProgressSnapshot().find((m) => m.completed && !m.claimed);
-    if (claimable) {
-      return { label: `課題「${claimable.title}」の報酬を受領`, buildingId: cap?.id };
+    const pop = this.getPlayerPopulationCount();
+    if (cap && pop >= 4 && this.resources.food < pop * 3.5) {
+      const bc = this.getBuildingWorldCenter(cap);
+      return {
+        label: '食糧不足に注意！農場・漁港の増設か外交タブで即時取引を',
+        buildingId: cap.id,
+        wx: bc.wx,
+        wz: bc.wz,
+      };
+    }
+    const borderAlert = this.computeBorderTensionAlert();
+    if (borderAlert) {
+      return {
+        label: `国境警戒：${borderAlert.nationName}の動向を確認`,
+        wx: borderAlert.wx,
+        wz: borderAlert.wz,
+      };
     }
     const unstaffed = this.buildings.find(
       (b) =>
@@ -2355,6 +2467,20 @@ export class GameEngine {
         buildingId: unstaffed.id,
         wx: bc.wx,
         wz: bc.wz,
+      };
+    }
+    // 友好的な未交易国がいれば交易締結を提案
+    const tradeCand = this.nations.find((n) => {
+      if (n.isPlayer || n.defeated) return false;
+      if (findActiveWar(this.wars, 0, n.id)) return false;
+      const rel = this.ensureDiplomaticRelation(0, n.id);
+      return !rel.tradeActive && rel.score >= 0;
+    });
+    if (tradeCand && Math.floor(this.totalGameHours / 24) >= 1 && playerEra >= 1) {
+      const sp = this.ensureNationSpecialty(tradeCand);
+      return {
+        label: `外交タブで${tradeCand.name}（${sp.title}）と交易協定を検討`,
+        buildingId: cap?.id,
       };
     }
     const smith = this.buildings.find((b) => b.nationId === 0 && b.type === 'blacksmith' && b.completed);
@@ -2629,6 +2755,9 @@ export class GameEngine {
     for (const c of this.citizens) {
       if (c.nationId !== nationId) continue;
       const lv = c.job === 'soldier' ? Math.max(1, this.getWeaponLevel(nationId, c.weaponType)) : 1;
+      const gear = getEraCitizenGearLabels(c.job, newEra, c.weaponType, lv);
+      c.weapon = gear.weapon;
+      c.armor = gear.armor;
       c.rig.setJob(c.job, pal.bannerHex, c.weaponType, lv, newEra);
       c.rig.setCarrying(c.carryingAmount > 0 || (c.workCarryAmount ?? 0) > 0 || c.plunderAmount > 0);
     }
@@ -2749,7 +2878,6 @@ export class GameEngine {
         this.spawnWorldPopup(bc.wx, b.baseHeight + (b.type === 'capital' ? 5.2 : 3.4), bc.wz, `${nextDef.numeral}`, '#fbbf24', 'star', 2.0);
         if (b.nationId === 0) {
           this.civStats.upgradesDone += 1;
-          this.addGoldenAgeProgress(25);
         }
         if (b.type === 'capital') {
           const nat = this.nations.find((n) => n.id === b.nationId);
@@ -2858,7 +2986,7 @@ export class GameEngine {
       const smith = this.buildings.find((b) => b.nationId === 0 && b.type === 'blacksmith' && b.completed);
       const smithStats = getEraBuildingStats('blacksmith', (smith?.era ?? 0) as EraIndex);
       const bonus = this.getNationEraBonus(0);
-      const speedMult = smithStats.researchSpeedMult * bonus.researchSpeedMult * this.getGoldenAgeMult(0);
+      const speedMult = smithStats.researchSpeedMult * bonus.researchSpeedMult;
       const head = this.weaponResearch.queue[0];
       head.remainingHours -= dtHours * speedMult;
       if (head.remainingHours <= 0) {
@@ -2869,7 +2997,6 @@ export class GameEngine {
         if (normW === 'sword') this.weaponResearch.levels.spear = nextLv;
         this.refreshNationSoldierAttackStats(0, normW);
         this.civStats.researchDone += 1;
-        this.addGoldenAgeProgress(20);
         // ver.0.30：工房・鍛冶屋を開くまで黄色い完了アイコンを表示するため未閲覧キューへ追加
         this.pendingResearchReveal.push({ weapon: normW, level: nextLv });
         const tier = GAME_CONFIG.weaponResearch.tiers[normW].find((t) => t.level === nextLv);
@@ -3475,11 +3602,7 @@ export class GameEngine {
         Object.entries(this.eraPolicies).map(([nid, map]) => [nid, { ...map }])
       ),
       pendingPolicyChoiceEra: this.pendingPolicyChoiceEra,
-      goldenAgeProgress: this.goldenAgeProgress,
-      goldenAgeRemainingHours: this.goldenAgeRemainingHours,
-      goldenAgeCount: this.goldenAgeCount,
       boostCooldownHours: this.boostCooldownHours,
-      claimedMissionIds: Array.from(this.claimedMissionIds),
       civStats: { ...this.civStats },
       lastMealSlotKey: this.lastMealSlotKey,
       attackFormation: this.attackFormation,
@@ -3515,6 +3638,11 @@ export class GameEngine {
       wars: this.wars.map((w) => ({ ...w })),
       truces: this.truces.map((t) => ({ ...t })),
       peaceProposals: this.peaceProposals.map((p) => ({ ...p, terms: { ...p.terms } })),
+      diplomaticRelations: Array.from(this.diplomaticRelations.values()).map((r) => ({
+        ...r,
+        tributeRefusedBy: r.tributeRefusedBy ? { ...r.tributeRefusedBy } : undefined,
+        caravanRaidedBy: r.caravanRaidedBy ? { ...r.caravanRaidedBy } : undefined,
+      })),
       squads: this.squads.map((s) => ({ ...s, memberIds: [...s.memberIds] })),
       chronicle: this.chronicle.slice(0, 60),
       enemyActionLogs: this.enemyActionLogs.slice(0, 200),
@@ -3635,11 +3763,7 @@ export class GameEngine {
       }
     }
     this.pendingPolicyChoiceEra = data.pendingPolicyChoiceEra ?? null;
-    this.goldenAgeProgress = data.goldenAgeProgress ?? 0;
-    this.goldenAgeRemainingHours = data.goldenAgeRemainingHours ?? 0;
-    this.goldenAgeCount = data.goldenAgeCount ?? 0;
     this.boostCooldownHours = data.boostCooldownHours ?? 0;
-    this.claimedMissionIds = new Set(Array.isArray(data.claimedMissionIds) ? data.claimedMissionIds : []);
     this.civStats = data.civStats
       ? { ...data.civStats }
       : { upgradesDone: 0, buildingsBuilt: 0, researchDone: 0, enemiesDefeated: 0, resourcesPlundered: 0 };
@@ -3696,6 +3820,20 @@ export class GameEngine {
     this.peaceProposals = Array.isArray(data.peaceProposals)
       ? data.peaceProposals.map((p) => ({ ...p, terms: { ...p.terms } }))
       : [];
+    this.diplomaticRelations.clear();
+    if (Array.isArray(data.diplomaticRelations)) {
+      for (const r of data.diplomaticRelations) {
+        this.diplomaticRelations.set(r.pairKey, {
+          ...r,
+          tributeRefusedBy: r.tributeRefusedBy ? { ...r.tributeRefusedBy } : undefined,
+          caravanRaidedBy: r.caravanRaidedBy ? { ...r.caravanRaidedBy } : undefined,
+        });
+      }
+    }
+    this.nationSpecialties.clear();
+    this.activeWorldEvent = null;
+    this.lastDiplomaticDailyDay = Math.floor(this.totalGameHours / 24);
+    this.nextWorldEventHour = this.totalGameHours + 28;
     this.squads = Array.isArray(data.squads)
       ? data.squads.map((s) => ({ ...s, memberIds: [...s.memberIds] }))
       : [];
@@ -3780,7 +3918,12 @@ export class GameEngine {
         this.buildingGroup.add(built.group);
         this.buildingMeshes.set(inst.id, built.group);
       } else {
-        const scaffold = buildScaffolding(span.localX, this.sharedMats, span.localZ);
+        const scaffold = buildScaffolding(
+          span.localX,
+          this.sharedMats,
+          span.localZ,
+          (inst.era ?? this.getNationEra(inst.nationId)) as EraIndex
+        );
         scaffold.position.set(wx, inst.baseHeight, wz);
         scaffold.rotation.y = (inst.rotation * Math.PI) / 2;
         this.tagBuildingMeshes(scaffold, inst.id);
@@ -4048,11 +4191,7 @@ export class GameEngine {
     this.invasionDeployCount = 1;
     this.eraPolicies = {};
     this.pendingPolicyChoiceEra = null;
-    this.goldenAgeProgress = 0;
-    this.goldenAgeRemainingHours = 0;
-    this.goldenAgeCount = 0;
     this.boostCooldownHours = 0;
-    this.claimedMissionIds.clear();
     this.civStats = {
       upgradesDone: 0,
       buildingsBuilt: 0,
@@ -4138,6 +4277,17 @@ export class GameEngine {
       if (c.spotFrameMesh) this.actorGroup.remove(c.spotFrameMesh);
       c.rig.dispose();
     }
+    for (const car of this.tradeCaravans) {
+      car.rig.dispose();
+    }
+    this.tradeCaravans = [];
+    this.diplomaticRelations.clear();
+    this.nationSpecialties.clear();
+    this.activeWorldEvent = null;
+    this.caravanSpawnAccumHours = 0;
+    this.lastDiplomaticDailyDay = -1;
+    this.nextWorldEventHour = 36;
+    this.domesticMarketGoldAccum = 0;
     while (this.actorGroup.children.length > 0) {
       this.actorGroup.remove(this.actorGroup.children[0]);
     }
@@ -4162,6 +4312,7 @@ export class GameEngine {
     this.selectionRing.visible = false;
     this.manualTargetRing.visible = false;
     this.buildingSelRing.visible = false;
+    this.selectedRangeRing.visible = false;
     if (this.visionConeMesh) this.visionConeMesh.visible = false;
     this.popAnimations.clear();
     this.rescueLogs = [];
@@ -4981,8 +5132,8 @@ export class GameEngine {
     this.terrainVisuals?.rebuildRoads();
     this.recomputeTileDevelopment();
     this.clearRoadBatch();
-    // 経路を即時再構築させて新しい道・橋をすぐ利用可能に
-    this.invalidateAllCitizenRoutes();
+    // ver.0.34：橋は水域連結を更新＆到達不能者のみ再評価、陸道は歩行中経路を壊さず次回移動から優先利用
+    this.invalidateRoutesInRect(0, 0, 0, 0, type === 'bridge' ? 'bridge' : 'road');
     gameAudio.play('build_start', 'GameEngine.confirmRoadBatch');
     this.showToast(`${getBuildingDisplayName(type, this.getNationEra(0))}を${validItems.length}マス建設しました（木-${totalCost}）。`, 'success');
     this.emitSnapshot(true);
@@ -5379,7 +5530,7 @@ export class GameEngine {
       this.buildingMeshes.set(id, built.group);
       this.popAnimations.set(id, 0);
     } else {
-      const scaffold = buildScaffolding(localX, this.sharedMats, localZ);
+      const scaffold = buildScaffolding(localX, this.sharedMats, localZ, buildEra);
       scaffold.position.set(wx, check.baseHeight, wz);
       scaffold.rotation.y = (rotation * Math.PI) / 2;
       this.tagBuildingMeshes(scaffold, id);
@@ -5401,10 +5552,10 @@ export class GameEngine {
     }
 
     this.rescueTrappedCitizens();
-    if (instance.completed) {
+    if (instance.completed && this.inspectionOverlayVisible) {
       this.validateBuildingPointsReachable(instance, '完成時');
     }
-    this.invalidateAllCitizenRoutes();
+    this.invalidateRoutesInRect(originX, originZ, originX + spanX - 1, originZ + spanZ - 1, 'obstacle');
 
     if (type === 'capital') {
       const playerCenterX = originX + Math.floor(sz / 2);
@@ -5503,7 +5654,7 @@ export class GameEngine {
       }
     }
     this.recomputeTileDevelopment();
-    this.invalidateAllCitizenRoutes();
+    this.invalidateRoutesInRect(b.originX, b.originZ, b.originX + spanX - 1, b.originZ + spanZ - 1, 'obstacle');
     gameAudio.play('ui_cancel', 'GameEngine.cancelConstructingPlan');
     this.showToast(
       `${GAME_CONFIG.buildings[b.type].name}の建設予定を取り消し、${b.wasFreeBuild ? '無料権利' : '資材全額'}を戻しました。`,
@@ -5569,7 +5720,7 @@ export class GameEngine {
     this.recomputeTileDevelopment();
     this.syncCitizenHomesAndJobs();
     this.releasePointsForBuilding(b.id);
-    this.invalidateAllCitizenRoutes();
+    this.invalidateRoutesInRect(b.originX, b.originZ, b.originX + spanX - 1, b.originZ + spanZ - 1, 'obstacle');
     this.terrainVisuals?.rebuildBorders();
     this.labelsDirty = true;
     gameAudio.play('build_destroy', 'GameEngine.demolishBuilding');
@@ -5583,12 +5734,18 @@ export class GameEngine {
     if (!inBounds(tx, tz, this.map.size)) return false;
     const t = this.map.tiles[getTileIndex(tx, tz, this.map.size)];
     if (t.road === 'none' || (t.roadNationId !== 0 && t.roadNationId !== -1)) return false;
-    const label = t.road === 'bridge' ? '橋' : '道';
+    const wasBridge = t.road === 'bridge';
+    const label = wasBridge ? '橋' : '道';
     t.road = 'none';
     t.roadNationId = -1;
     this.terrainVisuals?.rebuildRoads();
     this.recomputeTileDevelopment();
-    this.invalidateAllCitizenRoutes();
+    if (wasBridge) {
+      markLandIslandsDirty();
+      this.invalidateRoutesInRect(tx, tz, tx, tz, 'obstacle');
+    } else {
+      this.invalidateRoutesInRect(tx, tz, tx, tz, 'road');
+    }
     gameAudio.play('ui_cancel', 'GameEngine.demolishRoadAt');
     this.showToast(`${label}を撤去しました。`, 'info');
     this.emitSnapshot(true);
@@ -5969,7 +6126,8 @@ export class GameEngine {
               this.terrainVisuals?.countRocksInRadius(ox, oz, sz, r) ?? 0,
           },
           this.totalGameHours,
-          this.buildings
+          this.buildings,
+          nat.rulePersonality
         );
       }
     }
@@ -5978,6 +6136,7 @@ export class GameEngine {
 
     this.syncCitizenHomesAndJobs();
     this.rescueTrappedCitizens();
+    this.initDiplomaticStateForCurrentNations();
     this.terrainVisuals?.rebuildTerrain(this.getSeasonName());
   }
 
@@ -6865,16 +7024,99 @@ export class GameEngine {
     c.movedLastStep = false;
   }
 
-  /** 建物・道・橋・城門・外交の変化時に全経路を作り直す */
+  /** 外交・領土・ロード等の全体変化時に全経路を作り直す */
   private invalidateAllCitizenRoutes(): void {
     this.roadNetworkVersion++;
     this.roadConnCache.clear();
     this.cachedGateSpots.clear();
     this.squadPathCache.clear();
+    this.sharedCommuteCache.clear();
     this.fallReturnCache.clear();
+    this.cachedExtMaskVer = -1;
     resetPathfindingCaches();
     for (const c of this.citizens) {
       this.clearCitizenRoute(c);
+    }
+  }
+
+  /**
+   * ver.0.34（Cities: Skylines風 局所ダーティ矩形ルート無効化）：
+   * - 建物・城壁の着工/完成/破壊時は、その周辺矩形 [minTx-1..maxTx+1, minTz-1..maxTz+1] を通る住民の経路のみ再計算させる
+   * - 陸上の道路追加は通行不能を生まないため、現在歩行中の経路を破棄せず次回移動から新道路を採用
+   * - 架橋時は水域連結領域キャッシュのみ更新し、到達不能だった住民を再試行可能にする
+   */
+  private invalidateRoutesInRect(
+    minTx: number,
+    minTz: number,
+    maxTx: number,
+    maxTz: number,
+    changeKind: 'obstacle' | 'road' | 'bridge'
+  ): void {
+    this.roadNetworkVersion++;
+    this.roadConnCache.clear();
+
+    if (changeKind === 'road') {
+      return;
+    }
+    if (changeKind === 'bridge') {
+      markLandIslandsDirty();
+      this.cachedExtMaskVer = -1;
+      for (let i = 0; i < this.citizens.length; i++) {
+        const c = this.citizens[i];
+        if (c.routeUnreachable) {
+          c.routeUnreachable = false;
+          c.routeGoalValid = false;
+        }
+      }
+      return;
+    }
+
+    // obstacle（建物・城壁の設置／完成／撤去／破壊）
+    const rx0 = minTx - 1;
+    const rz0 = minTz - 1;
+    const rx1 = maxTx + 1;
+    const rz1 = maxTz + 1;
+    this.cachedGateSpots.clear();
+    this.cachedExtMaskVer = -1;
+
+    // 共有通勤キャッシュは該当矩形と重なるエントリのみ削除
+    this.sharedCommuteCache.forEach((entry, key) => {
+      if (entry.maxTx >= rx0 && entry.minTx <= rx1 && entry.maxTz >= rz0 && entry.minTz <= rz1) {
+        this.sharedCommuteCache.delete(key);
+      }
+    });
+    this.squadPathCache.forEach((entry, key) => {
+      for (let i = 0; i < entry.path.length; i++) {
+        const p = entry.path[i];
+        if (p.tx >= rx0 && p.tx <= rx1 && p.tz >= rz0 && p.tz <= rz1) {
+          this.squadPathCache.delete(key);
+          break;
+        }
+      }
+    });
+
+    const half = (this.map?.size ?? 200) / 2;
+    for (let ci = 0; ci < this.citizens.length; ci++) {
+      const c = this.citizens[ci];
+      if (c.routeUnreachable) {
+        this.clearCitizenRoute(c);
+        continue;
+      }
+      const curTx = Math.floor(c.rig.root.position.x + half);
+      const curTz = Math.floor(c.rig.root.position.z + half);
+      if (curTx >= rx0 && curTx <= rx1 && curTz >= rz0 && curTz <= rz1) {
+        this.clearCitizenRoute(c);
+        continue;
+      }
+      if (c.routePath.length === 0) continue;
+      const startIdx = Math.max(0, c.routeIndex - 1);
+      for (let pi = startIdx; pi < c.routePath.length; pi++) {
+        const pn = c.routePath[pi];
+        if (pn.tx >= rx0 && pn.tx <= rx1 && pn.tz >= rz0 && pn.tz <= rz1) {
+          this.clearCitizenRoute(c);
+          break;
+        }
+      }
     }
   }
 
@@ -7038,6 +7280,53 @@ export class GameEngine {
         }
       }
 
+      // ver.0.34：国家内の施設間・タイル間共有通勤キャッシュ（荷運びや労働者が同じ往復ルートを共有）
+      const sharedKey =
+        c.job !== 'soldier' && c.stuckElapsedHours < 1.0
+          ? `${c.nationId}|${curTx},${curTz}->${goalTx},${goalTz}|${allowKey}`
+          : '';
+      if (sharedKey) {
+        const sh = this.sharedCommuteCache.get(sharedKey);
+        if (sh && sh.path.length > 0 && sh.territoryVersion === this.territoryVersion) {
+          let shValid = sh.roadVersion === this.roadNetworkVersion;
+          if (!shValid) {
+            shValid = true;
+            for (let i = 0; i < sh.path.length; i++) {
+              const pn = sh.path[i];
+              if (
+                !this.isTilePassableForCitizen(
+                  pn.tx,
+                  pn.tz,
+                  c.nationId,
+                  effectiveAllowIds,
+                  allowCarrierRoad,
+                  roadOnly
+                )
+              ) {
+                shValid = false;
+                break;
+              }
+            }
+            if (shValid) sh.roadVersion = this.roadNetworkVersion;
+            else this.sharedCommuteCache.delete(sharedKey);
+          }
+          if (shValid) {
+            c.routePath = sh.path;
+            c.routeIndex = 0;
+            c.routeGoalX = goalX;
+            c.routeGoalZ = goalZ;
+            c.routeGoalValid = true;
+            c.routeAllowIdsKey = allowKey;
+            c.routeRecheckHours = 0;
+            c.routeUnreachable = false;
+            c.routeUnreachableReason = null;
+            c.routeBestRemainingDist = this.getRemainingRouteDistance(c, goalX, goalZ);
+            c.routeStallHours = 0;
+            return true;
+          }
+        }
+      }
+
       // ver.0.32：兵士は部隊IDまたは4x4の粗い目標コリドーで経路を共有し、開戦時のA*集中を大幅に抑制
       const isSquadSoldier = !roadOnly && c.job === 'soldier';
       const goalKey = `${goalTx >> 2},${goalTz >> 2}`;
@@ -7082,7 +7371,11 @@ export class GameEngine {
         }
       }
 
-      if (this.pathCallsThisFrame >= this.MAX_PATHS_PER_FRAME && !this.isHeadless) {
+      if (
+        (this.pathCallsThisFrame >= this.MAX_PATHS_PER_FRAME ||
+          this.pathMsThisFrame >= this.MAX_PATH_MS_PER_FRAME) &&
+        !this.isHeadless
+      ) {
         if (goalChanged) {
           c.routeGoalValid = false;
           return true;
@@ -7134,6 +7427,7 @@ export class GameEngine {
         penalizedIndices,
         penalizedMultiplier: 10,
       };
+      const tPathCall0 = performance.now();
       const res = findPathWorld(
         this.map,
         c.rig.root.position.x,
@@ -7142,6 +7436,7 @@ export class GameEngine {
         goalZ,
         pathOpts
       );
+      this.pathMsThisFrame += performance.now() - tPathCall0;
       c.routeGoalX = goalX;
       c.routeGoalZ = goalZ;
       c.routeGoalValid = true;
@@ -7164,6 +7459,42 @@ export class GameEngine {
           }
           c.routeMemory.set(memKey, {
             path: smoothed,
+            roadVersion: this.roadNetworkVersion,
+            territoryVersion: this.territoryVersion,
+          });
+        }
+        if (sharedKey && smoothed.length > 0 && !penalizedIndices) {
+          let minTx = curTx;
+          let minTz = curTz;
+          let maxTx = goalTx;
+          let maxTz = goalTz;
+          if (minTx > maxTx) {
+            const tmp = minTx;
+            minTx = maxTx;
+            maxTx = tmp;
+          }
+          if (minTz > maxTz) {
+            const tmp = minTz;
+            minTz = maxTz;
+            maxTz = tmp;
+          }
+          for (let i = 0; i < smoothed.length; i++) {
+            const p = smoothed[i];
+            if (p.tx < minTx) minTx = p.tx;
+            if (p.tx > maxTx) maxTx = p.tx;
+            if (p.tz < minTz) minTz = p.tz;
+            if (p.tz > maxTz) maxTz = p.tz;
+          }
+          if (this.sharedCommuteCache.size >= 512) {
+            const oldest = this.sharedCommuteCache.keys().next().value;
+            if (oldest !== undefined) this.sharedCommuteCache.delete(oldest);
+          }
+          this.sharedCommuteCache.set(sharedKey, {
+            path: smoothed,
+            minTx,
+            minTz,
+            maxTx,
+            maxTz,
             roadVersion: this.roadNetworkVersion,
             territoryVersion: this.territoryVersion,
           });
@@ -7511,6 +7842,8 @@ export class GameEngine {
     c.job = job;
     c.weaponType = wt;
     const weaponLv = job === 'soldier' ? Math.max(1, this.getWeaponLevel(c.nationId, wt)) : 1;
+    const natEra = this.getNationEra(c.nationId);
+    const eraGear = getEraCitizenGearLabels(job, natEra, wt, weaponLv);
     if (job === 'soldier') {
       const tier = this.getWeaponTierMeta(c.nationId, wt);
       const effMaxHp = this.getSoldierMaxHp(c.nationId, wt, c.veteranRank ?? 0);
@@ -7518,15 +7851,15 @@ export class GameEngine {
       c.hp = Math.max(1, Math.min(c.maxHp, Math.round(c.maxHp * hpRatio)));
       c.atk = this.getWeaponEffectiveDamage(c.nationId, wt, c.veteranRank ?? 0);
       c.def = profile.def;
-      c.weapon = tier ? tier.unitName : GAME_CONFIG.weapons[wt].name;
-      c.armor = profile.armor;
+      c.weapon = tier ? tier.unitName : eraGear.weapon;
+      c.armor = eraGear.armor;
     } else {
       c.maxHp = profile.baseHp;
       c.hp = Math.max(1, Math.min(c.maxHp, Math.round(c.maxHp * hpRatio)));
       c.atk = profile.atk;
       c.def = profile.def;
-      c.weapon = profile.weapon;
-      c.armor = profile.armor;
+      c.weapon = eraGear.weapon;
+      c.armor = eraGear.armor;
     }
     // ver.0.29：転職時に古い作業状態（特に農夫のworking状態）を確実にリセット
     c.workPhase = 'idle';
@@ -8301,8 +8634,8 @@ export class GameEngine {
       summary,
     });
     const b: Record<ResourceKey, ResourceBreakdown> = {
-      gold: make('市場での食糧販売は現在保留中のため、金銭収入は停止しています。'),
-      food: make('農場の収穫・漁港の漁獲と、毎日3食（8時・12時・21時に1人1個）の人口消費見込みです。'),
+      gold: make('市場の商いと交易協定による商隊往来からの1日見込み収入です。'),
+      food: make('農場の収穫（秋+25%）・漁港の漁獲（夏+10%）と、毎日3食の人口消費見込みです。'),
       wood: make('伐採所の勤務時間・木への往復時間・伐採・荷運びの積降ろし時間を踏まえた1日見込みです。'),
       stone: make('石切場の勤務時間・岩への往復時間・採掘・荷運びの積降ろし時間を踏まえた1日見込みです。'),
     };
@@ -8357,14 +8690,13 @@ export class GameEngine {
     let totalRawForCarrier = 0;
 
     const eraBonus0 = this.getNationEraBonus(0);
-    const goldenMult0 = this.getGoldenAgeMult(0);
     for (const inst of prodBuildings) {
       const cfg = GAME_CONFIG.buildings[inst.type];
       const instEra = (inst.era ?? this.getNationEra(0)) as EraIndex;
       const eraStats = getEraBuildingStats(inst.type, instEra);
       const roadEff = this.getBuildingRoadEfficiencyMult(inst);
       const bEffMult =
-        eraStats.gatherMult * eraBonus0.productionMult * eraBonus0.gatherSpeedMult * roadEff * goldenMult0;
+        eraStats.gatherMult * eraBonus0.productionMult * eraBonus0.gatherSpeedMult * roadEff;
       const workers = this.getWorkersForBuilding(inst.id).length;
       const halfPenalty = inst.hp <= inst.maxHp * 0.5 ? 0.5 : 1.0;
       const bc = this.getBuildingWorldCenter(inst);
@@ -8434,7 +8766,7 @@ export class GameEngine {
       } else if (inst.type === 'fishery') {
         res = 'food';
         const avgCatch = (econ.fisheryCatchMin + econ.fisheryCatchMax) * 0.5 * prodMult * bEffMult;
-        const voyageCycle = econ.fisheryTripHours / Math.max(0.5, goldenMult0) + 0.3;
+        const voyageCycle = econ.fisheryTripHours + 0.3;
         const tripsPerDay = Math.max(0.5, farmerShift / voyageCycle);
         rawPerDay = tripsPerDay * avgCatch * Math.min(2, workers) * halfPenalty;
         detail = `漁師${workers}名・${econ.fisheryTripHours}h航海で平均${avgCatch.toFixed(1)}個/隻`;
@@ -8483,12 +8815,51 @@ export class GameEngine {
       });
     }
 
-    // ver.0.28：市場での食糧販売・金銭収入は保留
-    b.gold.sources.push({
-      label: '市場取引（保留中）',
-      amountPerDay: 0,
-      detail: '食糧販売・金銭収入は停止しています',
-    });
+    // ver.0.34：市場の国内商い＋他国との交易協定（商隊）収入
+    const playerEra = this.getNationEra(0);
+    const completedMarkets = this.buildings.filter(
+      (bld) => bld.nationId === 0 && bld.completed && bld.type === 'market'
+    );
+    if (completedMarkets.length > 0) {
+      const merchants = this.citizens.filter((c) => c.nationId === 0 && c.job === 'merchant').length;
+      const effStalls = Math.max(completedMarkets.length, merchants);
+      let connectedMarkets = 0;
+      for (const mk of completedMarkets) {
+        if (this.isBuildingRoadConnected(mk)) connectedMarkets++;
+      }
+      const roadAvgMult = 1 + (connectedMarkets / completedMarkets.length) * 0.15;
+      const marketGoldDay = Math.round(effStalls * (12 + playerEra * 5) * roadAvgMult);
+      b.gold.incomePerDay += marketGoldDay;
+      b.gold.sources.push({
+        label: `市場の商い（市場${completedMarkets.length}軒・商人${merchants}人）`,
+        amountPerDay: marketGoldDay,
+        detail: `1軒・1人ごとに金貨+${12 + playerEra * 5}/日（街道接続で+15%）`,
+      });
+    }
+    let activeTradePartners = 0;
+    for (const nat of this.nations) {
+      if (nat.id === 0 || nat.defeated) continue;
+      const rel = this.ensureDiplomaticRelation(0, nat.id);
+      if (rel.tradeActive && !findActiveWar(this.wars, 0, nat.id)) {
+        activeTradePartners++;
+      }
+    }
+    if (activeTradePartners > 0) {
+      const caravanGoldDay = activeTradePartners * (24 + playerEra * 8);
+      b.gold.incomePerDay += caravanGoldDay;
+      b.gold.sources.push({
+        label: `交易協定・商隊往来（${activeTradePartners}か国）`,
+        amountPerDay: caravanGoldDay,
+        detail: '商隊が相手国と往来し、金貨と相手国の特産資源をもたらします',
+      });
+    }
+    if (completedMarkets.length === 0 && activeTradePartners === 0) {
+      b.gold.sources.push({
+        label: '市場・交易（未開始）',
+        amountPerDay: 0,
+        detail: '市場を建てるか外交タブで交易協定を結ぶと金貨と特産品が得られます',
+      });
+    }
 
     (Object.keys(b) as ResourceKey[]).forEach((k) => {
       b[k].netPerDay = b[k].incomePerDay - b[k].expensePerDay;
@@ -8620,8 +8991,12 @@ export class GameEngine {
       }
     }
 
-    // 建物破壊時は全経路を再構築
-    this.invalidateAllCitizenRoutes();
+    // 建物破壊時は破壊された建物の範囲（宮廷陥落時は全体）の経路を再構築
+    if (isCapital || b.type === 'office') {
+      this.invalidateAllCitizenRoutes();
+    } else {
+      this.invalidateRoutesInRect(b.originX, b.originZ, b.originX + bSpan.spanX - 1, b.originZ + bSpan.spanZ - 1, 'obstacle');
+    }
 
     // === 仕様書6：宮廷破壊による滅亡・譲渡・勝敗 ===
     if (isCapital) {
@@ -8973,7 +9348,6 @@ export class GameEngine {
       const fStats = getEraBuildingStats('fishery', bEra);
       const eraBonus = this.getNationEraBonus(b.nationId);
       const roadEff = this.getBuildingRoadEfficiencyMult(b);
-      const goldenMult = this.getGoldenAgeMult(b.nationId);
       this.syncFisheryBoatMeshes(b);
       if (!b.fishingBoats) continue;
 
@@ -8985,7 +9359,7 @@ export class GameEngine {
         }
 
         if (boat.phase === 'sailing') {
-          boat.tripTimerHours += dtHours * this.getNationWorkSpeedMult(boat.nationId) * goldenMult;
+          boat.tripTimerHours += dtHours * this.getNationWorkSpeedMult(boat.nationId);
           const dx = boat.targetX - boat.x;
           const dz = boat.targetZ - boat.z;
           const dist = Math.hypot(dx, dz);
@@ -9481,7 +9855,6 @@ export class GameEngine {
         this.awardCitizenXp(attacker, 20);
         if (attacker.nationId === 0) {
           this.civStats.enemiesDefeated += 1;
-          this.addGoldenAgeProgress(10);
           this.spawnWorldPopup(
             attacker.rig.root.position.x,
             attacker.rig.root.position.y + 1.75,
@@ -9525,7 +9898,6 @@ export class GameEngine {
               this.awardCitizenXp(attacker, 15);
               if (attacker.nationId === 0) {
                 this.civStats.enemiesDefeated += 1;
-                this.addGoldenAgeProgress(8);
               }
             }
             cleaved++;
@@ -9968,7 +10340,7 @@ export class GameEngine {
       this.buildingGroup.add(built.group);
       this.buildingMeshes.set(id, built.group);
     } else {
-      const scaffold = buildScaffolding(Math.max(span.spanX, span.spanZ), this.sharedMats);
+      const scaffold = buildScaffolding(Math.max(span.spanX, span.spanZ), this.sharedMats, undefined, buildEra);
       scaffold.position.set(wx, found.h, wz);
       scaffold.rotation.y = rotY;
       this.tagBuildingMeshes(scaffold, id);
@@ -10000,15 +10372,13 @@ export class GameEngine {
     // ver.0.31：自然道路形成を廃止し、建設時に宮廷または最寄りの完成済み役所へできる限り直線的に道を計画
     this.planStraightRoadToNearestHub(nation, inst);
     this.rescueTrappedCitizens();
-    for (const c of this.citizens) {
-      this.clearCitizenRoute(c);
-    }
+    this.invalidateRoutesInRect(found.x, found.z, found.x + span.spanX - 1, found.z + span.spanZ - 1, 'obstacle');
     this.syncCitizenHomesAndJobs();
     nation.lastActionText = `${cfg.shortName}を建設`;
     return true;
   }
 
-  /** ver.0.31：建物を宮廷または最寄りの完成済み役所へ、できる限り直線的な4方向ステップで道・橋を敷設 */
+  /** Ver.0.34：都市計画の幹線・街区道路を優先敷設し、新設建物の入口から最寄りの道路/拠点へ端正な直角L字支線で接続 */
   private planStraightRoadToNearestHub(
     nation: NationState,
     building: BuildingInstance,
@@ -10040,8 +10410,10 @@ export class GameEngine {
       building.sizeX,
       building.sizeZ
     );
-    const tx0 = building.originX + Math.floor(bSpan.spanX / 2);
-    const tz0 = building.originZ + Math.floor(bSpan.spanZ / 2);
+    const ent = getBuildingEntranceWorld(building, this.map.size);
+    const tx0 = Math.max(2, Math.min(this.map.size - 3, Math.floor(ent.outsideWx + this.map.size / 2)));
+    const tz0 = Math.max(2, Math.min(this.map.size - 3, Math.floor(ent.outsideWz + this.map.size / 2)));
+
     let bestHub = hubs[0];
     let bestDist = Infinity;
     let hxBest = tx0;
@@ -10058,49 +10430,80 @@ export class GameEngine {
         hzBest = hz;
       }
     }
-    if (this.areBuildingsConnectedByRoad(bestHub, building)) return false;
 
     const size = this.map.size;
     const roadCost = GAME_CONFIG.buildings.road.cost.wood ?? 6;
     const bridgeCost = GAME_CONFIG.buildings.bridge.cost.wood ?? 12;
-    let cx = tx0;
-    let cz = tz0;
-    let dx = Math.abs(hxBest - cx);
-    let dz = Math.abs(hzBest - cz);
-    const sx = cx < hxBest ? 1 : cx > hxBest ? -1 : 0;
-    const sz = cz < hzBest ? 1 : cz > hzBest ? -1 : 0;
-    let err = dx - dz;
     let builtAny = false;
-    const maxSteps = dx + dz + 2;
-    for (let step = 0; step < maxSteps && (cx !== hxBest || cz !== hzBest); step++) {
-      // ブレゼンハム風の4方向ステップで、斜めでも最も直線に近い折れ線を作る
-      if (err >= 0 && cx !== hxBest) {
-        cx += sx;
-        err -= dz;
-      } else if (cz !== hzBest) {
-        cz += sz;
-        err += dx;
-      } else if (cx !== hxBest) {
-        cx += sx;
+    let builtBridge = false;
+
+    // 1. 都市計画の幹線・街区道路（townPlan.roads）から、本建物または首都に近い未舗装タイルを最大14マス計画通り整備
+    if (nation.townPlan && nation.townPlan.roads.length > 0) {
+      const planRoads = nation.townPlan.roads
+        .filter((r) => {
+          if (!inBounds(r.tx, r.tz, size)) return false;
+          const t = this.map!.tiles[getTileIndex(r.tx, r.tz, size)];
+          if (t.road !== 'none' || t.buildingId !== null || this.isMountainOrSnowTile(t)) return false;
+          const dBld = Math.hypot(r.tx - tx0, r.tz - tz0);
+          const dHub = Math.hypot(r.tx - hxBest, r.tz - hzBest);
+          return dBld <= Math.max(12, bestDist + 4) && dHub <= Math.max(18, bestDist + 6);
+        })
+        .sort((a, b) => {
+          const aMain = a.isMain ? -8 : 0;
+          const bMain = b.isMain ? -8 : 0;
+          const da = Math.hypot(a.tx - tx0, a.tz - tz0) + aMain;
+          const db = Math.hypot(b.tx - tx0, b.tz - tz0) + bMain;
+          return da - db;
+        });
+
+      let laid = 0;
+      for (const pr of planRoads) {
+        if (laid >= 14) break;
+        const t = this.map.tiles[getTileIndex(pr.tx, pr.tz, size)];
+        const isWater = t.biome === 'water' || t.isRiver;
+        if (isWater && !t.isRiver) continue; // 海への無駄な橋は禁止
+        const cost = isWater ? bridgeCost : roadCost;
+        if (!freeCost && nation.resources.wood < cost) break;
+        if (!freeCost) this.deductFromNationStorage(nation.id, 'wood', cost);
+        t.road = isWater ? 'bridge' : 'road';
+        if (isWater) builtBridge = true;
+        t.roadNationId = nation.id;
+        this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
+        builtAny = true;
+        laid++;
       }
-      if (!inBounds(cx, cz, size)) continue;
-      const t = this.map.tiles[getTileIndex(cx, cz, size)];
-      if (t.buildingId !== null || t.road !== 'none' || this.isMountainOrSnowTile(t)) continue;
-      const isWater = t.biome === 'water' || t.isRiver;
-      const cost = isWater ? bridgeCost : roadCost;
-      if (!freeCost && nation.resources.wood < cost) break;
-      if (!freeCost) {
-        this.deductFromNationStorage(nation.id, 'wood', cost);
-      }
-      t.road = isWater ? 'bridge' : 'road';
-      t.roadNationId = nation.id;
-      this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
-      builtAny = true;
     }
+
+    // 2. 新設建物の入口から最寄りの既存道路タイル（なければ最寄り拠点）へ端正な直角L字支線で接続
+    if (!this.areBuildingsConnectedByRoad(bestHub, building)) {
+      let targetX = hxBest;
+      let targetZ = hzBest;
+      let nearestRoadDist = bestDist;
+      const searchR = Math.min(20, Math.ceil(bestDist));
+      for (let dz = -searchR; dz <= searchR; dz++) {
+        for (let dx = -searchR; dx <= searchR; dx++) {
+          const rx = tx0 + dx;
+          const rz = tz0 + dz;
+          if (!inBounds(rx, rz, size)) continue;
+          const rt = this.map.tiles[getTileIndex(rx, rz, size)];
+          if (rt.road === 'none' || rt.roadNationId !== nation.id) continue;
+          const d = Math.hypot(dx, dz);
+          if (d < nearestRoadDist) {
+            nearestRoadDist = d;
+            targetX = rx;
+            targetZ = rz;
+          }
+        }
+      }
+      const spurOk = this.buildLShapedRoadBetween(tx0, tz0, targetX, targetZ, nation.id, freeCost);
+      if (spurOk) builtAny = true;
+    }
+
+    void bSpan;
     if (builtAny) {
       this.terrainVisuals?.rebuildRoads();
       this.recomputeTileDevelopment();
-      this.invalidateAllCitizenRoutes();
+      this.invalidateRoutesInRect(0, 0, 0, 0, builtBridge ? 'bridge' : 'road');
       return true;
     }
     return false;
@@ -10195,6 +10598,7 @@ export class GameEngine {
     if (!chosen || chosen.length === 0) return false;
 
     let builtAny = false;
+    let builtBridge = false;
     for (const p of chosen) {
       const t = this.map.tiles[getTileIndex(p.tx, p.tz, size)];
       if (t.buildingId !== null || t.road !== 'none') continue;
@@ -10205,6 +10609,7 @@ export class GameEngine {
         this.deductFromNationStorage(nationId, 'wood', cost);
       }
       t.road = isWater ? 'bridge' : 'road';
+      if (isWater) builtBridge = true;
       t.roadNationId = nationId;
       this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
       builtAny = true;
@@ -10213,7 +10618,7 @@ export class GameEngine {
     if (builtAny) {
       this.terrainVisuals?.rebuildRoads();
       this.recomputeTileDevelopment();
-      this.invalidateAllCitizenRoutes();
+      this.invalidateRoutesInRect(0, 0, 0, 0, builtBridge ? 'bridge' : 'road');
     }
     return builtAny;
   }
@@ -10300,6 +10705,7 @@ export class GameEngine {
     pathTiles.reverse();
 
     let builtAny = false;
+    let builtBridge = false;
     for (const idx of pathTiles) {
       const t = this.map.tiles[idx];
       if (t.buildingId !== null || t.road !== 'none') continue;
@@ -10310,6 +10716,7 @@ export class GameEngine {
         this.deductFromNationStorage(nation.id, 'wood', cost);
       }
       t.road = isWater ? 'bridge' : 'road';
+      if (isWater) builtBridge = true;
       t.roadNationId = nation.id;
       this.terrainVisuals?.clearDecorInRect(t.x, t.z, 1);
       builtAny = true;
@@ -10317,7 +10724,7 @@ export class GameEngine {
     if (builtAny) {
       this.terrainVisuals?.rebuildRoads();
       this.recomputeTileDevelopment();
-      this.invalidateAllCitizenRoutes();
+      this.invalidateRoutesInRect(0, 0, 0, 0, builtBridge ? 'bridge' : 'road');
       return true;
     }
     return false;
@@ -10352,7 +10759,7 @@ export class GameEngine {
     }
     if (builtCount > 0) {
       this.terrainVisuals?.rebuildRoads();
-      this.invalidateAllCitizenRoutes();
+      this.invalidateRoutesInRect(0, 0, 0, 0, 'bridge');
       nation.lastActionText = `橋を${builtCount}マス建設`;
     }
     return true;
@@ -10392,10 +10799,19 @@ export class GameEngine {
     const surplus = mySoldiers.length - rTable.garrisonKeep;
     if (surplus <= 0) return false;
 
-    const candidates: Array<{ targetNation: NationState; targetCap: BuildingInstance; dist: number; seen: number }> = [];
+    const candidates: Array<{
+      targetNation: NationState;
+      targetCap: BuildingInstance;
+      dist: number;
+      seen: number;
+      topReason: WarReasonEntry | null;
+      cbScore: number;
+    }> = [];
     for (const other of this.nations) {
       if (other.id === nation.id || other.defeated) continue;
       if (hasTrucePair(this.truces, nation.id, other.id, this.totalGameHours)) continue;
+      const rel = this.ensureDiplomaticRelation(nation.id, other.id);
+      if (rel.allianceActive || rel.nonAggressionUntilHours > this.totalGameHours) continue;
       const oCap = this.buildings.find((b) => b.nationId === other.id && b.type === 'capital');
       if (!oCap) continue;
       const oc = this.getBuildingWorldCenter(oCap);
@@ -10407,18 +10823,41 @@ export class GameEngine {
           : Boolean(other.invasionActive);
       const ratio = targetDeployed ? rTable.ratioWhenTargetDeployed : rTable.ratio;
       if (surplus < Math.ceil(seenCount * ratio)) continue;
-      candidates.push({ targetNation: other, targetCap: oCap, dist, seen: seenCount });
+      const reasons = this.computeNationCasusBelli(nation.id, other.id, dayIndex);
+      const topReason = reasons[0] ?? null;
+      const cbScore = topReason?.score ?? 0;
+      // 友好・交易中で大義が乏しい相手には無闇に攻め込まない
+      if (!forceAttempt && rel.score >= 25 && cbScore < 72) continue;
+      if (!forceAttempt && cbScore < 24 && rel.score > -20) continue;
+      candidates.push({
+        targetNation: other,
+        targetCap: oCap,
+        dist,
+        seen: seenCount,
+        topReason,
+        cbScore,
+      });
     }
     if (candidates.length === 0) return false;
     const targetPref = preferredTargetId ?? nation.stoneTargetNationId ?? null;
     candidates.sort((a, b) => {
       const aPref = targetPref !== null && a.targetNation.id === targetPref ? -10000 : 0;
       const bPref = targetPref !== null && b.targetNation.id === targetPref ? -10000 : 0;
-      return (aPref + a.dist + a.seen * 6) - (bPref + b.dist + b.seen * 6);
+      // 大義・開戦理由スコアが強い相手ほど優先的に狙う
+      const aScore = aPref + a.dist + a.seen * 5 - a.cbScore * 1.4;
+      const bScore = bPref + b.dist + b.seen * 5 - b.cbScore * 1.4;
+      return aScore - bScore;
     });
 
     const spotFrom = getCapitalGateExteriorSpots(myCap, this.map.size)[0];
-    let chosen: { targetNation: NationState; targetCap: BuildingInstance; dist: number; seen: number } | null = null;
+    let chosen: {
+      targetNation: NationState;
+      targetCap: BuildingInstance;
+      dist: number;
+      seen: number;
+      topReason: WarReasonEntry | null;
+      cbScore: number;
+    } | null = null;
     for (const cand of candidates) {
       const route = findAttackRouteToBuilding(
         this.map,
@@ -10491,7 +10930,10 @@ export class GameEngine {
     nation.attackFormation = atkForm;
     nation.attackMarchStyle = atkMarchStyle;
 
-    this.declareWar(nation.id, chosen.targetNation.id);
+    const casusLabel = chosen.topReason
+      ? `【${chosen.topReason.severityLabel}】${chosen.topReason.label}`
+      : undefined;
+    this.declareWar(nation.id, chosen.targetNation.id, casusLabel);
     const activeW = findActiveWar(this.wars, nation.id, chosen.targetNation.id);
     if (activeW) {
       activeW.startedByNationId = nation.id;
@@ -10513,7 +10955,8 @@ export class GameEngine {
     });
 
     const styleName = GAME_CONFIG.marchStyles[atkMarchStyle].name;
-    const reasonText = `兵力${mySoldiers.length}名（余剰${sendCount}名）で「${styleName}」を編成し、${chosen.targetNation.name}の${GAME_CONFIG.buildings[firstBld.type].shortName}へ侵攻。`;
+    const cbPrefix = casusLabel ? `大義「${casusLabel}」を掲げ、` : '';
+    const reasonText = `${cbPrefix}兵力${mySoldiers.length}名（余剰${sendCount}名）で「${styleName}」を編成し、${chosen.targetNation.name}の${GAME_CONFIG.buildings[firstBld.type].shortName}へ侵攻。`;
     this.pushEnemyActionLog(
       nation,
       '侵攻',
@@ -11132,7 +11575,7 @@ export class GameEngine {
     }
   }
 
-  private declareWar(a: number, b: number): WarState | null {
+  private declareWar(a: number, b: number, reasonLabel?: string): WarState | null {
     if (a === b) return null;
     if (hasTrucePair(this.truces, a, b, this.totalGameHours)) return null;
     const existing = findActiveWar(this.wars, a, b);
@@ -11149,12 +11592,23 @@ export class GameEngine {
       plunderedTotal: 0,
     };
     this.wars.push(war);
+    // 外交関係の破棄・悪化
+    const rel = this.ensureDiplomaticRelation(a, b);
+    rel.tradeActive = false;
+    rel.allianceActive = false;
+    rel.nonAggressionUntilHours = 0;
+    rel.score = clampRelationScore(rel.score - 45);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    // 両国間の商隊を即時撤収
+    this.removeCaravansBetween(a, b);
+
     const natA = this.nations.find((n) => n.id === a);
     const natB = this.nations.find((n) => n.id === b);
-    const msg = `${natA?.name ?? '国'}が${natB?.name ?? '国'}に開戦を布告！`;
+    const reasonSuffix = reasonLabel ? `（理由：${reasonLabel}）` : '';
+    const msg = `${natA?.name ?? '国'}が${natB?.name ?? '国'}に開戦を布告！${reasonSuffix}`;
     this.addChronicle('開戦', msg, '#ef4444');
-    if (natA) this.recordNationEvent(natA, `${natB?.name ?? '相手国'}と開戦`);
-    if (natB) this.recordNationEvent(natB, `${natA?.name ?? '相手国'}から開戦された`);
+    if (natA) this.recordNationEvent(natA, `${natB?.name ?? '相手国'}と開戦${reasonSuffix}`);
+    if (natB) this.recordNationEvent(natB, `${natA?.name ?? '相手国'}から開戦された${reasonSuffix}`);
     // 開戦時は相手の宮廷情報だけ更新し、当事国の兵士のみ経路を再評価（全住民の経路破棄によるスパイクを解消）
     this.refreshIntelForPair(a, b, '開戦');
     this.refreshIntelForPair(b, a, '開戦');
@@ -11164,6 +11618,56 @@ export class GameEngine {
       }
     }
     this.queueWarUpdateEvent(msg);
+
+    // 同盟救援の発動（防衛側bに同盟国がいれば参戦またはプレイヤーへ救援要請使者）
+    for (const ally of this.nations) {
+      if (ally.defeated || ally.id === a || ally.id === b) continue;
+      const allyRel = this.ensureDiplomaticRelation(ally.id, b);
+      if (!allyRel.allianceActive) continue;
+      if (findActiveWar(this.wars, ally.id, a) || hasTrucePair(this.truces, ally.id, a, this.totalGameHours)) {
+        continue;
+      }
+      if (ally.id === 0) {
+        if (!this.activeWorldEvent) {
+          this.activeWorldEvent = {
+            id: `ev_${this.worldEventSeq++}`,
+            kind: 'envoy',
+            title: `同盟国・${natB?.name ?? '同盟国'}からの救援要請`,
+            senderName: natB?.name ?? '同盟国',
+            senderColor: natB?.borderColor ?? '#38bdf8',
+            fromNationId: b,
+            reasonTag: '同盟義理・必然',
+            body: `${natA?.name ?? '敵国'}が我が同盟国${natB?.name ?? ''}へ侵攻しました！同盟の誓いに従い参戦しますか？`,
+            createdAtHours: this.totalGameHours,
+            expiresAtHours: this.totalGameHours + 48,
+            payload: { targetNationId: a, allyNationId: b },
+            choices: [
+              {
+                id: 'honor_alliance',
+                label: `${natA?.name ?? '敵国'}へ参戦する`,
+                hint: '同盟を堅持し友好+20・義戦として開戦',
+                tone: 'military',
+              },
+              {
+                id: 'send_aid_only',
+                label: '兵糧60のみ援軍送付（不参戦）',
+                hint: '戦争を回避し友好維持（同盟は維持）',
+                tone: 'economic',
+              },
+              {
+                id: 'break_alliance',
+                label: '参戦を断り同盟を破棄する',
+                hint: '安全確保・相手との同盟解消・友好-35',
+                tone: 'neutral',
+              },
+            ],
+          };
+        }
+      } else {
+        this.declareWar(ally.id, a, `同盟国${natB?.name ?? ''}への救援大義`);
+      }
+    }
+
     this.snapshotDirty = true;
     return war;
   }
@@ -11582,17 +12086,19 @@ export class GameEngine {
     this.emitSnapshot(true);
   }
 
-  public declarePlayerWar(targetNationId: number): void {
+  public declarePlayerWar(targetNationId: number, reasonLabel?: string): void {
     if (targetNationId === 0) return;
     if (hasTrucePair(this.truces, 0, targetNationId, this.totalGameHours)) {
       this.showToast('停戦期間中のため開戦できません。', 'error');
       gameAudio.play('ui_invalid', 'GameEngine.declarePlayerWar(停戦中)');
       return;
     }
-    const w = this.declareWar(0, targetNationId);
+    const reasons = this.computeNationCasusBelli(0, targetNationId, Math.floor(this.totalGameHours / 24));
+    const chosenReason = reasonLabel || (reasons[0] ? `【${reasons[0].severityLabel}】${reasons[0].label}` : '覇権争い');
+    const w = this.declareWar(0, targetNationId, chosenReason);
     if (w) {
       gameAudio.play('mil_deploy', 'GameEngine.declarePlayerWar');
-      this.showToast(`${this.nationNameById(targetNationId)}へ開戦を布告しました！`, 'info');
+      this.showToast(`${this.nationNameById(targetNationId)}へ開戦を布告しました！（${chosenReason}）`, 'info');
     }
     this.emitSnapshot(true);
   }
@@ -11615,6 +12121,1039 @@ export class GameEngine {
     if (accept) this.acceptPeaceProposal(proposalId);
     else this.rejectPeaceProposal(proposalId);
     this.emitSnapshot(true);
+  }
+
+  // === Ver.0.34：外交・交易・商隊・開戦事由・天下出来事 ===
+
+  private initDiplomaticStateForCurrentNations(): void {
+    this.nationSpecialties.clear();
+    for (const n of this.nations) {
+      this.nationSpecialties.set(n.id, computeNationSpecialty(this.map, n));
+    }
+    for (let i = 0; i < this.nations.length; i++) {
+      for (let j = i + 1; j < this.nations.length; j++) {
+        this.ensureDiplomaticRelation(this.nations[i].id, this.nations[j].id);
+      }
+    }
+  }
+
+  private ensureNationSpecialty(nation: NationState): NationSpecialtyProfile {
+    let sp = this.nationSpecialties.get(nation.id);
+    if (!sp) {
+      sp = computeNationSpecialty(this.map, nation);
+      this.nationSpecialties.set(nation.id, sp);
+    }
+    return sp;
+  }
+
+  private ensureDiplomaticRelation(a: number, b: number): DiplomaticRelation {
+    const key = makeDiplomaticPairKey(a, b);
+    let rel = this.diplomaticRelations.get(key);
+    if (!rel) {
+      const natA = this.nations.find((n) => n.id === a);
+      const natB = this.nations.find((n) => n.id === b);
+      // 初期好感度：性格相性で少し個性を出す（猛将はやや強硬、守将・知将は穏健）
+      let initScore = 0;
+      const pA = natA?.rulePersonality;
+      const pB = natB?.rulePersonality;
+      if (pA === '猛将' || pB === '猛将') initScore -= 8;
+      if (pA === '謀将' || pB === '謀将') initScore -= 5;
+      if (pA === '守将' || pB === '守将') initScore += 8;
+      if (pA === '知将' || pB === '知将') initScore += 5;
+      rel = {
+        pairKey: key,
+        nationA: Math.min(a, b),
+        nationB: Math.max(a, b),
+        score: initScore,
+        tradeActive: false,
+        tradeStartedAtHours: 0,
+        allianceActive: false,
+        nonAggressionUntilHours: 0,
+        lastDiplomacyHours: 0,
+      };
+      this.diplomaticRelations.set(key, rel);
+    }
+    return rel;
+  }
+
+  private getNationResourcesMap(nationId: number): Record<ResourceKey, number> {
+    if (nationId === 0) return this.resources;
+    const nat = this.nations.find((n) => n.id === nationId);
+    return nat?.resources ?? { gold: 0, food: 0, wood: 0, stone: 0 };
+  }
+
+  private computeNationCivScoreQuick(nationId: number): number {
+    const era = this.getNationEra(nationId);
+    const pop = this.citizens.filter((c) => c.nationId === nationId).length;
+    const sol = this.citizens.filter((c) => c.nationId === nationId && c.job === 'soldier').length;
+    const bld = this.buildings.filter((b) => b.nationId === nationId && b.completed).length;
+    return era * 120 + pop * 10 + sol * 18 + bld * 25;
+  }
+
+  private computeNationCasusBelli(
+    actorId: number,
+    targetId: number,
+    dayIndex = Math.floor(this.totalGameHours / 24)
+  ): WarReasonEntry[] {
+    const actor = this.nations.find((n) => n.id === actorId);
+    const target = this.nations.find((n) => n.id === targetId);
+    if (!actor || !target || actor.defeated || target.defeated) return [];
+    const rel = this.ensureDiplomaticRelation(actorId, targetId);
+    const actorBlds = this.buildings.filter((b) => b.nationId === actorId && b.completed);
+    const targetBlds = this.buildings.filter((b) => b.nationId === targetId && b.completed);
+    const actorSoldiers = this.citizens.filter((c) => c.nationId === actorId && c.job === 'soldier').length;
+    const targetSoldiers = this.citizens.filter((c) => c.nationId === targetId && c.job === 'soldier').length;
+    const targetDeployed =
+      targetId === 0
+        ? this.citizens.some((c) => c.nationId === 0 && c.job === 'soldier' && c.isDeployed)
+        : Boolean(target.invasionActive);
+    let targetAttackingAlly = false;
+    for (const other of this.nations) {
+      if (other.id === actorId || other.id === targetId || other.defeated) continue;
+      if (
+        this.ensureDiplomaticRelation(actorId, other.id).allianceActive &&
+        Boolean(findActiveWar(this.wars, targetId, other.id))
+      ) {
+        targetAttackingAlly = true;
+        break;
+      }
+    }
+    return evaluateCasusBelli({
+      actor,
+      target,
+      actorEra: this.getNationEra(actorId),
+      targetEra: this.getNationEra(targetId),
+      actorResources: this.getNationResourcesMap(actorId),
+      targetResources: this.getNationResourcesMap(targetId),
+      actorSoldiers,
+      targetSoldiers,
+      targetDeployed,
+      actorCivScore: this.computeNationCivScoreQuick(actorId),
+      targetCivScore: this.computeNationCivScoreQuick(targetId),
+      actorBuildings: actorBlds,
+      targetBuildings: targetBlds,
+      relation: rel,
+      actorSpecialty: this.ensureNationSpecialty(actor),
+      targetSpecialty: this.ensureNationSpecialty(target),
+      nowHours: this.totalGameHours,
+      dayIndex,
+      targetAttackingAlly,
+    });
+  }
+
+  public toggleTradePact(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.tradeActive) {
+      rel.tradeActive = false;
+      rel.score = clampRelationScore(rel.score - 6);
+      this.removeCaravansBetween(0, targetNationId);
+      gameAudio.play('ui_cancel', 'GameEngine.toggleTradePact(解約)');
+      this.showToast(`${target.name}との交易協定を終了しました。`, 'info');
+      this.snapshotDirty = true;
+      this.emitSnapshot(true);
+      return true;
+    }
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      gameAudio.play('ui_invalid', 'GameEngine.toggleTradePact(交戦中)');
+      this.showToast('交戦中の相手とは交易協定を結べません。', 'error');
+      return false;
+    }
+    if (rel.score < -15) {
+      gameAudio.play('ui_invalid', 'GameEngine.toggleTradePact(関係悪化)');
+      this.showToast(`${target.name}との関係が悪く断られました（まず贈り物で関係を改善してください）。`, 'error');
+      return false;
+    }
+    rel.tradeActive = true;
+    rel.tradeStartedAtHours = this.totalGameHours;
+    rel.score = clampRelationScore(rel.score + 8);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    this.addChronicle('外交', `自国と${target.name}が交易協定を締結し、商隊の往来が始まった。`, '#eab308');
+    gameAudio.play('ui_confirm', 'GameEngine.toggleTradePact(締結)');
+    this.showToast(`${target.name}と交易協定を結びました！商隊が街道を往来します。`, 'success');
+    this.trySpawnTradeCaravan(0, targetNationId);
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public executeSpotTrade(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    const player = this.nations.find((n) => n.id === 0);
+    if (!target || !player) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      gameAudio.play('ui_invalid', 'GameEngine.executeSpotTrade(交戦中)');
+      this.showToast('交戦中は交易できません。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.score < -30) {
+      gameAudio.play('ui_invalid', 'GameEngine.executeSpotTrade(敵対)');
+      this.showToast(`${target.name}は敵対しており取引を拒みました。`, 'error');
+      return false;
+    }
+    const deal = computeSpotTradeDeal(
+      this.ensureNationSpecialty(player),
+      this.ensureNationSpecialty(target),
+      rel.score,
+      this.getNationEra(targetNationId)
+    );
+    if ((this.resources[deal.offerResource] ?? 0) < deal.offerAmount) {
+      gameAudio.play('ui_invalid', 'GameEngine.executeSpotTrade(資源不足)');
+      this.showToast(
+        `${RESOURCE_KEY_JP[deal.offerResource]}が不足しています（必要：${deal.offerAmount}）。`,
+        'error'
+      );
+      return false;
+    }
+    this.deductFromNationStorage(0, deal.offerResource, deal.offerAmount);
+    this.depositToNationStorage(targetNationId, deal.offerResource, deal.offerAmount);
+    this.depositToNationStorage(0, deal.receiveResource, deal.receiveAmount);
+    rel.score = clampRelationScore(rel.score + 5);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    const pCap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
+    if (pCap) {
+      const c = this.getBuildingWorldCenter(pCap);
+      this.spawnWorldPopup(
+        c.wx,
+        pCap.baseHeight + 2.4,
+        c.wz,
+        `交易 +${deal.receiveAmount}${RESOURCE_KEY_JP[deal.receiveResource]}`,
+        '#fde047',
+        deal.receiveResource === 'gold' ? 'gold' : deal.receiveResource === 'food' ? 'food' : deal.receiveResource === 'stone' ? 'stone' : 'wood'
+      );
+    }
+    gameAudio.play('ui_confirm', 'GameEngine.executeSpotTrade');
+    this.showToast(
+      `${target.name}と即時交易：${RESOURCE_KEY_JP[deal.offerResource]}${deal.offerAmount} → ${RESOURCE_KEY_JP[deal.receiveResource]}${deal.receiveAmount}（友好+5）`,
+      'success'
+    );
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public sendDiplomaticGift(targetNationId: number, res: ResourceKey): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    const giftAmt = 40;
+    if ((this.resources[res] ?? 0) < giftAmt) {
+      gameAudio.play('ui_invalid', 'GameEngine.sendDiplomaticGift(資源不足)');
+      this.showToast(`${RESOURCE_KEY_JP[res]}が${giftAmt}必要です。`, 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    const sp = this.ensureNationSpecialty(target);
+    const bonus = sp.scarceResource === res ? 22 : 14;
+    this.deductFromNationStorage(0, res, giftAmt);
+    this.depositToNationStorage(targetNationId, res, giftAmt);
+    rel.score = clampRelationScore(rel.score + bonus);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    gameAudio.play('ui_confirm', 'GameEngine.sendDiplomaticGift');
+    this.showToast(
+      `${target.name}へ${RESOURCE_KEY_JP[res]}${giftAmt}を贈呈しました（友好+${bonus}${sp.scarceResource === res ? '・好物!' : ''}）。`,
+      'success'
+    );
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public proposeNonAggression(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      this.showToast('交戦中は不可侵条約を結べません。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.score < 5) {
+      gameAudio.play('ui_invalid', 'GameEngine.proposeNonAggression');
+      this.showToast(`不可侵条約には友好度+5以上が必要です（現在 ${rel.score}）。`, 'error');
+      return false;
+    }
+    rel.nonAggressionUntilHours = Math.max(rel.nonAggressionUntilHours, this.totalGameHours + 12 * 24);
+    rel.score = clampRelationScore(rel.score + 8);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    this.addChronicle('外交', `自国と${target.name}が12日間の不可侵条約を締結した。`, '#38bdf8');
+    gameAudio.play('ui_confirm', 'GameEngine.proposeNonAggression');
+    this.showToast(`${target.name}と12日間の不可侵条約を締結しました！`, 'success');
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public proposeAlliance(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      this.showToast('交戦中は同盟を結べません。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    if (rel.allianceActive) {
+      rel.allianceActive = false;
+      rel.score = clampRelationScore(rel.score - 25);
+      this.addChronicle('外交', `自国が${target.name}との同盟を解消した。`, '#f59e0b');
+      gameAudio.play('ui_cancel', 'GameEngine.proposeAlliance(解消)');
+      this.showToast(`${target.name}との同盟を解消しました。`, 'info');
+      this.snapshotDirty = true;
+      this.emitSnapshot(true);
+      return true;
+    }
+    if (rel.score < 35) {
+      gameAudio.play('ui_invalid', 'GameEngine.proposeAlliance');
+      this.showToast(`同盟締結には友好度+35以上が必要です（現在 ${rel.score}）。`, 'error');
+      return false;
+    }
+    rel.allianceActive = true;
+    rel.tradeActive = true;
+    rel.score = clampRelationScore(rel.score + 12);
+    rel.lastDiplomacyHours = this.totalGameHours;
+    this.addChronicle('外交', `自国と${target.name}が軍事同盟を締結！相互防衛と交易を誓った。`, '#22c55e');
+    gameAudio.play('ui_confirm', 'GameEngine.proposeAlliance');
+    this.showToast(`${target.name}と同盟を締結しました！（相互防衛＆交易）`, 'success');
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public demandTribute(targetNationId: number): boolean {
+    if (targetNationId === 0) return false;
+    const target = this.nations.find((n) => n.id === targetNationId && !n.defeated);
+    if (!target) return false;
+    if (findActiveWar(this.wars, 0, targetNationId)) {
+      this.showToast('すでに交戦中です。', 'error');
+      return false;
+    }
+    const rel = this.ensureDiplomaticRelation(0, targetNationId);
+    const mySol = this.getPlayerSoldiersCount();
+    const targetSol = this.citizens.filter((c) => c.nationId === targetNationId && c.job === 'soldier').length;
+    const sp = this.ensureNationSpecialty(target);
+    const res = sp.surplusResource;
+    // 軍事力で圧倒していれば朝貢を受け入れることがある
+    if (mySol >= Math.max(6, Math.ceil(targetSol * 1.65)) && target.rulePersonality !== '猛将') {
+      const amt = 60;
+      const taken = this.deductFromNationStorage(targetNationId, res, amt);
+      const gain = Math.max(35, taken);
+      this.depositToNationStorage(0, res, gain);
+      rel.score = clampRelationScore(rel.score - 14);
+      rel.lastDiplomacyHours = this.totalGameHours;
+      this.addChronicle('外交', `${target.name}が自国の武威に屈し、${RESOURCE_KEY_JP[res]}${gain}を朝貢した。`, '#f59e0b');
+      gameAudio.play('ui_confirm', 'GameEngine.demandTribute(成功)');
+      this.showToast(`${target.name}が威圧に屈し、${RESOURCE_KEY_JP[res]}${gain}を献上しました！`, 'success');
+    } else {
+      rel.score = clampRelationScore(rel.score - 22);
+      rel.tributeRefusedBy = { ...(rel.tributeRefusedBy ?? {}), [targetNationId]: this.totalGameHours + 8 * 24 };
+      rel.lastDiplomacyHours = this.totalGameHours;
+      this.addChronicle('外交', `${target.name}が自国の朝貢要求を撥ねつけた！懲罰開戦の名分が成立。`, '#f97316');
+      gameAudio.play('ui_invalid', 'GameEngine.demandTribute(拒絶)');
+      this.showToast(`${target.name}が朝貢を拒絶！関係悪化（-22）＋開戦名分「朝貢拒絶の懲罰」を獲得。`, 'info');
+    }
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  public resolveWorldEvent(eventId: string, choiceId: string): void {
+    const ev = this.activeWorldEvent;
+    if (!ev || ev.id !== eventId) return;
+    this.activeWorldEvent = null;
+    const fromId = ev.fromNationId;
+    const fromNat = fromId !== undefined ? this.nations.find((n) => n.id === fromId) : undefined;
+
+    if (choiceId === 'honor_alliance' && ev.payload?.targetNationId !== undefined) {
+      const targetId = ev.payload.targetNationId;
+      if (fromId !== undefined) {
+        const rel = this.ensureDiplomaticRelation(0, fromId);
+        rel.score = clampRelationScore(rel.score + 20);
+      }
+      this.declareWar(0, targetId, `同盟国${fromNat?.name ?? ''}への救援大義`);
+      this.showToast(`同盟の義を守り、${this.nationNameById(targetId)}へ参戦しました！`, 'info');
+    } else if (choiceId === 'send_aid_only') {
+      const take = Math.min(60, Math.floor(this.resources.food));
+      if (take > 0) {
+        this.deductFromNationStorage(0, 'food', take);
+        if (fromId !== undefined) this.depositToNationStorage(fromId, 'food', take);
+      }
+      this.showToast(`同盟国へ兵糧${take}を援軍送付し、開戦を回避しました。`, 'info');
+    } else if (choiceId === 'break_alliance' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.allianceActive = false;
+      rel.score = clampRelationScore(rel.score - 35);
+      this.addChronicle('外交', `自国が${fromNat?.name ?? ''}の救援要請を断り同盟を破棄した。`, '#f97316');
+      this.showToast(`${fromNat?.name ?? '同盟国'}との同盟を破棄しました。`, 'info');
+    } else if (choiceId === 'accept_envoy_trade' && fromId !== undefined) {
+      this.toggleTradePact(fromId);
+    } else if (choiceId === 'accept_envoy_tribute' && fromId !== undefined && ev.payload?.resource && ev.payload.amount) {
+      const res = ev.payload.resource;
+      const amt = ev.payload.amount;
+      if (this.resources[res] >= amt) {
+        this.deductFromNationStorage(0, res, amt);
+        this.depositToNationStorage(fromId, res, amt);
+        const rel = this.ensureDiplomaticRelation(0, fromId);
+        rel.score = clampRelationScore(rel.score + 16);
+        rel.nonAggressionUntilHours = Math.max(rel.nonAggressionUntilHours, this.totalGameHours + 8 * 24);
+        this.showToast(`${fromNat?.name ?? '相手国'}へ${RESOURCE_KEY_JP[res]}${amt}を贈り、8日間の不可侵を得ました。`, 'info');
+      } else {
+        this.showToast(`${RESOURCE_KEY_JP[res]}が足りず要求に応じられませんでした。`, 'error');
+      }
+    } else if (choiceId === 'refuse_envoy_tribute' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.score = clampRelationScore(rel.score - 20);
+      rel.tributeRefusedBy = { ...(rel.tributeRefusedBy ?? {}), [0]: this.totalGameHours + 8 * 24 };
+      this.addChronicle('外交', `自国が${fromNat?.name ?? ''}からの貢物要求を撥ねつけた！緊張が高まっている。`, '#ef4444');
+      this.showToast(`${fromNat?.name ?? '相手国'}の要求を拒絶しました（関係-20・侵攻警戒）。`, 'info');
+    } else if (choiceId === 'accept_refugees') {
+      const costFood = Math.min(35, Math.floor(this.resources.food));
+      this.deductFromNationStorage(0, 'food', costFood);
+      const cap = this.buildings.find((b) => b.nationId === 0 && b.type === 'capital');
+      if (cap) {
+        const c = this.getBuildingWorldCenter(cap);
+        this.spawnCivilianActor(c.wx, cap.baseHeight, c.wz + 2.2, 0);
+        this.spawnCivilianActor(c.wx + 0.6, cap.baseHeight, c.wz + 2.6, 0);
+        this.syncCitizenHomesAndJobs();
+      }
+      this.addChronicle('内政', '流民を受け入れ、新たな領民2名が加わった。', '#22c55e');
+      this.showToast('流民を受け入れました！（人口+2・食糧消費）', 'success');
+    } else if (choiceId === 'turn_away_refugees') {
+      this.depositToNationStorage(0, 'gold', 30);
+      this.showToast('通行税のみ徴収し見送りました（金貨+30）。', 'info');
+    } else if (choiceId === 'hire_craftsman') {
+      if (this.resources.gold >= 50) {
+        this.deductFromNationStorage(0, 'gold', 50);
+        this.depositToNationStorage(0, 'wood', 65);
+        this.depositToNationStorage(0, 'stone', 55);
+        this.showToast('渡り棟梁の指導で資材備蓄が飛躍！（木材+65・石材+55）', 'success');
+      } else {
+        this.showToast('金貨50が不足していたため、見送りとなりました。', 'error');
+      }
+    } else if (choiceId === 'festival_feast') {
+      if (this.resources.food >= 40) {
+        this.deductFromNationStorage(0, 'food', 40);
+        for (const c of this.citizens) {
+          if (c.nationId === 0) {
+            c.fullness = 100;
+            if (c.job === 'soldier') this.awardCitizenXp(c, 20);
+          }
+        }
+        this.showToast('豊年祝宴を開催！全領民の満腹度が回復し兵士の士気・経験値が向上！', 'success');
+      } else {
+        this.showToast('食糧40が不足していました。', 'error');
+      }
+    } else if (choiceId === 'sell_surplus_harvest') {
+      this.depositToNationStorage(0, 'gold', 65);
+      this.depositToNationStorage(0, 'food', 35);
+      this.showToast('豊作の一部を換金しました（金貨+65・食糧+35）。', 'success');
+    } else if (choiceId === 'border_protest' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.score = clampRelationScore(rel.score - 12);
+      rel.tributeRefusedBy = { ...(rel.tributeRefusedBy ?? {}), [fromId]: this.totalGameHours + 8 * 24 };
+      this.showToast(`${fromNat?.name ?? '隣国'}へ厳重抗議し、開戦の名分を確保しました。`, 'info');
+    } else if (choiceId === 'border_deescalate' && fromId !== undefined) {
+      const rel = this.ensureDiplomaticRelation(0, fromId);
+      rel.score = clampRelationScore(rel.score + 12);
+      this.showToast(`${fromNat?.name ?? '隣国'}と国境線を調整し緊張を和らげました（友好+12）。`, 'success');
+    } else {
+      this.showToast('使者を見送りました。', 'info');
+    }
+
+    gameAudio.play('ui_confirm', 'GameEngine.resolveWorldEvent');
+    this.snapshotDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  private removeCaravansBetween(a: number, b: number): void {
+    for (let i = this.tradeCaravans.length - 1; i >= 0; i--) {
+      const car = this.tradeCaravans[i];
+      if (
+        (car.fromNationId === a && car.toNationId === b) ||
+        (car.fromNationId === b && car.toNationId === a)
+      ) {
+        this.actorGroup.remove(car.rig.root);
+        car.rig.dispose();
+        this.tradeCaravans.splice(i, 1);
+      }
+    }
+  }
+
+  private getNationTradeHubWorld(nationId: number): { wx: number; wz: number; y: number } | null {
+    const market = this.buildings.find((b) => b.nationId === nationId && b.completed && b.type === 'market');
+    const hub = market ?? this.buildings.find((b) => b.nationId === nationId && b.type === 'capital');
+    if (!hub || !this.map) return null;
+    const ent = getBuildingEntranceWorld(hub, this.map.size);
+    return { wx: ent.outsideWx, wz: ent.outsideWz, y: hub.baseHeight };
+  }
+
+  private trySpawnTradeCaravan(fromNationId: number, toNationId: number): boolean {
+    if (!this.map || this.tradeCaravans.length >= 10) return false;
+    if (findActiveWar(this.wars, fromNationId, toNationId)) return false;
+    const existing = this.tradeCaravans.filter(
+      (c) =>
+        (c.fromNationId === fromNationId && c.toNationId === toNationId) ||
+        (c.fromNationId === toNationId && c.toNationId === fromNationId)
+    );
+    if (existing.length >= 1) return false;
+
+    const fromHub = this.getNationTradeHubWorld(fromNationId);
+    const toHub = this.getNationTradeHubWorld(toNationId);
+    if (!fromHub || !toHub) return false;
+
+    const pathRes = findPathWorld(this.map, fromHub.wx, fromHub.wz, toHub.wx, toHub.wz, {
+      maxRange: 210,
+      isGateBuilding: (bid) => {
+        const b = this.buildingByIdMap.get(bid);
+        return Boolean(b && (b.type === 'gate_small' || b.type === 'gate_large'));
+      },
+      canEnterBuildingTile: (bid, tx, tz) => {
+        const b = this.buildingByIdMap.get(bid);
+        if (!b || !this.map) return false;
+        return this.canEnterBuildingTile(bid, tx, tz);
+      },
+    });
+    if (!pathRes.reachable || pathRes.path.length < 2) return false;
+
+    const fromNat = this.nations.find((n) => n.id === fromNationId);
+    const toNat = this.nations.find((n) => n.id === toNationId);
+    if (!fromNat || !toNat) return false;
+    const palette = GAME_CONFIG.nations[fromNationId] ?? GAME_CONFIG.nations[0];
+    const rig = createHumanRig('merchant', palette.bannerHex, 'sword', 1, this.getNationEra(fromNationId));
+    rig.setCarrying(true);
+    rig.root.position.set(fromHub.wx, fromHub.y, fromHub.wz);
+    this.actorGroup.add(rig.root);
+
+    const toSpec = this.ensureNationSpecialty(toNat);
+    const eraBonus = Math.max(this.getNationEra(fromNationId), this.getNationEra(toNationId));
+    this.tradeCaravans.push({
+      id: `caravan_${this.caravanSeq++}`,
+      fromNationId,
+      toNationId,
+      rig,
+      x: fromHub.wx,
+      y: fromHub.y,
+      z: fromHub.wz,
+      rotY: 0,
+      phase: Math.random() * Math.PI * 2,
+      path: pathRes.path,
+      pathIndex: 0,
+      returning: false,
+      homeWx: fromHub.wx,
+      homeWz: fromHub.wz,
+      destWx: toHub.wx,
+      destWz: toHub.wz,
+      goodsResource: toSpec.surplusResource,
+      goodsAmount: 18 + eraBonus * 6,
+      goldValue: 22 + eraBonus * 8,
+      stalledHours: 0,
+    });
+    return true;
+  }
+
+  private stepDomesticMarketCommerce(dtHours: number): void {
+    this.domesticMarketGoldAccum += dtHours;
+    if (this.domesticMarketGoldAccum < 1.0) return;
+    const hours = this.domesticMarketGoldAccum;
+    this.domesticMarketGoldAccum = 0;
+
+    for (const nat of this.nations) {
+      if (nat.defeated) continue;
+      const markets = this.buildings.filter(
+        (b) => b.nationId === nat.id && b.completed && b.type === 'market'
+      );
+      if (markets.length === 0) continue;
+      const era = this.getNationEra(nat.id);
+      const merchants = this.citizens.filter((c) => c.nationId === nat.id && c.job === 'merchant').length;
+      const effStalls = Math.max(markets.length, merchants);
+      let connected = 0;
+      for (const mk of markets) {
+        if (this.isBuildingRoadConnected(mk)) connected++;
+      }
+      const roadMult = 1 + (connected / markets.length) * 0.15;
+      const goldEarned = (effStalls * (12 + era * 5) * roadMult * hours) / 24;
+      if (goldEarned > 0.05) {
+        this.depositToNationStorage(nat.id, 'gold', goldEarned, markets[0].id);
+      }
+    }
+  }
+
+  private stepTradeCaravans(dtSim: number, dtHours: number): void {
+    if (!this.map) return;
+    // 定期商隊出立（約8ゲーム時間ごと）
+    this.caravanSpawnAccumHours += dtHours;
+    if (this.caravanSpawnAccumHours >= 8) {
+      this.caravanSpawnAccumHours = 0;
+      for (const rel of this.diplomaticRelations.values()) {
+        if (!rel.tradeActive) continue;
+        const nA = this.nations.find((n) => n.id === rel.nationA && !n.defeated);
+        const nB = this.nations.find((n) => n.id === rel.nationB && !n.defeated);
+        if (!nA || !nB) continue;
+        if (findActiveWar(this.wars, nA.id, nB.id)) continue;
+        this.trySpawnTradeCaravan(nA.id, nB.id);
+      }
+    }
+
+    const speedPerSec = 2.65;
+    for (let i = this.tradeCaravans.length - 1; i >= 0; i--) {
+      const car = this.tradeCaravans[i];
+      // 戦争中の敵兵による商隊襲撃チェック
+      let raidedBy: CitizenActor | null = null;
+      for (const s of this.scratchSoldiers) {
+        if (s.nationId === car.fromNationId || s.nationId === car.toNationId) continue;
+        const warFrom = findActiveWar(this.wars, s.nationId, car.fromNationId);
+        const warTo = findActiveWar(this.wars, s.nationId, car.toNationId);
+        if (!warFrom && !warTo) continue;
+        if (Math.hypot(s.rig.root.position.x - car.x, s.rig.root.position.z - car.z) <= 2.4) {
+          raidedBy = s;
+          break;
+        }
+      }
+      if (raidedBy) {
+        const raiderId = raidedBy.nationId;
+        this.depositToNationStorage(raiderId, 'gold', car.goldValue);
+        this.depositToNationStorage(raiderId, car.goodsResource, car.goodsAmount);
+        this.awardCitizenXp(raidedBy, 15);
+        this.spawnWorldPopup(
+          car.x,
+          car.y + 1.4,
+          car.z,
+          `商隊略奪 +${car.goldValue}金`,
+          '#f97316',
+          'loot'
+        );
+        // 被害国に報復開戦事由を付与
+        for (const victimId of [car.fromNationId, car.toNationId]) {
+          if (victimId === raiderId) continue;
+          const rel = this.ensureDiplomaticRelation(victimId, raiderId);
+          rel.score = clampRelationScore(rel.score - 20);
+          rel.caravanRaidedBy = {
+            ...(rel.caravanRaidedBy ?? {}),
+            [raiderId]: this.totalGameHours + 10 * 24,
+          };
+        }
+        this.addChronicle(
+          '略奪',
+          `${this.nationNameById(raiderId)}の軍勢が${this.nationNameById(car.fromNationId)}・${this.nationNameById(car.toNationId)}間の交易商隊を襲撃！`,
+          '#f97316'
+        );
+        this.actorGroup.remove(car.rig.root);
+        car.rig.dispose();
+        this.tradeCaravans.splice(i, 1);
+        this.snapshotDirty = true;
+        continue;
+      }
+
+      const targetNode = car.path[car.pathIndex];
+      if (!targetNode) {
+        // 到着処理
+        if (!car.returning) {
+          // 相手国へ到着 → 双方に利益＆帰路へ
+          this.depositToNationStorage(car.toNationId, 'gold', Math.round(car.goldValue * 0.8));
+          const revPath = car.path.slice().reverse();
+          car.path = revPath;
+          car.pathIndex = 0;
+          car.returning = true;
+          if (car.toNationId === 0) {
+            this.spawnWorldPopup(
+              car.x,
+              car.y + 1.6,
+              car.z,
+              `商隊到着 +${Math.round(car.goldValue * 0.8)}金`,
+              '#fde047',
+              'gold'
+            );
+          }
+        } else {
+          // 本国帰還 → 金貨＋相手特産品＋友好度+2
+          this.depositToNationStorage(car.fromNationId, 'gold', car.goldValue);
+          this.depositToNationStorage(car.fromNationId, car.goodsResource, car.goodsAmount);
+          const rel = this.ensureDiplomaticRelation(car.fromNationId, car.toNationId);
+          rel.score = clampRelationScore(rel.score + 2);
+          if (car.fromNationId === 0) {
+            this.spawnWorldPopup(
+              car.x,
+              car.y + 1.6,
+              car.z,
+              `交易帰還 +${car.goldValue}金 / +${car.goodsAmount}${RESOURCE_KEY_JP[car.goodsResource]}`,
+              '#fde047',
+              'gold'
+            );
+          }
+          this.actorGroup.remove(car.rig.root);
+          car.rig.dispose();
+          this.tradeCaravans.splice(i, 1);
+          this.snapshotDirty = true;
+        }
+        continue;
+      }
+
+      const dx = targetNode.wx - car.x;
+      const dz = targetNode.wz - car.z;
+      const dist = Math.hypot(dx, dz);
+      // 道路・橋の上なら商隊は1.35倍速で滑らかに移動
+      const tx = Math.floor(car.x + this.map.size / 2);
+      const tz = Math.floor(car.z + this.map.size / 2);
+      const onRoad =
+        inBounds(tx, tz, this.map.size) &&
+        (this.map.tiles[getTileIndex(tx, tz, this.map.size)].road === 'road' ||
+          this.map.tiles[getTileIndex(tx, tz, this.map.size)].road === 'bridge');
+      const step = speedPerSec * (onRoad ? 1.35 : 0.9) * dtSim;
+      if (dist <= step + 0.08) {
+        car.x = targetNode.wx;
+        car.z = targetNode.wz;
+        car.pathIndex++;
+      } else {
+        car.x += (dx / dist) * step;
+        car.z += (dz / dist) * step;
+        car.rotY = Math.atan2(dx, dz);
+      }
+      car.y = this.getGroundHeightAtWorld(car.x, car.z, car.y);
+      car.phase += dtSim * 7.5;
+      car.rig.root.position.set(car.x, car.y, car.z);
+      car.rig.root.rotation.y = car.rotY;
+      car.rig.updateMotion(dtSim, 'walk', car.phase);
+    }
+  }
+
+  private stepAiDiplomacy(dayIndex: number): void {
+    // 1. AI同士の交易協定・同盟形成（自然な合従連衡）
+    const aliveAi = this.nations.filter((n) => !n.isPlayer && !n.defeated);
+    for (let i = 0; i < aliveAi.length; i++) {
+      for (let j = i + 1; j < aliveAi.length; j++) {
+        const a = aliveAi[i];
+        const b = aliveAi[j];
+        if (findActiveWar(this.wars, a.id, b.id)) continue;
+        const rel = this.ensureDiplomaticRelation(a.id, b.id);
+        const spA = this.ensureNationSpecialty(a);
+        const spB = this.ensureNationSpecialty(b);
+        // 特産資源が補完関係にあるAI同士は交易しやすい
+        const complementary =
+          spA.surplusResource === spB.scarceResource || spB.surplusResource === spA.scarceResource;
+        if (!rel.tradeActive && dayIndex >= 2 && rel.score >= -5 && (complementary || Math.random() < 0.14)) {
+          rel.tradeActive = true;
+          rel.tradeStartedAtHours = this.totalGameHours;
+          rel.score = clampRelationScore(rel.score + 8);
+          this.addChronicle('外交', `${a.name}と${b.name}が交易協定を結んだ。`, '#eab308');
+        } else if (rel.tradeActive && !rel.allianceActive && rel.score >= 38 && Math.random() < 0.12) {
+          rel.allianceActive = true;
+          this.addChronicle('外交', `${a.name}と${b.name}が軍事同盟を締結！勢力図が動き始めた。`, '#22c55e');
+        }
+      }
+    }
+
+    // 2. AIからプレイヤーへの使者・天下出来事イベント（期限切れ自動消去＋定期発生）
+    if (this.activeWorldEvent && this.totalGameHours >= this.activeWorldEvent.expiresAtHours) {
+      this.activeWorldEvent = null;
+      this.snapshotDirty = true;
+    }
+    if (!this.activeWorldEvent && this.totalGameHours >= this.nextWorldEventHour && dayIndex >= 2) {
+      this.nextWorldEventHour = this.totalGameHours + 34 + Math.floor(Math.random() * 20);
+      this.dispatchDynamicWorldEvent(dayIndex);
+    }
+  }
+
+  private dispatchDynamicWorldEvent(dayIndex: number): void {
+    const aliveAi = this.nations.filter((n) => !n.isPlayer && !n.defeated);
+    const roll = Math.random();
+
+    // 55%: 他国からの外交使者（交易打診・貢物要求・国境摩擦）
+    if (aliveAi.length > 0 && roll < 0.58) {
+      const sender = aliveAi[Math.floor(Math.random() * aliveAi.length)];
+      const rel = this.ensureDiplomaticRelation(0, sender.id);
+      const sp = this.ensureNationSpecialty(sender);
+      const atWar = Boolean(findActiveWar(this.wars, 0, sender.id));
+      if (!atWar) {
+        if (!rel.tradeActive && rel.score >= -10 && (sender.rulePersonality === '知将' || sender.rulePersonality === '守将' || Math.random() < 0.55)) {
+          this.activeWorldEvent = {
+            id: `ev_${this.worldEventSeq++}`,
+            kind: 'envoy',
+            title: `${sender.name}より通商使節が来訪`,
+            senderName: sender.name,
+            senderColor: sender.borderColor,
+            fromNationId: sender.id,
+            reasonTag: `特産：${sp.title}`,
+            body: `${sender.name}の使者が拝謁を求めています。「我が国は${RESOURCE_KEY_JP[sp.surplusResource]}に恵まれております。交易協定を結び、商隊を往来させませんか？」`,
+            createdAtHours: this.totalGameHours,
+            expiresAtHours: this.totalGameHours + 36,
+            choices: [
+              {
+                id: 'accept_envoy_trade',
+                label: '交易協定を結ぶ',
+                hint: `商隊が往来し金貨と${RESOURCE_KEY_JP[sp.surplusResource]}を獲得・友好+8`,
+                tone: 'economic',
+              },
+              {
+                id: 'dismiss_envoy',
+                label: '丁重に辞退する',
+                hint: '現状維持',
+                tone: 'neutral',
+              },
+            ],
+          };
+          this.snapshotDirty = true;
+          return;
+        }
+        if ((sender.rulePersonality === '猛将' || sender.rulePersonality === '謀将' || rel.score <= -5) && dayIndex >= 3) {
+          const reqRes: ResourceKey = sp.scarceResource;
+          const reqAmt = 45 + this.getNationEra(0) * 10;
+          this.activeWorldEvent = {
+            id: `ev_${this.worldEventSeq++}`,
+            kind: 'envoy',
+            title: `${sender.name}からの強硬な貢物要求`,
+            senderName: sender.name,
+            senderColor: sender.borderColor,
+            fromNationId: sender.id,
+            reasonTag: '危機・朝貢要求',
+            body: `${sender.name}の使者が傲慢な口調で迫っています。「${RESOURCE_KEY_JP[reqRes]}${reqAmt}を献上せよ。さすれば当面は兵を動かさぬ。」`,
+            createdAtHours: this.totalGameHours,
+            expiresAtHours: this.totalGameHours + 36,
+            payload: { resource: reqRes, amount: reqAmt },
+            choices: [
+              {
+                id: 'accept_envoy_tribute',
+                label: `${RESOURCE_KEY_JP[reqRes]}${reqAmt}を贈り和を保つ`,
+                hint: '8日間の不可侵を獲得・友好+16',
+                tone: 'diplomatic',
+              },
+              {
+                id: 'refuse_envoy_tribute',
+                label: '要求を撥ねつける',
+                hint: '資源を温存・関係-20（開戦リスク増）',
+                tone: 'military',
+              },
+            ],
+          };
+          this.snapshotDirty = true;
+          return;
+        }
+        this.activeWorldEvent = {
+          id: `ev_${this.worldEventSeq++}`,
+          kind: 'border',
+          title: `${sender.name}との国境小競り合い`,
+          senderName: sender.name,
+          senderColor: sender.borderColor,
+          fromNationId: sender.id,
+          reasonTag: '国境摩擦',
+          body: `${sender.name}との境界付近で猟師と樵が揉め事を起こしました。この一件をどう扱いますか？`,
+          createdAtHours: this.totalGameHours,
+          expiresAtHours: this.totalGameHours + 36,
+          choices: [
+            {
+              id: 'border_protest',
+              label: '厳重に抗議し名分を作る',
+              hint: '友好-12・相手への開戦事由を獲得',
+              tone: 'military',
+            },
+            {
+              id: 'border_deescalate',
+              label: '穏便に境界を調停する',
+              hint: '友好+12・平和を維持',
+              tone: 'diplomatic',
+            },
+          ],
+        };
+        this.snapshotDirty = true;
+        return;
+      }
+    }
+
+    // 42%: 内政・季節の天下出来事（間接的選択肢・5種バリエーション）
+    const domesticPick = Math.floor(Math.random() * 5);
+    if (domesticPick === 0) {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'domestic',
+        title: '戦乱を避けた流民の一団が来訪',
+        senderName: '領内報告',
+        senderColor: '#22c55e',
+        reasonTag: '内政選択',
+        body: '遠方から移住を望む流民が国境へ辿り着きました。食糧を分け与えて迎え入れれば労働力が増えます。',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'accept_refugees',
+            label: '食糧35を分け迎え入れる',
+            hint: '人口+2（人手不足の解消に有効）',
+            tone: 'economic',
+          },
+          {
+            id: 'turn_away_refugees',
+            label: '通行税のみ徴収し見送る',
+            hint: '金貨+30・食糧消費なし',
+            tone: 'neutral',
+          },
+        ],
+      };
+    } else if (domesticPick === 1) {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'domestic',
+        title: '渡りの名棟梁が技術指南を申し出',
+        senderName: '工匠ギルド',
+        senderColor: '#eab308',
+        reasonTag: '普請好機',
+        body: '諸国を巡る熟練の棟梁が、金貨50で伐採・採石の効率化と資材調達を請け負うと申し出ています。',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'hire_craftsman',
+            label: '金貨50で棟梁を雇う',
+            hint: '木材+65・石材+55を即時確保',
+            tone: 'economic',
+          },
+          {
+            id: 'dismiss_envoy',
+            label: '今回は見送る',
+            hint: '金貨を温存',
+            tone: 'neutral',
+          },
+        ],
+      };
+    } else if (domesticPick === 2) {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'domestic',
+        title: '露頭鉱脈の発見・山師の進言',
+        senderName: '採石奉行',
+        senderColor: '#94a3b8',
+        reasonTag: '資源発見',
+        body: '領内の山裾で良質な石脈と砂金が見つかりました。急ぎ人足を回して石材を掘り出すか、砂金を換金しますか？',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'hire_craftsman',
+            label: '金貨50を投じ大規模採掘',
+            hint: '木材+65・石材+55を一挙確保',
+            tone: 'economic',
+          },
+          {
+            id: 'turn_away_refugees',
+            label: '砂金のみ採取し国庫へ',
+            hint: 'コストなしで金貨+30',
+            tone: 'neutral',
+          },
+        ],
+      };
+    } else if (domesticPick === 3 && aliveAi.length >= 2) {
+      const a = aliveAi[0];
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'envoy',
+        title: `遠交近攻・${a.name}の密使`,
+        senderName: a.name,
+        senderColor: a.borderColor,
+        fromNationId: a.id,
+        reasonTag: '謀略・外交',
+        body: `${a.name}の密使が夜陰に乗じて訪れました。「貴国と友好を深め、他勢力へ備えたい」とのこと。応じますか？`,
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'border_deescalate',
+            label: '密約を交わし親善を深める',
+            hint: `${a.name}との友好+12（同盟・交易の布石）`,
+            tone: 'diplomatic',
+          },
+          {
+            id: 'border_protest',
+            label: '密使を追い返し警戒を強める',
+            hint: '相手への開戦事由を獲得・友好-12',
+            tone: 'military',
+          },
+        ],
+      };
+    } else {
+      this.activeWorldEvent = {
+        id: `ev_${this.worldEventSeq++}`,
+        kind: 'season',
+        title: '豊穣の兆し・収穫の使い道',
+        senderName: '郡代報告',
+        senderColor: '#f59e0b',
+        reasonTag: '季節の恵み',
+        body: '天候に恵まれ、田畑と里山に豊かな恵みがありました。民と祝宴を開くか、余剰を市場へ回しますか？',
+        createdAtHours: this.totalGameHours,
+        expiresAtHours: this.totalGameHours + 36,
+        choices: [
+          {
+            id: 'festival_feast',
+            label: '食糧40で祝宴を開く',
+            hint: '全領民の満腹度100%＋兵士の熟練度UP',
+            tone: 'military',
+          },
+          {
+            id: 'sell_surplus_harvest',
+            label: '余剰を換金・備蓄する',
+            hint: '金貨+65・食糧+35',
+            tone: 'economic',
+          },
+        ],
+      };
+    }
+    this.snapshotDirty = true;
+  }
+
+  private buildDiplomaticSnapshotRows(): DiplomaticSnapshotRow[] {
+    const player = this.nations.find((n) => n.id === 0);
+    if (!player) return [];
+    const playerSpec = this.ensureNationSpecialty(player);
+    const dayIndex = Math.floor(this.totalGameHours / 24);
+    const rows: DiplomaticSnapshotRow[] = [];
+
+    for (const nat of this.nations) {
+      if (nat.isPlayer) continue;
+      const rel = this.ensureDiplomaticRelation(0, nat.id);
+      const spec = this.ensureNationSpecialty(nat);
+      const atWar = Boolean(findActiveWar(this.wars, 0, nat.id));
+      const truce = this.truces.find(
+        (t) =>
+          ((t.nationA === 0 && t.nationB === nat.id) || (t.nationA === nat.id && t.nationB === 0)) &&
+          t.untilHours > this.totalGameHours
+      );
+      const truceRemDays = truce ? Math.max(1, Math.ceil((truce.untilHours - this.totalGameHours) / 24)) : 0;
+      const nonAggressionRemDays =
+        rel.nonAggressionUntilHours > this.totalGameHours
+          ? Math.max(1, Math.ceil((rel.nonAggressionUntilHours - this.totalGameHours) / 24))
+          : 0;
+      const deal = computeSpotTradeDeal(playerSpec, spec, rel.score, this.getNationEra(nat.id));
+      const activeCaravans = this.tradeCaravans.filter(
+        (c) => (c.fromNationId === 0 && c.toNationId === nat.id) || (c.fromNationId === nat.id && c.toNationId === 0)
+      ).length;
+
+      rows.push({
+        nationId: nat.id,
+        name: nat.name,
+        borderColor: nat.borderColor,
+        defeated: Boolean(nat.defeated),
+        era: this.getNationEra(nat.id),
+        personality: nat.rulePersonality ?? '知将',
+        commanderName: nat.commanderName ?? nat.name,
+        score: rel.score,
+        stance: computeDiplomaticStance(rel, atWar),
+        atWar,
+        atTruce: Boolean(truce),
+        truceRemDays,
+        tradeActive: rel.tradeActive && !atWar,
+        allianceActive: rel.allianceActive && !atWar,
+        nonAggressionRemDays,
+        specialty: spec,
+        theirReasonsAgainstPlayer: nat.defeated ? [] : this.computeNationCasusBelli(nat.id, 0, dayIndex),
+        playerReasonsAgainstThem: nat.defeated ? [] : this.computeNationCasusBelli(0, nat.id, dayIndex),
+        spotTradeOfferResource: deal.offerResource,
+        spotTradeOfferAmount: deal.offerAmount,
+        spotTradeReceiveResource: deal.receiveResource,
+        spotTradeReceiveAmount: deal.receiveAmount,
+        activeCaravanCount: activeCaravans,
+      });
+    }
+    return rows;
   }
 
   // === 仕様書9：情報（視界10マス＆偵察） ===
@@ -13739,10 +15278,19 @@ export class GameEngine {
               );
               this.syncFisheryBoatMeshes(b);
             }
+            const cSpan = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
             this.recomputeTileDevelopment();
             this.rescueTrappedCitizens();
-            this.validateBuildingPointsReachable(b, '完成時');
-            this.invalidateAllCitizenRoutes();
+            if (this.inspectionOverlayVisible) {
+              this.validateBuildingPointsReachable(b, '完成時');
+            }
+            this.invalidateRoutesInRect(
+              b.originX,
+              b.originZ,
+              b.originX + cSpan.spanX - 1,
+              b.originZ + cSpan.spanZ - 1,
+              'obstacle'
+            );
             this.syncCitizenHomesAndJobs();
           }
           continue;
@@ -14132,7 +15680,7 @@ export class GameEngine {
             }
             if (countOf('ballista') < (GAME_CONFIG.buildingLimits.ballista ?? 2)) {
               if (this.tryAiBuildStructure(nation, 'ballista')) {
-                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛強化のためバリスタを着工。');
+                this.pushEnemyActionLog(nation, '内政', '無職増加に対し防衛強化のため大弩砲を着工。');
                 didExpand = true;
                 break;
               }
@@ -14351,13 +15899,13 @@ export class GameEngine {
         nation.foodFullSinceHour = null;
       }
 
-      // ver.0.28：市場・商人は保留フラグがtrueの時のみ運用
-      if (GAME_CONFIG.ai.aiBuildMarketEnabled) {
+      // ver.0.34：青銅器時代(Era 2)以降で市場・商人を積極運用（交易・金貨収入の基盤）
+      if (GAME_CONFIG.ai.aiBuildMarketEnabled && isBuildingUnlockedInEra('market', this.getNationEra(nation.id))) {
         const markets = myBlds.filter((b) => b.type === 'market');
         const completedMarkets = markets.filter((b) => b.completed);
         if ((farms.length >= 1 || fisheries.length >= 1) && markets.length === 0) {
           if (this.tryAiBuildStructure(nation, 'market')) {
-            this.pushEnemyActionLog(nation, '内政', '市場を建設。');
+            this.pushEnemyActionLog(nation, '内政', '交易と商いのため市場を建設。');
             continue;
           }
         }
@@ -14499,13 +16047,13 @@ export class GameEngine {
           nation.resources.stone >= balStone
         ) {
           if (this.tryAiBuildStructure(nation, 'ballista')) {
-            this.pushEnemyActionLog(nation, '内政', '拠点防衛のため大型バリスタを建設。');
+            this.pushEnemyActionLog(nation, '内政', '拠点防衛のため大弩砲を建設。');
             continue;
           }
         }
 
-        // 城壁・城門リングの建設（石があれば順次着工）
-        if (nation.townPlan) {
+        // 城壁・城門リングの建設（石器時代[Era 1]以降・地形要害に噛み合わせた合理的な築城）
+        if (nation.townPlan && isBuildingUnlockedInEra('wall', natEraNow)) {
           const plan = nation.townPlan;
           const unbuiltWalls = plan.walls.filter((w) => !w.built);
           if (unbuiltWalls.length > 0) {
@@ -14518,46 +16066,93 @@ export class GameEngine {
                   return ec ? { id: n.id, cx: ec.originX + 2, cz: ec.originZ + 2 } : null;
                 })
                 .filter((x): x is { id: number; cx: number; cz: number } => x !== null);
-              const ring = computeWallRingForPlan(this.map, plan, enemies, false, this.buildings, nation.id);
+              const ring = computeWallRingForPlan(
+                this.map,
+                plan,
+                enemies,
+                false,
+                this.buildings,
+                nation.id,
+                natEraNow
+              );
               plan.walls = ring.walls;
               plan.wallStoneRequired = ring.totalStone;
-              this.pushEnemyActionLog(nation, '内政', '城壁・城門の防衛線構築を敵側から着工。');
+              this.pushEnemyActionLog(nation, '内政', '天然の要害を活かしつつ敵正面から城壁・城門の防衛線を着工。');
             }
             if (plan.wallActive) {
               const nextW = plan.walls.find((w) => !w.built);
               if (nextW) {
-                const wCost = getEraInitialBuildCost(nextW.kind, natEraNow);
+                const effKind: BuildingType =
+                  nextW.kind === 'gate_large' && !isBuildingUnlockedInEra('gate_large', natEraNow)
+                    ? 'gate_small'
+                    : nextW.kind;
+                const wCfg = GAME_CONFIG.buildings[effKind];
+                const wSizeX = wCfg.sizeX ?? wCfg.size;
+                const wSizeZ = wCfg.sizeZ ?? wCfg.size;
+                const wSpan = getBuildingWorldSpan(effKind, wCfg.size, nextW.rotation, wSizeX, wSizeZ);
+                const wCost = getEraInitialBuildCost(effKind, natEraNow);
                 const costS = wCost.stone ?? 10;
-                const tile = this.map.tiles[getTileIndex(nextW.tx, nextW.tz, this.map.size)];
+                const costW = wCost.wood ?? 0;
+
+                let footprintClear = true;
+                let baseH = -1;
+                for (let dz = 0; dz < wSpan.spanZ && footprintClear; dz++) {
+                  for (let dx = 0; dx < wSpan.spanX && footprintClear; dx++) {
+                    const bx = nextW.tx + dx;
+                    const bz = nextW.tz + dz;
+                    if (!inBounds(bx, bz, this.map.size)) {
+                      footprintClear = false;
+                      break;
+                    }
+                    const t = this.map.tiles[getTileIndex(bx, bz, this.map.size)];
+                    if (
+                      t.buildingId !== null ||
+                      t.biome === 'water' ||
+                      t.isRiver ||
+                      t.biome === 'swamp' ||
+                      this.isMountainOrSnowTile(t)
+                    ) {
+                      footprintClear = false;
+                      break;
+                    }
+                    if (baseH < 0) baseH = t.height;
+                    else if (Math.abs(t.height - baseH) > 0.05) footprintClear = false;
+                  }
+                }
+
                 if (
+                  footprintClear &&
                   nation.resources.stone >= costS &&
-                  tile.buildingId === null &&
-                  tile.biome !== 'water' &&
-                  !tile.isRiver &&
-                  tile.biome !== 'swamp' &&
-                  !this.isMountainOrSnowTile(tile)
+                  nation.resources.wood >= costW
                 ) {
-                  this.deductFromNationStorage(nation.id, 'stone', costS);
-                  const wid = `ai_${nation.id}_${nextW.kind}_${this.buildingSeq++}`;
-                  tile.buildingId = wid;
-                  const wStats = getEraBuildingStats(nextW.kind, natEraNow);
+                  if (costS > 0) this.deductFromNationStorage(nation.id, 'stone', costS);
+                  if (costW > 0) this.deductFromNationStorage(nation.id, 'wood', costW);
+                  const wid = `ai_${nation.id}_${effKind}_${this.buildingSeq++}`;
+                  for (let dz = 0; dz < wSpan.spanZ; dz++) {
+                    for (let dx = 0; dx < wSpan.spanX; dx++) {
+                      const t = this.map.tiles[getTileIndex(nextW.tx + dx, nextW.tz + dz, this.map.size)];
+                      t.buildingId = wid;
+                    }
+                  }
+                  this.terrainVisuals?.clearDecorInRect(nextW.tx, nextW.tz, Math.max(wSpan.spanX, wSpan.spanZ));
+                  const wStats = getEraBuildingStats(effKind, natEraNow);
                   const eraBonusW = this.getNationEraBonus(nation.id);
                   const effMaxHpW = Math.round(wStats.maxHp * eraBonusW.buildingHpMult);
-                  const effBuildHoursW = Number((getEraInitialBuildHours(nextW.kind, natEraNow) * eraBonusW.buildTimeMult).toFixed(2));
+                  const effBuildHoursW = Number((getEraInitialBuildHours(effKind, natEraNow) * eraBonusW.buildTimeMult).toFixed(2));
                   const halfMap = this.map.size / 2;
                   const wallMask =
-                    nextW.kind === 'wall' ? this.computeWallMaskAt(nextW.tx, nextW.tz, nation.id) : 0;
+                    effKind === 'wall' ? this.computeWallMaskAt(nextW.tx, nextW.tz, nation.id) : 0;
                   const inst: BuildingInstance = {
                     id: wid,
-                    type: nextW.kind,
+                    type: effKind,
                     nationId: nation.id,
                     originX: nextW.tx,
                     originZ: nextW.tz,
-                    size: 1,
-                    sizeX: 1,
-                    sizeZ: 1,
+                    size: wCfg.size,
+                    sizeX: wSizeX,
+                    sizeZ: wSizeZ,
                     rotation: nextW.rotation,
-                    baseHeight: Math.max(GAME_CONFIG.map.seaLevel, tile.height),
+                    baseHeight: Math.max(GAME_CONFIG.map.seaLevel, baseH),
                     hp: effMaxHpW,
                     maxHp: effMaxHpW,
                     progressHours: 0,
@@ -14574,8 +16169,12 @@ export class GameEngine {
                     suppliedResources: { wood: 0, stone: 0 },
                     supplyExempt: true,
                   };
-                  const scaffold = buildScaffolding(1, this.sharedMats);
-                  scaffold.position.set(nextW.tx + 0.5 - halfMap, inst.baseHeight, nextW.tz + 0.5 - halfMap);
+                  const scaffold = buildScaffolding(wSpan.spanX, this.sharedMats, wSpan.spanZ, natEraNow);
+                  scaffold.position.set(
+                    nextW.tx + wSpan.spanX / 2 - halfMap,
+                    inst.baseHeight,
+                    nextW.tz + wSpan.spanZ / 2 - halfMap
+                  );
                   this.tagBuildingMeshes(scaffold, wid);
                   this.buildingGroup.add(scaffold);
                   this.buildingMeshes.set(wid, scaffold);
@@ -14583,13 +16182,7 @@ export class GameEngine {
                   this.buildingByIdMap.set(wid, inst);
                   nextW.built = true;
                   continue;
-                } else if (
-                  tile.buildingId !== null ||
-                  tile.biome === 'water' ||
-                  tile.isRiver ||
-                  tile.biome === 'swamp' ||
-                  this.isMountainOrSnowTile(tile)
-                ) {
+                } else if (!footprintClear) {
                   nextW.built = true;
                 }
               }
@@ -14697,9 +16290,8 @@ export class GameEngine {
 
     const map = this.map;
     if (!map) return;
-    this.visionCheckAccumSec += dtSim;
-    if (this.visionCheckAccumSec < GAME_CONFIG.vision.checkIntervalSec) return;
-    this.visionCheckAccumSec = 0;
+    if (!this.visionSweepDueThisFrame) return;
+    this.visionSweepDueThisFrame = false;
 
     const halfFov = THREE.MathUtils.degToRad(this.numCheat('visionAngleDeg', GAME_CONFIG.vision.angleDeg, 0) * 0.5);
     const baseRange = this.numCheat('visionRange', GAME_CONFIG.vision.range, 0);
@@ -14795,7 +16387,6 @@ export class GameEngine {
   }
 
   private updateGateDoors(dtSim: number): void {
-    let anyChanged = false;
     for (const b of this.buildings) {
       if (!b.completed || (b.type !== 'gate_small' && b.type !== 'gate_large')) continue;
       const atWar = this.isOwnerAtWar(b.nationId);
@@ -14810,15 +16401,9 @@ export class GameEngine {
           }
         }
       }
-      if (b.gateOpen !== open) {
-        b.gateOpen = open;
-        anyChanged = true;
-      }
+      b.gateOpen = open;
       const mesh = this.buildingMeshes.get(b.id);
       if (mesh) updateGateDoorVisual(mesh, open, dtSim);
-    }
-    if (anyChanged) {
-      this.invalidateAllCitizenRoutes();
     }
   }
 
@@ -14891,13 +16476,6 @@ export class GameEngine {
     if (this.boostCooldownHours > 0) {
       this.boostCooldownHours = Math.max(0, this.boostCooldownHours - dtHours);
     }
-    if (this.goldenAgeRemainingHours > 0) {
-      this.goldenAgeRemainingHours = Math.max(0, this.goldenAgeRemainingHours - dtHours);
-      if (this.goldenAgeRemainingHours <= 0) {
-        this.showToast('黄金時代が終了しました。', 'info');
-        this.snapshotDirty = true;
-      }
-    }
     for (let i = this.worldPopups.length - 1; i >= 0; i--) {
       this.worldPopups[i].ageSec += dtSim;
       if (this.worldPopups[i].ageSec >= this.worldPopups[i].ttlSec) {
@@ -14913,7 +16491,7 @@ export class GameEngine {
       }
     }
     this.periodicRescueTimerHours += dtHours;
-    if (this.periodicRescueTimerHours >= 0.2) {
+    if (this.periodicRescueTimerHours >= 0.75) {
       this.periodicRescueTimerHours = 0;
       this.rescueTrappedCitizens();
     }
@@ -15065,7 +16643,13 @@ export class GameEngine {
       this.measurePerf('aiNations', () => {
         this.stepAiNations(dtHours, dayIndex);
       });
+      if (dayIndex > this.lastDiplomaticDailyDay) {
+        this.lastDiplomaticDailyDay = dayIndex;
+        this.stepAiDiplomacy(dayIndex);
+      }
     }
+    this.stepDomesticMarketCommerce(dtHours);
+    this.stepTradeCaravans(dtSim, dtHours);
     this.stepActiveBattle(dtHours);
     this.stepBallistas(dtSim, dtHours);
     this.measurePerf('development', () => {
@@ -15151,13 +16735,21 @@ export class GameEngine {
             );
             this.syncFisheryBoatMeshes(b);
           }
+          const pSpan = getBuildingWorldSpan(b.type, b.size, b.rotation, b.sizeX, b.sizeZ);
           this.recomputeTileDevelopment();
           this.rescueTrappedCitizens();
-          this.validateBuildingPointsReachable(b, '完成時');
-          this.invalidateAllCitizenRoutes();
+          if (this.inspectionOverlayVisible) {
+            this.validateBuildingPointsReachable(b, '完成時');
+          }
+          this.invalidateRoutesInRect(
+            b.originX,
+            b.originZ,
+            b.originX + pSpan.spanX - 1,
+            b.originZ + pSpan.spanZ - 1,
+            'obstacle'
+          );
           this.syncCitizenHomesAndJobs();
           this.civStats.buildingsBuilt += 1;
-          this.addGoldenAgeProgress(10);
           const bcComp = this.getBuildingWorldCenter(b);
           this.spawnWorldPopup(
             bcComp.wx,
@@ -15206,6 +16798,8 @@ export class GameEngine {
     scratchCitizens.length = 0;
     this.activeCitizenSet.clear();
     this.stepStaffedMerchantsByMarket.clear();
+    this.stepCarrierAssignedBySrcId.clear();
+    this.stepCarrierResCountsByNation.clear();
     for (let i = 0; i < this.citizens.length; i++) {
       const cit = this.citizens[i];
       scratchCitizens.push(cit);
@@ -15218,6 +16812,21 @@ export class GameEngine {
           this.stepStaffedMerchantsByMarket.set(cit.workBuildingId, mList);
         }
         mList.push(cit);
+      } else if (cit.job === 'carrier') {
+        if (cit.carrySourceId) {
+          this.stepCarrierAssignedBySrcId.set(
+            cit.carrySourceId,
+            (this.stepCarrierAssignedBySrcId.get(cit.carrySourceId) ?? 0) + 1
+          );
+        }
+        if (cit.carryingResource) {
+          let rc = this.stepCarrierResCountsByNation.get(cit.nationId);
+          if (!rc) {
+            rc = { gold: 0, food: 0, wood: 0, stone: 0 };
+            this.stepCarrierResCountsByNation.set(cit.nationId, rc);
+          }
+          rc[cit.carryingResource]++;
+        }
       }
     }
     this.stepCarrierBldsByNation.clear();
@@ -15784,7 +17393,6 @@ export class GameEngine {
                   if (w) w.plunderedTotal += steal;
                   if (c.nationId === 0) {
                     this.civStats.resourcesPlundered += steal;
-                    this.addGoldenAgeProgress(8);
                   }
                   this.spawnWorldPopup(bc.wx, effectiveTarget.baseHeight + 2.8, bc.wz, `+${steal}`, '#f59e0b', 'loot', 1.5);
                   this.addChronicle(
@@ -16545,11 +18153,13 @@ export class GameEngine {
               }
               if (b.type === 'capital' || b.type === 'warehouse') {
                 const st = this.ensureStorageBuildingInit(b);
-                const assignedResCounts: Record<ResourceKey, number> = { gold: 0, food: 0, wood: 0, stone: 0 };
-                for (const other of this.citizens) {
-                  if (other === c || other.nationId !== c.nationId || other.job !== 'carrier') continue;
-                  if (other.carryingResource) assignedResCounts[other.carryingResource]++;
-                }
+                const totRes = this.stepCarrierResCountsByNation.get(c.nationId);
+                const assignedResCounts: Record<ResourceKey, number> = {
+                  gold: (totRes?.gold ?? 0) - (c.carryingResource === 'gold' ? 1 : 0),
+                  food: (totRes?.food ?? 0) - (c.carryingResource === 'food' ? 1 : 0),
+                  wood: (totRes?.wood ?? 0) - (c.carryingResource === 'wood' ? 1 : 0),
+                  stone: (totRes?.stone ?? 0) - (c.carryingResource === 'stone' ? 1 : 0),
+                };
                 const constructingNeedingWood = this.buildings.some(
                   (tb) =>
                     tb.nationId === c.nationId &&
@@ -16613,24 +18223,33 @@ export class GameEngine {
             let srcWork = resolveSrcWork(src);
             if (!srcWork) {
               src = null;
-              const assignedCounts = new Map<string, number>();
-              for (const other of this.citizens) {
-                if (other === c || other.nationId !== c.nationId || other.job !== 'carrier') continue;
-                if (other.carrySourceId) {
-                  assignedCounts.set(other.carrySourceId, (assignedCounts.get(other.carrySourceId) ?? 0) + 1);
+              const idleUntil = this.carrierIdleUntilHourMap.get(c.id) ?? -1;
+              if (this.totalGameHours >= idleUntil) {
+                let bestAssigned = Infinity;
+                let bestAmount = -1;
+                for (const b of myCompleted) {
+                  const w = resolveSrcWork(b);
+                  if (!w) continue;
+                  const rawAssigned = this.stepCarrierAssignedBySrcId.get(b.id) ?? 0;
+                  const assigned = c.carrySourceId === b.id ? Math.max(0, rawAssigned - 1) : rawAssigned;
+                  if (assigned < bestAssigned || (assigned === bestAssigned && w.avail > bestAmount)) {
+                    bestAssigned = assigned;
+                    bestAmount = w.avail;
+                    src = b;
+                    srcWork = w;
+                  }
                 }
-              }
-              let bestAssigned = Infinity;
-              let bestAmount = -1;
-              for (const b of myCompleted) {
-                const w = resolveSrcWork(b);
-                if (!w) continue;
-                const assigned = assignedCounts.get(b.id) ?? 0;
-                if (assigned < bestAssigned || (assigned === bestAssigned && w.avail > bestAmount)) {
-                  bestAssigned = assigned;
-                  bestAmount = w.avail;
-                  src = b;
-                  srcWork = w;
+                if (!srcWork) {
+                  // 空振り時はゲーム内約5分間（0.08h）再走査を控え、10倍速時の24連打走査を防止
+                  this.carrierIdleUntilHourMap.set(c.id, this.totalGameHours + 0.08);
+                } else {
+                  this.carrierIdleUntilHourMap.delete(c.id);
+                  if (src) {
+                    this.stepCarrierAssignedBySrcId.set(
+                      src.id,
+                      (this.stepCarrierAssignedBySrcId.get(src.id) ?? 0) + 1
+                    );
+                  }
                 }
               }
               c.carrySourceId = src?.id ?? null;
@@ -17072,14 +18691,12 @@ export class GameEngine {
           const eraStats = getEraBuildingStats(workBld.type, wEra);
           const eraBonus = this.getNationEraBonus(c.nationId);
           const roadEff = this.getBuildingRoadEfficiencyMult(workBld);
-          const goldenMult = this.getGoldenAgeMult(c.nationId);
           const workSpeedMult =
             this.getNationWorkSpeedMult(c.nationId) *
             eraStats.gatherMult *
             eraBonus.productionMult *
             eraBonus.gatherSpeedMult *
-            roadEff *
-            goldenMult;
+            roadEff;
           c.workProgressHours += dtHours * halfPenalty * workSpeedMult;
           c.phase += dtSim * 3.0;
           c.rig.updateMotion(dtSim, motion, c.phase);
@@ -17379,6 +18996,11 @@ export class GameEngine {
 
     let steps = 0;
     if (speedMul > 0) {
+      this.visionRealAccumSec += dtReal;
+      if (this.visionRealAccumSec >= GAME_CONFIG.vision.checkIntervalSec) {
+        this.visionRealAccumSec = 0;
+        this.visionSweepDueThisFrame = true;
+      }
       const fixedStep = GAME_CONFIG.simulation.fixedStepSec;
       this.simAccumulator += dtReal * speedMul;
       const maxSteps = GAME_CONFIG.simulation.maxSubstepsPerFrame;
@@ -17448,11 +19070,51 @@ export class GameEngine {
         (this.buildingSelRing.material as THREE.LineBasicMaterial).color.setHex(
           sb.nationId === 0 ? 0xfacc15 : 0xef4444
         );
+
+        // Ver.0.34：選択中建物の防衛射程・統治範囲・採集半径を3Dリングで常時可視化
+        let ringRadius = 0;
+        let ringColor = 0x38bdf8;
+        const bEra = (sb.era ?? this.getNationEra(sb.nationId)) as EraIndex;
+        if (sb.type === 'ballista') {
+          ringRadius = getEraBuildingStats('ballista', bEra).ballistaRange;
+          ringColor = sb.nationId === 0 ? 0xf97316 : 0xef4444;
+        } else if (sb.type === 'watchtower') {
+          ringRadius = Math.max(
+            GAME_CONFIG.weapons.bow.range * GAME_CONFIG.economy.watchtowerRangeMultiplier,
+            getEraBuildingStats('watchtower', bEra).watchtowerRange
+          );
+          ringColor = sb.nationId === 0 ? 0x38bdf8 : 0xef4444;
+        } else if (sb.type === 'capital') {
+          ringRadius = GAME_CONFIG.map.territoryRadius;
+          ringColor = 0xfacc15;
+        } else if (sb.type === 'office') {
+          ringRadius = Math.round(GAME_CONFIG.map.territoryRadius * 0.65);
+          ringColor = 0xfacc15;
+        } else if (sb.type === 'lumber') {
+          ringRadius = GAME_CONFIG.economy.lumberChopRadius;
+          ringColor = 0x4ade80;
+        } else if (sb.type === 'quarry') {
+          ringRadius = GAME_CONFIG.economy.quarryRadius;
+          ringColor = 0x94a3b8;
+        } else if (sb.type === 'wood_yard' || sb.type === 'stone_yard') {
+          ringRadius = GAME_CONFIG.economy.supplyYard.radius;
+          ringColor = 0x4ade80;
+        }
+        if (ringRadius > 0) {
+          this.selectedRangeRing.visible = true;
+          this.selectedRangeRing.position.set(bc.wx, sb.baseHeight + 0.08, bc.wz);
+          this.selectedRangeRing.scale.set(ringRadius, 1, ringRadius);
+          (this.selectedRangeRing.material as THREE.LineBasicMaterial).color.setHex(ringColor);
+        } else {
+          this.selectedRangeRing.visible = false;
+        }
       } else {
         this.buildingSelRing.visible = false;
+        this.selectedRangeRing.visible = false;
       }
     } else {
       this.buildingSelRing.visible = false;
+      this.selectedRangeRing.visible = false;
     }
 
     this.measureVision(() => {
@@ -18523,40 +20185,43 @@ export class GameEngine {
 
   private buildCitizenSnapshot(c: CitizenActor): CitizenSnapshot {
     const profile = GAME_CONFIG.citizens.jobs[c.job];
+    const cEra = this.getNationEra(c.nationId);
+    const cLv = c.job === 'soldier' ? Math.max(1, this.getWeaponLevel(c.nationId, c.weaponType)) : 1;
+    const cGear = getEraCitizenGearLabels(c.job, cEra, c.weaponType, cLv);
     let jobDetails: Array<{ label: string; value: string }>;
 
     switch (c.job) {
       case 'farmer':
         jobDetails = [
-          { label: '右手の持ち物', value: '鍬（くわ）' },
+          { label: '右手の持ち物', value: cGear.toolLabel },
           { label: '作業内容', value: '平原・森林+3 / 沼地+6（2時間）' },
           { label: '農作業熟練', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'fisherman':
         jobDetails = [
-          { label: '勤務先', value: '漁港（漁船）' },
+          { label: '勤務先', value: `${getBuildingDisplayName('fishery', cEra)}（漁船）` },
+          { label: '持ち物', value: cGear.toolLabel },
           { label: '作業内容', value: '沖へ出漁し食糧+5〜12 / 3時間' },
-          { label: '漁労熟練', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'lumberjack':
         jobDetails = [
-          { label: '右手の持ち物', value: '斧' },
-          { label: '作業内容', value: '伐採して納品（木+6/30分）' },
+          { label: '右手の持ち物', value: cGear.toolLabel },
+          { label: '作業内容', value: '伐採して納品' },
           { label: '伐採技術', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'miner':
         jobDetails = [
-          { label: '右手の持ち物', value: 'つるはし' },
-          { label: '作業内容', value: '採石して納品（石+6/30分）' },
+          { label: '右手の持ち物', value: cGear.toolLabel },
+          { label: '作業内容', value: '採石して納品' },
           { label: '採掘技能', value: `Lv.${c.skillLv}` },
         ];
         break;
       case 'carrier':
         jobDetails = [
-          { label: '右手の持ち物', value: '天秤棒' },
+          { label: '運搬具', value: cGear.toolLabel },
           {
             label: '現在の荷物',
             value:
@@ -18600,13 +20265,14 @@ export class GameEngine {
       case 'recruit':
         jobDetails = [
           { label: '状態', value: '訓練待ち（未武装）' },
-          { label: '昇格方法', value: '兵舎で武器を選び訓練（食糧10）' },
+          { label: '昇格方法', value: `${getBuildingDisplayName('barracks', cEra)}で武器を選び訓練（食糧10）` },
         ];
         break;
       case 'merchant':
         jobDetails = [
-          { label: '勤務先', value: '市場の屋台（保留中）' },
-          { label: '状態', value: '販売機能は現在停止中' },
+          { label: '勤務先', value: getBuildingDisplayName('market', cEra) },
+          { label: '持ち物', value: cGear.toolLabel },
+          { label: '役割', value: '国内商業・他国との商隊交易' },
         ];
         break;
       default:
@@ -18636,9 +20302,9 @@ export class GameEngine {
       maxHp: c.maxHp,
       atk: c.atk,
       def: c.def,
-      weapon: c.weapon,
+      weapon: cGear.weapon,
       weaponType: c.job === 'soldier' ? c.weaponType : undefined,
-      armor: c.armor,
+      armor: cGear.armor,
       job: c.job,
       jobLabel: profile.label,
       destination: c.destination,
@@ -18651,8 +20317,8 @@ export class GameEngine {
       hasHome: c.homeBuildingId !== null,
       homeName: c.homeBuildingId
         ? c.job === 'soldier'
-          ? '兵舎（宿舎）'
-          : '民家'
+          ? `${getBuildingDisplayName('barracks', cEra)}（宿舎）`
+          : getBuildingDisplayName('house', cEra)
         : 'なし（野宿）',
       spottedActive: c.spottedTimerHours > 0,
       spotterActive: c.spotterTimerHours > 0,
@@ -19053,12 +20719,17 @@ export class GameEngine {
       eraNumeral: playerEraDef.numeral,
       eraPolicies: this.eraPolicies[0] ? { ...this.eraPolicies[0] } : {},
       pendingPolicyChoiceEra: this.pendingPolicyChoiceEra,
-      goldenAgeProgress: Math.round(this.goldenAgeProgress),
-      goldenAgeRemainingHours: Number(this.goldenAgeRemainingHours.toFixed(1)),
-      goldenAgeCount: this.goldenAgeCount,
       boostCooldownRemainingHours: Number(this.boostCooldownHours.toFixed(1)),
-      missions: this.getMissionProgressSnapshot(),
       nextActionHint: this.getNextActionSuggestion().label,
+      diplomacy: this.buildDiplomaticSnapshotRows(),
+      playerSpecialty: (() => {
+        const p = this.nations.find((n) => n.id === 0);
+        return p ? this.ensureNationSpecialty(p) : undefined;
+      })(),
+      activeWorldEvent: this.activeWorldEvent ? { ...this.activeWorldEvent } : null,
+      activeCaravanCount: this.tradeCaravans.length,
+      seasonEffectLabel: this.getSeasonGameplayModifiers().shortBadge,
+      borderTensionAlert: this.computeBorderTensionAlert(),
       achievementBanner: this.achievementBanner ? { ...this.achievementBanner } : null,
       year: cal.year,
       month: cal.month,
@@ -19595,6 +21266,7 @@ export class GameEngine {
 
     const tCompute0 = performance.now();
     this.pathCallsThisFrame = 0;
+    this.pathMsThisFrame = 0;
     this.simulate(dtReal);
     this.updateCameraTransform(dtReal);
     this.updateLighting();
@@ -20067,6 +21739,8 @@ export class GameEngine {
     (this.manualTargetRing.material as THREE.Material).dispose();
     this.buildingSelRing.geometry.dispose();
     (this.buildingSelRing.material as THREE.Material).dispose();
+    this.selectedRangeRing.geometry.dispose();
+    (this.selectedRangeRing.material as THREE.Material).dispose();
     this.arrowGeo.dispose();
     this.arrowMat.dispose();
     this.slashGeo.dispose();

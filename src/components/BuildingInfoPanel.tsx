@@ -345,16 +345,16 @@ export const BuildingInfoPanel: React.FC<BuildingInfoPanelProps> = ({
         }
       }}
     >
-      <section className="ui-panel relative flex max-h-[88vh] w-full max-w-[780px] flex-col border-2 border-[#d4af6a]/90 bg-gradient-to-b from-[#231914]/98 via-[#1a1511]/98 to-[#14100d]/98 text-[#f3efe6] shadow-[0_24px_64px_rgba(0,0,0,0.82)]">
-        {/* ヘッダー（朱漆・金箔調） */}
-        <div className="flex items-center justify-between gap-3 border-b-2 border-[#8c3227]/75 bg-gradient-to-r from-[#3a1612]/94 via-[#281811]/94 to-[#3a1612]/94 px-4 py-3 sm:px-5">
+      <section className="ui-panel era-ornate-panel relative flex max-h-[88vh] w-full max-w-[780px] flex-col text-[#f3efe6] shadow-[0_24px_64px_rgba(0,0,0,0.82)]">
+        {/* ヘッダー（時代別意匠・荘厳帯） */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/15 bg-black/35 px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center border border-[#7c6943] bg-[#191510]">
               <BuildingGlyph type={building.type} className="h-9 w-9" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-base font-bold tracking-wide text-[#fef08a] sm:text-lg">
+                <h2 className="font-display truncate text-base font-bold tracking-wider text-[#fef08a] sm:text-lg">
                   {building.name}
                 </h2>
                 {building.eraNumeral && (
